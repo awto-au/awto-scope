@@ -20,7 +20,7 @@ The bitstream under analysis is from the **2D82AUTO** (2000-series, 200 MHz DSO)
 | [fpga-can-mod.md](fpga-can-mod.md) | CAN bus hardware mod |
 | [fpga-db.md](fpga-db.md) | Pluribus DB schema + postgres setup |
 | ../vendors/hantek/2d82/docs/hardware/calibration.md | ADC/voltage calibration data format + flash layout |
-| [pluribus:docs/upstream-contributions.md](https://github.com/awtoau/pluribus) | Diamond toolchain notes + upstream contribution plan (prjtrellis/nextpnr/prjcombine) |
+| [pluribus:docs/upstream-contributions.md](https://github.com/awto-au/pluribus) | Diamond toolchain notes + upstream contribution plan (prjtrellis/nextpnr/prjcombine) |
 
 ---
 
@@ -77,7 +77,7 @@ load → reach → reach2 → reach3 → patterns → auto_name → reach4 → r
 Outputs land in `fpga/aw2/out/`. The DB (`fpga_re` PostgreSQL) is rebuilt from scratch on every run.
 To update pin or net annotations: edit `fpga/aw2/aw2-pins.tsv` or `fpga/aw2/aw2-nets.tsv`, then rerun.
 
-Pluribus engine lives in `<workspace>/pluribus/` (repo `awtoau/pluribus`).
+Pluribus engine lives in `<workspace>/pluribus/` (repo `awto-au/pluribus`).
 MachXO2 netlist lifter: `pluribus/lifters/machxo2_lift.py`.
 
 > **⚠ Re-run any pluribus output produced before 2026-07-14.** An inverted

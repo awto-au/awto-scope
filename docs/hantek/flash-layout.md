@@ -1,7 +1,7 @@
 # Flash layout options -- app
 
 Two buildable variants of `code/app`, chosen at build time, plus a documented
-(not-yet-implemented) direct-flash option. See [issue #39](https://github.com/awtoau/awto-2000/issues/39)
+(not-yet-implemented) direct-flash option. See [issue #39](https://github.com/awto-au/awto-2000/issues/39)
 for the original discussion.
 
 **Both Option B and Option C are real, independently buildable, Renode-verified targets** —

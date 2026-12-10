@@ -213,7 +213,7 @@ bool hantek_is_renode(void) {
 | 13 | app | `main.c` — full sequential init, boot progress bar via CFB | steps 1–12 |
 | 14 | app | LVGL replaces CFB: `CONFIG_LVGL=y`, `lv_conf`, `lv_indev` | step 8 + step 10 |
 | 15 | hantek_board | `battery.c` — ADC1 → mV → level → `MSG_BATTERY_LOW` | DT gate (pin unknown) |
-| 16 | hantek_board | `dmm.c` — CS7721 USART1@2400 + bit-bang | issue [#45](https://github.com/awtoau/awto-2000/issues/45) → DT gate |
+| 16 | hantek_board | `dmm.c` — CS7721 USART1@2400 + bit-bang | issue [#45](https://github.com/awto-au/awto-2000/issues/45) → DT gate |
 | 17 | hantek_board | `calibration.c` — NVS load/save 0x130 bytes, apply on load | step 9 |
 | 18 | hantek_board | `usb_scope.c` — USB bulk, device USB protocol, `MSG_USB_CMD` | USB config |
 | 19 | hantek_board | FPGA fast path — DMA capture, render thread, `MSG_CAPTURE_DONE` | steps 11 + 8 |
@@ -385,7 +385,7 @@ gates auto-zeroing calibration against real supply.
 
 USART1 @ 2400 baud for RX. Bit-bang control via GPIO.
 
-**Pin uncertainty:** tracked in issue [#45](https://github.com/awtoau/awto-2000/issues/45):
+**Pin uncertainty:** tracked in issue [#45](https://github.com/awto-au/awto-2000/issues/45):
 - DMM data: `ptr_dmm_gpio_data` → `0x40011800` = GPIOE → likely **PE0**, not PB0
 - DMM clock: `ptr_dmm_gpio_clk` → GPIOB bit4 = PB4 (same pin as FPGA_SSPI_CS, dual-use)
 

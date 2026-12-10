@@ -478,4 +478,4 @@ All 28 FPGA SPI transactions during emulated boot:
 - `fw_fpga_read_capture` @ `0x08016dc8` → actually `fw_fpga_config_restore` (SSPI bitstream programming)
 - `fw_fpga_status` @ `0x08016e74` → actually `fw_fpga_status_screen` (LCD display, no FPGA comms)
 
-Open questions are tracked as GitHub issues — filter by label [`fpga`](https://github.com/awtoau/awto-2000/issues?q=is%3Aopen+label%3Afpga).
+Open questions are tracked as GitHub issues — filter by label [`fpga`](https://github.com/awto-au/awto-2000/issues?q=is%3Aopen+label%3Afpga).

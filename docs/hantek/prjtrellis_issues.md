@@ -1,4 +1,4 @@
-# prjtrellis fixes → GitHub issues (target: awtoau/prjtrellis, PUBLIC fork)
+# prjtrellis fixes → GitHub issues (target: awto-au/prjtrellis, PUBLIC fork)
 
 Derived from the two-agent review of `libtrellis/src/Bitstream.cpp` + our patches,
 grounded in byte-decodes of the real V07/V02 bitstreams. Ranked by severity.
