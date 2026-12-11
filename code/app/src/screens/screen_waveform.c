@@ -40,10 +40,21 @@ LOG_MODULE_REGISTER(a2k_screen_waveform, LOG_LEVEL_INF);
 #define COL_DIM      lv_color_make(0x60,0x60,0x60)
 #define COL_SEP      lv_color_make(0x50,0x50,0x50)
 
+/* Keypad codes (screen_boot.c key map) */
+#define KEY_TRIG    8
+#define KEY_UP     10
+#define KEY_DOWN   11
+#define KEY_ENTER  12
+#define KEY_RUN    20
+
+#define LEVEL_STEP  4   /* half the trigger hysteresis band */
+
 static lv_obj_t *s_scr;
 static lv_obj_t *s_trace;
 static lv_obj_t *s_trig;
+static lv_obj_t *s_tinfo;
 static lv_obj_t *s_meas;
+static lv_obj_t *s_run;
 static lv_point_precise_t s_pts[FPGA_CAPTURE_DEPTH];
 static struct scope_frame s_frame;
 static uint32_t s_seen;
@@ -79,37 +90,30 @@ static lv_obj_t *make_label(lv_obj_t *parent, const char *txt,
     return l;
 }
 
-/* ── helper: channel badge ──────────────────────────────────────────────*/
-static void make_ch_badge(lv_obj_t *parent, const char *ch, const char *vdiv,
-                           const char *coup, lv_color_t col, int x)
+/* ── trigger / run state readouts ───────────────────────────────────────*/
+static void update_trig_ui(void)
 {
-    lv_obj_t *badge = lv_obj_create(parent);
-    lv_obj_set_pos(badge, x, 1);
-    lv_obj_set_size(badge, 72, BAR_H - 2);
-    lv_obj_set_style_bg_color(badge, lv_color_make(0x22,0x22,0x22), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(badge, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_border_color(badge, col, LV_PART_MAIN);
-    lv_obj_set_style_border_width(badge, 1, LV_PART_MAIN);
-    lv_obj_set_style_radius(badge, 2, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(badge, 1, LV_PART_MAIN);
+    static const char * const edge_sym[] = {
+        [FPGA_EDGE_RISING] = LV_SYMBOL_UP, [FPGA_EDGE_FALLING] = LV_SYMBOL_DOWN,
+        [FPGA_EDGE_ANY] = LV_SYMBOL_UP LV_SYMBOL_DOWN,
+    };
+    uint8_t level, edge;
 
-    /* "CH1" label left */
-    lv_obj_t *l1 = lv_label_create(badge);
-    lv_label_set_text(l1, ch);
-    lv_obj_set_style_text_color(l1, col, LV_PART_MAIN);
-    lv_obj_align(l1, LV_ALIGN_LEFT_MID, 2, 0);
+    scope_acq_get_trigger(&level, &edge);
+    lv_label_set_text_fmt(s_tinfo, "T %s %u", edge_sym[edge], level);
+    /* font height, not object height: the label may not be laid out yet on first call */
+    int32_t h = lv_font_get_line_height(lv_obj_get_style_text_font(s_trig, LV_PART_MAIN));
 
-    /* V/div centre */
-    lv_obj_t *l2 = lv_label_create(badge);
-    lv_label_set_text(l2, vdiv);
-    lv_obj_set_style_text_color(l2, COL_WHITE, LV_PART_MAIN);
-    lv_obj_align(l2, LV_ALIGN_CENTER, 4, 0);
+    lv_obj_set_y(s_trig, (int32_t)code_to_y(level) - h / 2);
+}
 
-    /* coupling right */
-    lv_obj_t *l3 = lv_label_create(badge);
-    lv_label_set_text(l3, coup);
-    lv_obj_set_style_text_color(l3, COL_DIM, LV_PART_MAIN);
-    lv_obj_align(l3, LV_ALIGN_RIGHT_MID, -2, 0);
+static void update_run_ui(void)
+{
+    bool run = scope_acq_running();
+
+    lv_label_set_text(s_run, run ? LV_SYMBOL_PLAY " RUN\nNormal" : LV_SYMBOL_PAUSE " STOP\nNormal");
+    lv_obj_set_style_text_color(s_run, run ? lv_color_make(0x00, 0xFF, 0x00)
+                                           : lv_color_make(0xFF, 0x40, 0x40), LV_PART_MAIN);
 }
 
 /* ── helper: draw grid as individual dot/line objects ───────────────────*/
@@ -188,14 +192,11 @@ void screen_waveform_enter(void *ctx)
     lv_obj_set_style_radius(topbar, 0, LV_PART_MAIN);
     lv_obj_set_style_pad_all(topbar, 0, LV_PART_MAIN);
 
-    make_ch_badge(topbar, "CH1", "1.00V", "DC", COL_CH1,   2);
-    make_ch_badge(topbar, "CH2", "500m",  "AC", COL_CH2,  78);
-
-    /* timebase centre */
-    make_label(topbar, "500us/div", COL_WHITE,  LV_ALIGN_CENTER,  0, 0);
-
-    /* trigger info right */
-    make_label(topbar, "T DC " LV_SYMBOL_UP, COL_TRIG, LV_ALIGN_RIGHT_MID, -4, 0);
+    /* Only what is real today: one 8-bit channel, a 256-sample window, the trigger.
+     * Volts/div and time/div need calibration and the sample clock first. */
+    make_label(topbar, "CH1", COL_CH1, LV_ALIGN_LEFT_MID, 4, 0);
+    make_label(topbar, "256 samples", COL_WHITE, LV_ALIGN_CENTER, 0, 0);
+    s_tinfo = make_label(topbar, "", COL_TRIG, LV_ALIGN_RIGHT_MID, -4, 0);
 
     /* ── separators ────────────────────────────────────────────────────*/
     make_sep(s_scr, BAR_H);
@@ -231,15 +232,15 @@ void screen_waveform_enter(void *ctx)
     lv_obj_set_style_radius(div, 0, LV_PART_MAIN);
     lv_obj_set_style_pad_all(div, 0, LV_PART_MAIN);
 
-    /* status right — run indicator */
-    lv_obj_t *m2 = lv_label_create(measbar);
-    lv_label_set_text(m2, LV_SYMBOL_PLAY " RUN\nAuto");
-    lv_obj_set_style_text_color(m2, lv_color_make(0x00,0xFF,0x00), LV_PART_MAIN);
-    lv_obj_align(m2, LV_ALIGN_RIGHT_MID, -4, 0);
+    /* status right — run state; trigger mode is Normal (wait for a trigger) */
+    s_run = lv_label_create(measbar);
+    lv_obj_align(s_run, LV_ALIGN_RIGHT_MID, -4, 0);
 
     lv_screen_load(s_scr);
     s_seen = 0;
     scope_acq_start();
+    update_trig_ui();
+    update_run_ui();
     LOG_INF("screen_waveform: entered");
 }
 
@@ -253,9 +254,34 @@ void screen_waveform_exit(void *ctx)
 void screen_waveform_key(void *ctx, uint8_t key)
 {
     ARG_UNUSED(ctx);
-    ARG_UNUSED(key);
-    /* any key returns to launcher for now */
-    a2k_screen_pop();
+    uint8_t level, edge;
+
+    scope_acq_get_trigger(&level, &edge);
+    switch (key) {
+    case KEY_UP:
+        scope_acq_set_trigger(MIN(level + LEVEL_STEP, SCOPE_ACQ_LEVEL_MAX), edge);
+        break;
+    case KEY_DOWN:
+        scope_acq_set_trigger(MAX(level - LEVEL_STEP, SCOPE_ACQ_LEVEL_MIN), edge);
+        break;
+    case KEY_TRIG:
+        scope_acq_set_trigger(level, (edge + 1) % (FPGA_EDGE_ANY + 1));
+        break;
+    case KEY_RUN:
+        if (scope_acq_running()) {
+            scope_acq_stop();
+        } else {
+            scope_acq_start();
+        }
+        update_run_ui();
+        return;
+    case KEY_ENTER:
+        a2k_screen_pop();
+        return;
+    default:
+        return;   /* other keys: no scope function yet */
+    }
+    update_trig_ui();
 }
 
 void screen_waveform_render(void *ctx)
@@ -274,7 +300,6 @@ void screen_waveform_render(void *ctx)
         hi = MAX(hi, c);
     }
     lv_line_set_points(s_trace, s_pts, FPGA_CAPTURE_DEPTH);   /* re-set to invalidate */
-    lv_obj_set_y(s_trig, (int32_t)code_to_y(s_frame.level) - lv_obj_get_height(s_trig) / 2);
     lv_label_set_text_fmt(s_meas, "min %3u max %3u\nacq %u", lo, hi, s_frame.seq);
 }
 
