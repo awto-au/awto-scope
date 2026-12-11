@@ -4,304 +4,292 @@
 
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <zephyr/device.h>
 #include <zephyr/drivers/uart.h>
 #include <zephyr/logging/log.h>
+#include <zephyr/shell/shell.h>
 #include "a2k_board/drv.h"
 #include "a2k_board/dmm.h"
 
 LOG_MODULE_REGISTER(a2k_dmm, LOG_LEVEL_INF);
 
-static a2k_drv_t s_status = { .name = "dmm" };
-static const struct device *s_uart2;
+/* CS7721 TXD -> USART2 RX (PA3), 2400 8N1, one-way (docs/hantek/dmm-cs7721.md).
+ * Frame layout and segment codes: FS9721_LP3 datasheet section 13. The OEM digit
+ * table (fw_dmm_cs7721_decode_digits 0x0802a06c) is the same with nibbles swapped. */
 
-/* CS7721 stream: 14-byte frame, each byte is 0xNX where N=1..14 sequence and
- * X is a 4-bit LCD-segment nibble. This is transport over UART, not text UART. */
-static uint8_t s_frame_nibbles[14];
-static uint8_t s_expect_seq;
-static bool s_frame_ready;
+static a2k_drv_t s_status = { .name = "dmm" };
+
+static uint8_t s_work[DMM_FRAME_LEN];      /* ISR: frame being assembled */
+static uint8_t s_latest[DMM_FRAME_LEN];    /* ISR: last complete frame */
+static uint8_t s_next;                     /* next expected sequence number, 0 = hunting */
+static uint32_t s_seq;                     /* complete frames received */
 static struct dmm_stats s_stats;
 
-static int decode_seg_digit(uint8_t seg_pattern)
+/* ── decode ─────────────────────────────────────────────────────────────── */
+
+#define SEG_L     0x68u   /* the "L" of "0L" (overload) */
+#define SEG_BLANK 0x00u
+
+static int seg_to_digit(uint8_t seg)
 {
-	/* OEM fw_dmm_cs7721_decode_digits mapping (0x0802a06c). */
-	switch (seg_pattern) {
-	case 0x50: return 1;
-	case 0x51: return 7;
-	case 0x72: return 4;
-	case 0x86: return -2; /* 'L' / overload marker */
-	case 0xB5: return 2;
-	case 0xD7: return 0;
-	case 0xE3: return 5;
-	case 0xE7: return 6;
-	case 0xF1: return 3;
-	case 0xF3: return 9;
-	case 0xF7: return 8;
-	default:   return -1;
+	static const uint8_t table[10] = { 0x7D, 0x05, 0x5B, 0x1F, 0x27, 0x3E, 0x7E, 0x15, 0x7F, 0x3F };
+
+	for (int d = 0; d < 10; d++) {
+		if (table[d] == seg) {
+			return d;
+		}
+	}
+	return -1;
+}
+
+#define NB(n, b) ((nib[(n)] & BIT(b)) != 0)
+
+int dmm_decode(const uint8_t nib[DMM_FRAME_LEN], struct dmm_reading *out)
+{
+	struct dmm_reading r = { .status = DMM_OK };
+	bool overload = false, invalid = false, seen_digit = false;
+	int32_t count = 0;
+
+	/* annunciators */
+	r.flags |= NB(0, 3) ? DMM_FLAG_AC : 0;
+	r.flags |= NB(0, 2) ? DMM_FLAG_DC : 0;
+	r.flags |= NB(0, 1) ? DMM_FLAG_AUTO : 0;
+	r.flags |= NB(9, 0) ? DMM_FLAG_DIODE : 0;
+	r.flags |= NB(10, 0) ? DMM_FLAG_BEEP : 0;
+	r.flags |= NB(11, 1) ? DMM_FLAG_REL : 0;
+	r.flags |= NB(11, 0) ? DMM_FLAG_HOLD : 0;
+	r.flags |= NB(12, 0) ? DMM_FLAG_BAT : 0;
+
+	r.prefix_exp10 = NB(9, 2) ? -9 : NB(9, 3) ? -6 : NB(10, 3) ? -3 :
+			 NB(9, 1) ? 3 : NB(10, 1) ? 6 : 0;
+	r.unit = NB(12, 2) ? DMM_UNIT_VOLT : NB(12, 3) ? DMM_UNIT_AMPERE :
+		 NB(11, 2) ? DMM_UNIT_OHM : NB(11, 3) ? DMM_UNIT_FARAD :
+		 NB(12, 1) ? DMM_UNIT_HERTZ : NB(10, 2) ? DMM_UNIT_PERCENT : DMM_UNIT_NONE;
+
+	/* digits: segment byte i = (nib[1+2i] & 7) << 4 | nib[2+2i]; bit 3 of nib[1+2i] is
+	 * the sign (i=0) or a decimal point. Leading blanks read as 0. */
+	for (int i = 0; i < DMM_DIGITS; i++) {
+		uint8_t seg = (uint8_t)(((nib[1 + 2 * i] & 0x7) << 4) | (nib[2 + 2 * i] & 0xF));
+		int d = seg_to_digit(seg);
+
+		if (seg == SEG_L) {
+			overload = true;
+			r.digits[i] = DMM_DIGIT_BLANK;
+		} else if (seg == SEG_BLANK && !seen_digit) {
+			r.digits[i] = DMM_DIGIT_BLANK;
+		} else if (d >= 0) {
+			r.digits[i] = (uint8_t)d;
+			seen_digit = true;
+			count = count * 10 + d;
+			continue;
+		} else {
+			invalid = !overload;
+			r.digits[i] = DMM_DIGIT_BLANK;
+		}
+		count *= 10;
+	}
+
+	/* Decimal point: exactly one of these, else none. Defaults to 0 every frame
+	 * (the OEM USB packer left a stale value, awto-2000#208). */
+	r.frac_digits = NB(3, 3) ? 3 : NB(5, 3) ? 2 : NB(7, 3) ? 1 : 0;
+	r.count = NB(1, 3) ? -count : count;
+	r.exp10 = (int8_t)(r.prefix_exp10 - r.frac_digits);
+
+	if (overload) {
+		r.status = DMM_OVERLOAD;
+		r.count = 0;
+	} else if (invalid || !seen_digit) {
+		r.status = DMM_INVALID;
+	}
+	*out = r;
+	return r.status == DMM_OK ? 0 : r.status == DMM_OVERLOAD ? -EOVERFLOW : -EBADMSG;
+}
+
+const char *dmm_unit_name(enum dmm_unit unit)
+{
+	static const char * const names[] = {
+		[DMM_UNIT_NONE] = "", [DMM_UNIT_VOLT] = "V", [DMM_UNIT_AMPERE] = "A",
+		[DMM_UNIT_OHM] = "Ohm", [DMM_UNIT_FARAD] = "F", [DMM_UNIT_HERTZ] = "Hz",
+		[DMM_UNIT_PERCENT] = "%",
+	};
+
+	return unit < ARRAY_SIZE(names) ? names[unit] : "?";
+}
+
+static const char *prefix_name(int8_t exp10)
+{
+	switch (exp10) {
+	case -9: return "n";
+	case -6: return "u";
+	case -3: return "m";
+	case 3:  return "k";
+	case 6:  return "M";
+	default: return "";
 	}
 }
 
-static int decode_frame(const uint8_t *rx, struct dmm_reading *out)
+int dmm_reading_format(const struct dmm_reading *r, char *buf, size_t len)
 {
-	int d1, d2, d3, d4;
-	bool negative = (rx[1] & 0x08U) != 0U;
-	int32_t raw;
-	int dp = 0;
+	const char *unit = dmm_unit_name(r->unit);
+	const char *pre = prefix_name(r->prefix_exp10);
 
-	if (!out) {
-		return -EINVAL;
+	if (r->status == DMM_OVERLOAD) {
+		return snprintf(buf, len, "OL %s%s", pre, unit);
 	}
-
-	d1 = decode_seg_digit((rx[1] & 0x07U) | ((rx[2] & 0x0FU) << 4));
-	d2 = decode_seg_digit((rx[3] & 0x07U) | ((rx[4] & 0x0FU) << 4));
-	d3 = decode_seg_digit((rx[5] & 0x07U) | ((rx[6] & 0x0FU) << 4));
-	d4 = decode_seg_digit((rx[7] & 0x07U) | ((rx[8] & 0x0FU) << 4));
-
-	out->digits[0] = (uint8_t)((d1 >= 0) ? d1 : 0xFF);
-	out->digits[1] = (uint8_t)((d2 >= 0) ? d2 : 0xFF);
-	out->digits[2] = (uint8_t)((d3 >= 0) ? d3 : 0xFF);
-	out->digits[3] = (uint8_t)((d4 >= 0) ? d4 : 0xFF);
-	out->negative = negative;
-	out->decimal_pos = 0;
-	out->value_milli = 0;
-	out->status = DMM_VALUE_INVALID;
-
-	if (d1 == -2 || d2 == -2 || d3 == -2 || d4 == -2) {
-		out->status = DMM_VALUE_OVERLOAD;
-		return -EOVERFLOW;
+	if (r->status != DMM_OK) {
+		return snprintf(buf, len, "----");
 	}
+	uint32_t mag = (uint32_t)abs(r->count);
+	uint32_t div = r->frac_digits == 3 ? 1000 : r->frac_digits == 2 ? 100 : r->frac_digits == 1 ? 10 : 1;
 
-	/* Any unknown/overload segment pattern means no numeric value to return. */
-	if (d1 < 0 || d2 < 0 || d3 < 0 || d4 < 0) {
-		out->status = DMM_VALUE_INVALID;
-		return -ENODATA;
+	if (div == 1) {
+		return snprintf(buf, len, "%s%u %s%s", r->count < 0 ? "-" : "", mag, pre, unit);
 	}
-
-	raw = (int32_t)(d1 * 1000 + d2 * 100 + d3 * 10 + d4);
-
-	/* OEM decimal-point priority order (last match wins): rx[3], rx[5], rx[7]. */
-	if (rx[3] & 0x08U) {
-		dp = 1;
-	}
-	if (rx[5] & 0x08U) {
-		dp = 2;
-	}
-	if (rx[7] & 0x08U) {
-		dp = 3;
-	}
-	out->decimal_pos = (int8_t)dp;
-
-	/* Convert displayed value to milli-scaled units using decimal-point location.
-	 * dp=1 -> d.ddd (raw already in milli-units)
-	 * dp=2 -> dd.dd
-	 * dp=3 -> ddd.d
-	 * dp=0 -> dddd
-	 */
-	switch (dp) {
-	case 1: raw = raw; break;
-	case 2: raw = raw * 10; break;
-	case 3: raw = raw * 100; break;
-	default: raw = raw * 1000; break;
-	}
-
-	out->value_milli = negative ? -raw : raw;
-	out->status = DMM_VALUE_OK;
-	return 0;
+	return snprintf(buf, len, "%s%u.%0*u %s%s", r->count < 0 ? "-" : "", mag / div,
+			r->frac_digits, mag % div, pre, unit);
 }
 
-static void dmm_rx_byte(uint8_t b)
+/* ── USART2 receive ─────────────────────────────────────────────────────── */
+
+static void rx_byte(uint8_t b)
 {
-	uint8_t seq = (b >> 4) & 0x0F;
-	uint8_t nib = b & 0x0F;
+	uint8_t seq = b >> 4;
 
-	if (seq == 1U) {
-		s_frame_nibbles[0] = nib;
-		s_expect_seq = 2U;
+	if (seq == 1) {
+		s_next = 1;   /* frame start always resyncs */
+	} else if (seq != s_next) {
+		if (s_next != 0) {
+			s_stats.frames_bad_seq++;
+		}
+		s_next = 0;
 		return;
 	}
-
-	if (s_expect_seq < 2U || s_expect_seq > 14U) {
+	if (s_next == 0) {
 		return;
 	}
-
-	if (seq != s_expect_seq) {
-		/* Bad sequence: keep waiting for the next frame start (seq=1). */
-		s_expect_seq = 0U;
-		s_stats.frame_bad_seq++;
-		return;
-	}
-
-	s_frame_nibbles[seq - 1U] = nib;
-	if (seq == 14U) {
-		s_frame_ready = true;
-		s_stats.frame_ok++;
-		s_expect_seq = 0U;
+	s_work[seq - 1] = b & 0x0F;
+	if (seq == DMM_FRAME_LEN) {
+		memcpy(s_latest, s_work, sizeof(s_latest));
+		s_seq++;
+		s_stats.frames_ok++;
+		s_next = 0;
 	} else {
-		s_expect_seq++;
+		s_next = seq + 1;
 	}
 }
 
-static void dmm_uart_isr(const struct device *dev, void *user_data)
+static void uart_isr(const struct device *dev, void *user_data)
 {
 	ARG_UNUSED(user_data);
-	uart_irq_update(dev);
+	uint8_t buf[16];
 
+	uart_irq_update(dev);
 	while (uart_irq_rx_ready(dev)) {
-		uint8_t buf[16];
 		int n = uart_fifo_read(dev, buf, sizeof(buf));
+
 		for (int i = 0; i < n; i++) {
-			dmm_rx_byte(buf[i]);
+			rx_byte(buf[i]);
 		}
 	}
 }
 
 int dmm_init(void)
 {
+	const struct device *uart = DEVICE_DT_GET(DT_NODELABEL(usart2));
+
 	s_status.enabled = true;
-
-#if defined(CONFIG_AW2_HW_VALIDATED)
-	/* CS7721 serial output is one-way into USART2 RX (PA3), 2400 8N1.
-	 * Payload is 14-byte nibble-sequenced frames per FS9721/CS7721 protocol. */
-	s_uart2 = DEVICE_DT_GET(DT_NODELABEL(usart2));
-	if (!device_is_ready(s_uart2)) {
-		s_status.ok = false;
-		s_status.err = -ENODEV;
+	if (!device_is_ready(uart)) {
 		LOG_ERR("dmm: usart2 not ready");
-		return s_status.err;
+		return s_status.err = -ENODEV;
 	}
+	int rc = uart_irq_callback_user_data_set(uart, uart_isr, NULL);
 
-	int rc = uart_irq_callback_user_data_set(s_uart2, dmm_uart_isr, NULL);
 	if (rc < 0) {
-		s_status.ok = false;
-		s_status.err = rc;
-		LOG_ERR("dmm: failed to set usart2 irq callback (%d)", rc);
-		return rc;
+		LOG_ERR("dmm: usart2 irq callback: %d", rc);
+		return s_status.err = rc;
 	}
-
-	uart_irq_rx_enable(s_uart2);
-	LOG_INF("dmm: usart2 rx enabled (CS7721 framed protocol, 14-byte nibbles)");
-#endif
-
+	uart_irq_rx_enable(uart);
 	s_status.ok = true;
-	LOG_INF("dmm: CS7721 transport initialised");
+	LOG_INF("dmm: CS7721 receiver on usart2 (2400 8N1, 14-byte frames)");
 	return 0;
 }
 
 const a2k_drv_t *dmm_status(void) { return &s_status; }
 
-int dmm_reading_get(struct dmm_reading *out)
+static bool copy_latest(uint8_t out[DMM_FRAME_LEN], uint32_t *seq)
 {
-	uint8_t frame[14];
-	struct dmm_reading reading;
-	unsigned int key;
-	int rc;
+	unsigned int key = irq_lock();
+	uint32_t n = s_seq;
 
-	if (!out) {
-		return -EINVAL;
-	}
-
-	if (!s_frame_ready) {
-		return -EAGAIN;
-	}
-
-	key = irq_lock();
-	for (int i = 0; i < 14; i++) {
-		frame[i] = s_frame_nibbles[i];
-	}
+	memcpy(out, s_latest, DMM_FRAME_LEN);
 	irq_unlock(key);
-
-	rc = decode_frame(frame, &reading);
-	if (rc == 0) {
-		s_stats.decode_ok++;
-	} else if (rc == -EOVERFLOW) {
-		s_stats.decode_overload++;
-	} else {
-		s_stats.decode_invalid++;
+	if (seq) {
+		*seq = n;
 	}
-
-	*out = reading;
-	return rc;
+	return n != 0;
 }
 
-int dmm_frame_get(uint8_t out_frame[14])
+int dmm_frame_get(uint8_t out[DMM_FRAME_LEN])
 {
-	unsigned int key;
+	return copy_latest(out, NULL) ? 0 : -EAGAIN;
+}
 
-	if (!out_frame) {
-		return -EINVAL;
-	}
-	if (!s_frame_ready) {
+int dmm_reading_get(struct dmm_reading *out, uint32_t *seq)
+{
+	uint8_t nib[DMM_FRAME_LEN];
+
+	if (!copy_latest(nib, seq)) {
 		return -EAGAIN;
 	}
-
-	key = irq_lock();
-	for (int i = 0; i < 14; i++) {
-		out_frame[i] = s_frame_nibbles[i];
-	}
-	irq_unlock(key);
-
-	return 0;
+	return dmm_decode(nib, out);
 }
 
 void dmm_stats_get(struct dmm_stats *out)
 {
-	if (!out) {
-		return;
-	}
+	unsigned int key = irq_lock();
+
 	*out = s_stats;
+	irq_unlock(key);
 }
 
-bool dmm_reading_is_valid(const struct dmm_reading *r)
+#if defined(CONFIG_SHELL)
+
+static int cmd_dmm(const struct shell *sh, size_t argc, char **argv)
 {
-	if (!r) {
-		return false;
+	static const char * const flag_names[] = {
+		"AC", "DC", "AUTO", "DIODE", "BEEP", "HOLD", "REL", "BAT",
+	};
+	struct dmm_reading r;
+	struct dmm_stats st;
+	uint8_t nib[DMM_FRAME_LEN];
+	uint32_t seq;
+	char text[24];
+
+	dmm_stats_get(&st);
+	shell_print(sh, "frames ok %u, resyncs %u", st.frames_ok, st.frames_bad_seq);
+	int rc = dmm_reading_get(&r, &seq);
+
+	if (rc == -EAGAIN) {
+		shell_print(sh, "no frame received yet");
+		return 0;
 	}
-	if (r->status != DMM_VALUE_OK) {
-		return false;
-	}
-	for (int i = 0; i < 4; i++) {
-		if (r->digits[i] > 9U) {
-			return false;
+	dmm_reading_format(&r, text, sizeof(text));
+	shell_fprintf(sh, SHELL_NORMAL, "frame %u: %s  (count %d e%d)", seq, text, r.count, r.exp10);
+	for (int i = 0; i < ARRAY_SIZE(flag_names); i++) {
+		if (r.flags & BIT(i)) {
+			shell_fprintf(sh, SHELL_NORMAL, " %s", flag_names[i]);
 		}
 	}
-	if (r->decimal_pos < 0 || r->decimal_pos > 3) {
-		return false;
-	}
-	return true;
+	shell_print(sh, "");
+	dmm_frame_get(nib);
+	shell_hexdump(sh, nib, sizeof(nib));
+	return 0;
 }
 
-int dmm_reading_format(const struct dmm_reading *r, char *buf, size_t buf_len)
-{
-	if (!r || !buf || buf_len == 0U) {
-		return -EINVAL;
-	}
+SHELL_CMD_REGISTER(dmm, NULL, "Latest CS7721 DMM reading, flags, counters, raw frame", cmd_dmm);
 
-	if (r->status == DMM_VALUE_OVERLOAD) {
-		return snprintf(buf, buf_len, "OL");
-	}
-	if (!dmm_reading_is_valid(r)) {
-		return snprintf(buf, buf_len, "ERR");
-	}
-
-	if (r->decimal_pos == 0) {
-		return snprintf(buf, buf_len, "%c%u%u%u%u",
-			r->negative ? '-' : '+',
-			r->digits[0], r->digits[1], r->digits[2], r->digits[3]);
-	}
- if (r->decimal_pos == 1) {
-		return snprintf(buf, buf_len, "%c%u.%u%u%u",
-			r->negative ? '-' : '+',
-			r->digits[0], r->digits[1], r->digits[2], r->digits[3]);
-	}
-	if (r->decimal_pos == 2) {
-		return snprintf(buf, buf_len, "%c%u%u.%u%u",
-			r->negative ? '-' : '+',
-			r->digits[0], r->digits[1], r->digits[2], r->digits[3]);
-	}
-
-	return snprintf(buf, buf_len, "%c%u%u%u.%u",
-		r->negative ? '-' : '+',
-		r->digits[0], r->digits[1], r->digits[2], r->digits[3]);
-}
+#endif /* CONFIG_SHELL */
 
 #endif /* CONFIG_AW2_DMM */
