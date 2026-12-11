@@ -207,6 +207,9 @@
                            * (already RE'd: VID 0x0483 PID 0x2d42, EP2 out / EP1 in,
                            * 9-byte frame; see hkoosha/hanteker hanteker_lib)
                            * STM32F103 label is &usb (not &usbd which is a different binding) */
+	/* usb_dc_stm32 applies the default pinctrl state; without one it fails with -ENOENT */
+	pinctrl-0 = <&usb_dm_pa11 &usb_dp_pa12>;
+	pinctrl-names = "default";
 	status = "okay";
 
 	cdc_acm_uart0: cdc_acm_uart0 {
