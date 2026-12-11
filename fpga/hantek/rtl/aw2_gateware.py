@@ -162,7 +162,7 @@ def simulate():
         for _ in range(T): await ctx.tick()
         return got
 
-    EDGE_AT = 80
+    EDGE_AT = 300   # past the pre-trigger fill hold-off (256 - post 30 - 2 = 224 samples)
     def slice_at(i):
         base = 60 if i < EDGE_AT else 200
         phase = i & 1
@@ -180,7 +180,7 @@ def simulate():
         # arm over SPI
         await frame(ctx, CMD_WRITE, 0x1C, 0x01, data=[1])
         # feed the interleaved ADC stream through the edge
-        for i in range(160):
+        for i in range(EDGE_AT + 100):
             v, p = slice_at(i)
             ctx.set(dut.adc, v); ctx.set(dut.phase, p)
             await ctx.tick()
@@ -200,11 +200,11 @@ def simulate():
     out("═"*70); out(" aw2_gateware — end-to-end over SPI-v2"); out("═"*70)
     st = res.get("status", 0); wp = res.get("wp"); win = res.get("win", [])
     ok_frozen = bool(st & 0b100)
-    ok_wp     = wp is not None and abs(wp - EDGE_AT) <= 3
+    ok_wp     = wp is not None and abs(wp - EDGE_AT % DEPTH) <= 3
     ok_win    = len(win) == 8 and win[0] < 128 and win[-1] > 128
     out(f"  SPI-configured trigger, armed over SPI")
     out(f"  STATUS after capture : 0b{st:03b} (armed/trig/frozen)  {'PASS' if ok_frozen else 'FAIL'}")
-    out(f"  wp_trig via SPI      : {wp} (≈ edge {EDGE_AT})          {'PASS' if ok_wp else 'FAIL'}")
+    out(f"  wp_trig via SPI      : {wp} (≈ edge {EDGE_AT} mod {DEPTH})  {'PASS' if ok_wp else 'FAIL'}")
     out(f"  window via SPI burst : {win}")
     out(f"    (pre-low → post-high, interleave-corrected)          {'PASS' if ok_win else 'FAIL'}")
 

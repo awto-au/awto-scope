@@ -1,5 +1,6 @@
 #include "screens/screen_waveform.h"
 #include "a2k/ui/screen_mgr.h"
+#include "scope_acq.h"
 #include <zephyr/logging/log.h>
 #include <lvgl.h>
 
@@ -40,6 +41,18 @@ LOG_MODULE_REGISTER(a2k_screen_waveform, LOG_LEVEL_INF);
 #define COL_SEP      lv_color_make(0x50,0x50,0x50)
 
 static lv_obj_t *s_scr;
+static lv_obj_t *s_trace;
+static lv_obj_t *s_trig;
+static lv_obj_t *s_meas;
+static lv_point_precise_t s_pts[FPGA_CAPTURE_DEPTH];
+static struct scope_frame s_frame;
+static uint32_t s_seen;
+
+/* ADC code 0..255 -> graticule y (255 at the top) */
+static lv_value_precise_t code_to_y(uint8_t code)
+{
+    return (lv_value_precise_t)((GRAT_H - 1) - (int)code * (GRAT_H - 1) / 255);
+}
 
 /* ── helper: thin horizontal rule ───────────────────────────────────────*/
 static void make_sep(lv_obj_t *parent, int y)
@@ -112,11 +125,9 @@ static void make_graticule(lv_obj_t *parent)
     lv_obj_set_style_border_width(bg, 1, LV_PART_MAIN);
     lv_obj_set_style_radius(bg, 0, LV_PART_MAIN);
     lv_obj_set_style_pad_all(bg, 0, LV_PART_MAIN);
+    lv_obj_set_scrollable(bg, false);   /* full-size trace must not add scrollbars */
 
-    /* 12×8 grid — major divisions, drawn as short tick marks on axes.
-     * Fluke style: centre cross + short ticks on the axes, not full grid lines */
-    int div_x = GRAT_W / 12;   /* 25 px */
-    int div_y = GRAT_H / 8;    /* 23 px (close enough) */
+    /* Fluke style: centre cross only (division ticks not drawn yet) */
     int cx = GRAT_W / 2;
     int cy = GRAT_H / 2;
 
@@ -138,39 +149,23 @@ static void make_graticule(lv_obj_t *parent)
     lv_obj_set_style_line_width(vl, 1, LV_PART_MAIN);
     lv_obj_set_style_line_opa(vl, LV_OPA_COVER, LV_PART_MAIN);
 
-    /* stub sine wave CH1 — 2 cycles via lv_line (single widget, static pts) */
-    static const int8_t sin_lut[64] = {
-         0,  5, 11, 16, 21, 26, 31, 35, 39, 42, 45, 48, 50, 52, 54, 54,
-        55, 54, 54, 52, 50, 48, 45, 42, 39, 35, 31, 26, 21, 16, 11,  5,
-         0, -5,-11,-16,-21,-26,-31,-35,-39,-42,-45,-48,-50,-52,-54,-54,
-       -55,-54,-54,-52,-50,-48,-45,-42,-39,-35,-31,-26,-21,-16,-11, -5,
-    };
-    /* 64 points spaced across GRAT_W, static so it lives in BSS not stack */
-    static lv_point_precise_t wave_pts[64];
-    for (int i = 0; i < 64; i++) {
-        wave_pts[i].x = (lv_value_precise_t)(i * GRAT_W / 64);
-        int yi = cy - 30 - sin_lut[i];
-        if (yi < 2) { yi = 2; }
-        if (yi > GRAT_H - 4) { yi = GRAT_H - 4; }
-        wave_pts[i].y = (lv_value_precise_t)yi;
+    /* CH1 trace: one point per capture sample, trigger at the centre column.
+     * Flat at mid-scale until the first frame arrives. */
+    for (int i = 0; i < FPGA_CAPTURE_DEPTH; i++) {
+        s_pts[i].x = (lv_value_precise_t)(i * (GRAT_W - 1) / (FPGA_CAPTURE_DEPTH - 1));
+        s_pts[i].y = code_to_y(128);
     }
-    lv_obj_t *wave = lv_line_create(bg);
-    lv_line_set_points(wave, wave_pts, 64);
-    lv_obj_set_style_line_color(wave, COL_CH1, LV_PART_MAIN);
-    lv_obj_set_style_line_width(wave, 1, LV_PART_MAIN);
-    lv_obj_set_style_line_opa(wave, LV_OPA_COVER, LV_PART_MAIN);
+    s_trace = lv_line_create(bg);
+    lv_line_set_points(s_trace, s_pts, FPGA_CAPTURE_DEPTH);
+    lv_obj_set_style_line_color(s_trace, COL_CH1, LV_PART_MAIN);
+    lv_obj_set_style_line_width(s_trace, 1, LV_PART_MAIN);
+    lv_obj_set_style_line_opa(s_trace, LV_OPA_COVER, LV_PART_MAIN);
 
-    /* trigger level marker — magenta T on left border */
-    lv_obj_t *trig = lv_label_create(bg);
-    lv_label_set_text(trig, "T");
-    lv_obj_set_style_text_color(trig, COL_TRIG, LV_PART_MAIN);
-    lv_obj_align(trig, LV_ALIGN_LEFT_MID, 2, -30);
-
-    /* CH1 ground marker on left */
-    lv_obj_t *gnd1 = lv_label_create(bg);
-    lv_label_set_text(gnd1, LV_SYMBOL_MINUS);
-    lv_obj_set_style_text_color(gnd1, COL_CH1, LV_PART_MAIN);
-    lv_obj_align(gnd1, LV_ALIGN_LEFT_MID, 2, -30 + 10);
+    /* trigger level marker — magenta T on the left border, moved to the level in render */
+    s_trig = lv_label_create(bg);
+    lv_label_set_text(s_trig, "T");
+    lv_obj_set_style_text_color(s_trig, COL_TRIG, LV_PART_MAIN);
+    lv_obj_set_pos(s_trig, 2, 0);   /* top-left based: render sets y to the level */
 }
 
 void screen_waveform_enter(void *ctx)
@@ -220,11 +215,11 @@ void screen_waveform_enter(void *ctx)
     lv_obj_set_style_radius(measbar, 0, LV_PART_MAIN);
     lv_obj_set_style_pad_all(measbar, 2, LV_PART_MAIN);
 
-    /* CH1 measurements left */
-    lv_obj_t *m1 = lv_label_create(measbar);
-    lv_label_set_text(m1, "Vpp  2.14V\nFreq 1.00k");
-    lv_obj_set_style_text_color(m1, COL_CH1, LV_PART_MAIN);
-    lv_obj_align(m1, LV_ALIGN_LEFT_MID, 4, 0);
+    /* CH1 measurements left: raw ADC codes until volts calibration exists */
+    s_meas = lv_label_create(measbar);
+    lv_label_set_text(s_meas, "min --- max ---\nwaiting for trigger");
+    lv_obj_set_style_text_color(s_meas, COL_CH1, LV_PART_MAIN);
+    lv_obj_align(s_meas, LV_ALIGN_LEFT_MID, 4, 0);
 
     /* divider */
     lv_obj_t *div = lv_obj_create(measbar);
@@ -243,12 +238,15 @@ void screen_waveform_enter(void *ctx)
     lv_obj_align(m2, LV_ALIGN_RIGHT_MID, -4, 0);
 
     lv_screen_load(s_scr);
+    s_seen = 0;
+    scope_acq_start();
     LOG_INF("screen_waveform: entered");
 }
 
 void screen_waveform_exit(void *ctx)
 {
     ARG_UNUSED(ctx);
+    scope_acq_stop();
     if (s_scr) { lv_obj_delete(s_scr); s_scr = NULL; }
 }
 
@@ -260,7 +258,25 @@ void screen_waveform_key(void *ctx, uint8_t key)
     a2k_screen_pop();
 }
 
-void screen_waveform_render(void *ctx) { ARG_UNUSED(ctx); }
+void screen_waveform_render(void *ctx)
+{
+    ARG_UNUSED(ctx);
+    if (!s_scr || !scope_acq_latest(&s_frame, &s_seen)) {
+        return;
+    }
+    uint8_t lo = 255, hi = 0;
+
+    for (int i = 0; i < FPGA_CAPTURE_DEPTH; i++) {
+        uint8_t c = s_frame.s[i];
+
+        s_pts[i].y = code_to_y(c);
+        lo = MIN(lo, c);
+        hi = MAX(hi, c);
+    }
+    lv_line_set_points(s_trace, s_pts, FPGA_CAPTURE_DEPTH);   /* re-set to invalidate */
+    lv_obj_set_y(s_trig, (int32_t)code_to_y(s_frame.level) - lv_obj_get_height(s_trig) / 2);
+    lv_label_set_text_fmt(s_meas, "min %3u max %3u\nacq %u", lo, hi, s_frame.seq);
+}
 
 const a2k_screen_ops_t screen_waveform_ops = {
     .on_enter  = screen_waveform_enter,

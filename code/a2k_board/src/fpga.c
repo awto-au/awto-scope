@@ -84,7 +84,7 @@ int fpga_capture(const struct fpga_trigger *trig, uint8_t *wp_trig)
 		}
 	}
 	if (rc == 0) {
-		LOG_WRN("fpga: capture not frozen after %d status polls (status=0x%02x)",
+		LOG_DBG("fpga: capture not frozen after %d status polls (status=0x%02x)",
 			CAPTURE_POLLS, st);
 		rc = -ETIMEDOUT;
 	}
