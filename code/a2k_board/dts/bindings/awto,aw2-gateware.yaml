@@ -1,0 +1,5 @@
+description: aw2_gateware MachXO2 design, SPI-v2 register interface (docs/hantek/fpga-spi-v2.md)
+
+compatible: "awto,aw2-gateware"
+
+include: spi-device.yaml

@@ -23,8 +23,8 @@
 //
 using System;
 using System.Net.Sockets;
+using Antmicro.Renode.Core;
 using Antmicro.Renode.Peripherals.Bus;
-using Antmicro.Renode.Peripherals.GPIOPort;
 using Antmicro.Renode.Logging;
 
 namespace Antmicro.Renode.Peripherals.Video
@@ -44,32 +44,45 @@ namespace Antmicro.Renode.Peripherals.Video
         public void Reset()
         {
             lastResponse = 0;
-            csAsserted = false;
+            rxPending = false;
+            Array.Clear(regs, 0, regs.Length);
+            // A Renode GPIO line starts low = CS asserted; EnsureConnected mirrors that into the sim.
+            // (Renode drops writes to a pin still in input mode, so firmware's early "CS high" can be lost.)
+            csAsserted = true;
             Reconnect();
         }
 
-        // ---- SPI1 controller MMIO: SR always ready; DR write -> xfer; DR read -> last MISO.
+        // ---- SPI1 controller MMIO: TXE always set; DR write -> xfer and RXNE; DR read -> MISO, clears RXNE.
+        // Other registers (CR1, CR2, ...) read back what was written: Zephyr releases CS only if CR1.MSTR reads 1.
         public uint ReadDoubleWord(long offset) => ReadReg(offset);
         public ushort ReadWord(long offset) => (ushort)ReadReg(offset);
         public byte ReadByte(long offset) => (byte)ReadReg(offset);
-        public void WriteDoubleWord(long offset, uint value) => WriteReg(offset, (byte)value);
-        public void WriteWord(long offset, ushort value) => WriteReg(offset, (byte)value);
+        public void WriteDoubleWord(long offset, uint value) => WriteReg(offset, value);
+        public void WriteWord(long offset, ushort value) => WriteReg(offset, value);
         public void WriteByte(long offset, byte value) => WriteReg(offset, value);
 
         private uint ReadReg(long offset)
         {
             switch(offset)
             {
-                case 0x08: return 0x03;         // SR: RXNE=1, TXE=1, BSY=0 — never blocks the firmware
-                case 0x0c: return lastResponse; // DR: MISO byte from the last xfer
-                default:   return 0;
+                // SR: TXE=1, BSY=0. RXNE must clear on DR read: Zephyr drains RX until RXNE=0.
+                case 0x08: return rxPending ? 0x03u : 0x02u;
+                case 0x0c: rxPending = false; return lastResponse; // DR: MISO byte from the last xfer
+                default:   return regs[(offset >> 2) & 0xff];
             }
         }
 
-        private void WriteReg(long offset, byte b)
+        private void WriteReg(long offset, uint value)
         {
-            if(offset != 0x0c) return;          // only DR writes carry SPI bytes
-            lastResponse = Xfer(b);
+            if(offset == 0x0c)
+            {
+                lastResponse = Xfer((byte)value);
+                rxPending = true;
+            }
+            else if(offset != 0x08)
+            {
+                regs[(offset >> 2) & 0xff] = value;
+            }
         }
 
         // ---- CS line, routed from GPIOA PA4. Low = frame begin, high = frame end.
@@ -77,6 +90,7 @@ namespace Antmicro.Renode.Peripherals.Video
         {
             // PA4 is active-low chip-select. value==false -> CS asserted.
             bool assert = !value;
+            this.Log(LogLevel.Debug, "CS pin {0} -> {1}", number, value ? "high" : "low");
             if(assert == csAsserted)
             {
                 return;
@@ -118,6 +132,10 @@ namespace Antmicro.Renode.Peripherals.Video
             client.NoDelay = true;
             client.Connect(host, port);
             stream = client.GetStream();
+            stream.WriteByte(csAsserted ? (byte)0x01 : (byte)0x02);   // sync the sim's CS to the line
+            stream.WriteByte(0);
+            stream.Flush();
+            stream.ReadByte();
         }
 
         private void Reconnect()
@@ -131,7 +149,9 @@ namespace Antmicro.Renode.Peripherals.Video
         private readonly int port;
         private TcpClient client;
         private NetworkStream stream;
+        private readonly uint[] regs = new uint[0x100];   // 0x400 window / 4
         private byte lastResponse;
+        private bool rxPending;
         private bool csAsserted;
     }
 }

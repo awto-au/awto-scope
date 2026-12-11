@@ -1,12 +1,45 @@
 #ifndef A2K_BOARD_FPGA_H
 #define A2K_BOARD_FPGA_H
 
+#include <stddef.h>
 #include <stdint.h>
+#include <zephyr/sys/util.h>
 #include "a2k_board/drv.h"
+
+/* aw2_gateware SPI-v2 address map (fpga/hantek/rtl/aw2_gateware.py) */
+#define FPGA_CAPTURE_BASE   0x0000u   /* frozen capture ring; low 8 bits wrap */
+#define FPGA_CAPTURE_DEPTH  256u
+#define FPGA_REG_STATUS     0x1C00u   /* FPGA_STATUS_* bits */
+#define FPGA_REG_CTRL       0x1C01u   /* any write arms a capture */
+#define FPGA_REG_WPTRIG     0x1C04u   /* ring index of the trigger sample */
+#define FPGA_REG_TEDGE      0x1C10u   /* FPGA_EDGE_*; TLEVEL and THYST follow at +1, +2 */
+#define FPGA_REG_POSTDLY    0x1C18u   /* samples captured after the trigger */
+#define FPGA_REG_MEASOFF    0x1F04u   /* interleave-cal measured B-slice offset */
+#define FPGA_REG_UNMAPPED   0x1FFFu   /* unmapped: reads FPGA_UNMAPPED_VALUE (alive probe) */
+#define FPGA_UNMAPPED_VALUE 0xA5u
+
+#define FPGA_STATUS_ARMED     BIT(0)
+#define FPGA_STATUS_TRIGGERED BIT(1)
+#define FPGA_STATUS_FROZEN    BIT(2)
+
+#define FPGA_EDGE_RISING  0u
+#define FPGA_EDGE_FALLING 1u
+#define FPGA_EDGE_ANY     2u
+
+#define FPGA_MAX_BURST FPGA_CAPTURE_DEPTH
+
+struct fpga_trigger {
+	uint8_t edge;
+	uint8_t level;
+	uint8_t hyst;
+	uint8_t post;
+};
 
 int              fpga_init(void);
 const a2k_drv_t *fpga_status(void);
-void             fpga_write_reg(uint8_t addr, uint8_t data);
-int              fpga_read_reg(uint8_t addr, uint8_t *out);
+int              fpga_read(uint16_t addr, uint8_t *buf, size_t n);
+int              fpga_write(uint16_t addr, const uint8_t *buf, size_t n);
+/* Set the trigger, arm, wait for the freeze; *wp_trig = ring index of the trigger sample. */
+int              fpga_capture(const struct fpga_trigger *trig, uint8_t *wp_trig);
 
 #endif /* A2K_BOARD_FPGA_H */

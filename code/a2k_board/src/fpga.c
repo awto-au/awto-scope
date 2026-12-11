@@ -2,42 +2,213 @@
 
 #if defined(CONFIG_AW2_FPGA)
 
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+#include <zephyr/drivers/spi.h>
 #include <zephyr/logging/log.h>
+#include <zephyr/shell/shell.h>
 #include "a2k_board/drv.h"
 #include "a2k_board/fpga.h"
 
 LOG_MODULE_REGISTER(a2k_fpga, LOG_LEVEL_INF);
 
+/* SPI-v2 frame: CS low, CMD, ADDR_HI, ADDR_LO, payload, CS high (docs/hantek/fpga-spi-v2.md) */
+#define CMD_WRITE 0x02u
+#define CMD_READ  0x03u
+#define HDR_LEN   3u
+
+/* STATUS polls before giving up on a freeze. The socket co-sim test freezes within this
+ * bound; on hardware the wait depends on the input signal (trigger modes come later). */
+#define CAPTURE_POLLS 16
+
+static const struct spi_dt_spec s_spi = SPI_DT_SPEC_GET(
+	DT_NODELABEL(fpga_spi), SPI_OP_MODE_CONTROLLER | SPI_WORD_SET(8) | SPI_TRANSFER_MSB);
+
 static a2k_drv_t s_status = { .name = "fpga" };
+static uint8_t s_tx[HDR_LEN + FPGA_MAX_BURST];
+static uint8_t s_rx[HDR_LEN + FPGA_MAX_BURST];
+static K_MUTEX_DEFINE(s_lock);
+
+static int frame(uint8_t cmd, uint16_t addr, const uint8_t *wr, uint8_t *rd, size_t n)
+{
+	if (n > FPGA_MAX_BURST) {
+		return -EINVAL;
+	}
+	k_mutex_lock(&s_lock, K_FOREVER);
+	s_tx[0] = cmd;
+	s_tx[1] = addr >> 8;
+	s_tx[2] = addr & 0xFF;
+	if (wr) {
+		memcpy(&s_tx[HDR_LEN], wr, n);
+	} else {
+		memset(&s_tx[HDR_LEN], 0xFF, n);
+	}
+	const struct spi_buf tb = { .buf = s_tx, .len = HDR_LEN + n };
+	const struct spi_buf rb = { .buf = s_rx, .len = HDR_LEN + n };
+	const struct spi_buf_set txs = { .buffers = &tb, .count = 1 };
+	const struct spi_buf_set rxs = { .buffers = &rb, .count = 1 };
+	int rc = spi_transceive_dt(&s_spi, &txs, &rxs);
+
+	if (rc == 0 && rd) {
+		memcpy(rd, &s_rx[HDR_LEN], n);
+	}
+	k_mutex_unlock(&s_lock);
+	return rc;
+}
+
+int fpga_read(uint16_t addr, uint8_t *buf, size_t n)
+{
+	return frame(CMD_READ, addr, NULL, buf, n);
+}
+
+int fpga_write(uint16_t addr, const uint8_t *buf, size_t n)
+{
+	return frame(CMD_WRITE, addr, buf, NULL, n);
+}
+
+int fpga_capture(const struct fpga_trigger *trig, uint8_t *wp_trig)
+{
+	const uint8_t tcfg[] = { trig->edge, trig->level, trig->hyst };
+	const uint8_t arm = 1;
+	uint8_t st = 0;
+	int rc;
+
+	rc = fpga_write(FPGA_REG_TEDGE, tcfg, sizeof(tcfg));
+	rc = rc ?: fpga_write(FPGA_REG_POSTDLY, &trig->post, 1);
+	rc = rc ?: fpga_write(FPGA_REG_CTRL, &arm, 1);
+	for (int i = 0; rc == 0 && i < CAPTURE_POLLS; i++) {
+		rc = fpga_read(FPGA_REG_STATUS, &st, 1);
+		if (rc == 0 && (st & FPGA_STATUS_FROZEN)) {
+			return fpga_read(FPGA_REG_WPTRIG, wp_trig, 1);
+		}
+	}
+	if (rc == 0) {
+		LOG_WRN("fpga: capture not frozen after %d status polls (status=0x%02x)",
+			CAPTURE_POLLS, st);
+		rc = -ETIMEDOUT;
+	}
+	return rc;
+}
 
 int fpga_init(void)
 {
+	uint8_t alive = 0;
+	uint8_t st = 0;
+
 	s_status.enabled = true;
+	if (!spi_is_ready_dt(&s_spi)) {
+		LOG_ERR("fpga: SPI1 not ready");
+		return -ENODEV;
+	}
+	int rc = fpga_read(FPGA_REG_UNMAPPED, &alive, 1);
 
-#if defined(CONFIG_AW2_HW_VALIDATED)
-	/* SPI1: PA5=SCK, PA6=MISO, PA7=MOSI, PA4=CS (active-low).
-	 * Mode 0 (CPOL=0 CPHA=0), 8-bit, up to ~25 MHz per MachXO2 spec.
-	 * Confirmed from ghidra_names.tsv ptr_spi1 / fw_fpga_spi_init. */
-	LOG_INF("fpga: HW_VALIDATED: SPI1 FPGA init skipped (not yet implemented)");
-#endif
-
+	rc = rc ?: fpga_read(FPGA_REG_STATUS, &st, 1);
+	if (rc || alive != FPGA_UNMAPPED_VALUE) {
+		LOG_WRN("fpga: no aw2_gateware on SPI1 (rc=%d probe=0x%02x, want 0x%02x)",
+			rc, alive, FPGA_UNMAPPED_VALUE);
+		return rc ? rc : -ENODEV;
+	}
 	s_status.ok = true;
-	LOG_INF("fpga: driver initialised (MachXO2 SPI stub)");
+	LOG_INF("fpga: aw2_gateware alive on SPI1 (status=0x%02x)", st);
 	return 0;
 }
 
 const a2k_drv_t *fpga_status(void) { return &s_status; }
 
-void fpga_write_reg(uint8_t addr, uint8_t data)
+#if defined(CONFIG_SHELL)
+
+static int cmd_probe(const struct shell *sh, size_t argc, char **argv)
 {
-	LOG_INF("fpga: write reg 0x%02x = 0x%02x (stub)", addr, data);
+	int rc = fpga_init();
+
+	shell_print(sh, "fpga: %s (rc=%d)", rc ? "no response" : "alive", rc);
+	return rc;
 }
 
-int fpga_read_reg(uint8_t addr, uint8_t *out)
+static void hexdump(const struct shell *sh, uint16_t addr, const uint8_t *buf, size_t n)
 {
-	LOG_DBG("fpga: read reg 0x%02x (stub)", addr);
-	if (out) { *out = 0x00; }
+	for (size_t i = 0; i < n; i += 16) {
+		char line[16 * 3 + 1];
+		size_t k = 0;
+
+		for (size_t j = i; j < n && j < i + 16; j++) {
+			k += snprintf(&line[k], sizeof(line) - k, "%02x ", buf[j]);
+		}
+		shell_print(sh, "%04x: %s", (unsigned int)(addr + i), line);
+	}
+}
+
+static int cmd_read(const struct shell *sh, size_t argc, char **argv)
+{
+	uint16_t addr = strtoul(argv[1], NULL, 0);
+	size_t n = argc > 2 ? strtoul(argv[2], NULL, 0) : 1;
+	static uint8_t buf[FPGA_MAX_BURST];
+	int rc = fpga_read(addr, buf, n);
+
+	if (rc) {
+		shell_error(sh, "fpga read: rc=%d", rc);
+		return rc;
+	}
+	hexdump(sh, addr, buf, n);
 	return 0;
 }
+
+static int cmd_write(const struct shell *sh, size_t argc, char **argv)
+{
+	uint16_t addr = strtoul(argv[1], NULL, 0);
+	uint8_t buf[16];
+	size_t n = MIN(argc - 2, sizeof(buf));
+
+	for (size_t i = 0; i < n; i++) {
+		buf[i] = strtoul(argv[2 + i], NULL, 0);
+	}
+	int rc = fpga_write(addr, buf, n);
+
+	if (rc) {
+		shell_error(sh, "fpga write: rc=%d", rc);
+	}
+	return rc;
+}
+
+/* fpga capture [level] [n]: rising edge, hysteresis 8, 30 post-trigger samples. */
+static int cmd_capture(const struct shell *sh, size_t argc, char **argv)
+{
+	struct fpga_trigger trig = { .edge = FPGA_EDGE_RISING, .level = 128, .hyst = 8, .post = 30 };
+	size_t n = argc > 2 ? MIN(strtoul(argv[2], NULL, 0), FPGA_CAPTURE_DEPTH) : 16;
+	static uint8_t win[FPGA_CAPTURE_DEPTH];
+	uint8_t wp = 0;
+
+	if (argc > 1) {
+		trig.level = strtoul(argv[1], NULL, 0);
+	}
+	int rc = fpga_capture(&trig, &wp);
+
+	if (rc) {
+		shell_error(sh, "fpga capture: rc=%d", rc);
+		return rc;
+	}
+	uint16_t start = (uint16_t)((wp - n / 2) & (FPGA_CAPTURE_DEPTH - 1));
+
+	rc = fpga_read(FPGA_CAPTURE_BASE + start, win, n);
+	if (rc) {
+		shell_error(sh, "fpga capture: window read rc=%d", rc);
+		return rc;
+	}
+	shell_print(sh, "fpga capture: frozen, level=%u wp_trig=%u, window from %u:",
+		    trig.level, wp, start);
+	hexdump(sh, start, win, n);
+	return 0;
+}
+
+SHELL_STATIC_SUBCMD_SET_CREATE(sub_fpga,
+	SHELL_CMD(probe, NULL, "Check aw2_gateware responds on SPI1", cmd_probe),
+	SHELL_CMD_ARG(read, NULL, "read <addr> [n]", cmd_read, 2, 1),
+	SHELL_CMD_ARG(write, NULL, "write <addr> <byte>...", cmd_write, 3, 15),
+	SHELL_CMD_ARG(capture, NULL, "capture [level] [n]: arm, wait, print window", cmd_capture, 1, 2),
+	SHELL_SUBCMD_SET_END);
+SHELL_CMD_REGISTER(fpga, &sub_fpga, "aw2_gateware SPI-v2 access", NULL);
+
+#endif /* CONFIG_SHELL */
 
 #endif /* CONFIG_AW2_FPGA */

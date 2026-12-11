@@ -188,12 +188,19 @@
 	status = "okay";
 };
 
-&spi1 {                   /* [V] 2 refs -- FPGA config and/or CS7721 DMM serial */
+&spi1 {                   /* [V] FPGA runtime link: SPI1 + PA4 chip-select (OEM fw_fpga_spi_init) */
 	/* STM32F1 pinctrl uses _master_/_slave_ suffix for SPI direction */
 	pinctrl-0 = <&spi1_sck_master_pa5 &spi1_miso_master_pa6 &spi1_mosi_master_pa7>;
 	pinctrl-names = "default";
-	status = "disabled";      /* not needed for first stage; enable when FPGA/DMM driver added */
-	/* cs-gpios = <...>;  add FPGA / DMM chip-selects when traced */
+	cs-gpios = <&gpioa 4 GPIO_ACTIVE_LOW>;
+	status = "okay";
+
+	fpga_spi: fpga@0 {
+		compatible = "awto,aw2-gateware";
+		reg = <0>;
+		/* STM32F103 SPI rated max 18 MHz; the gateware oversamples SCK with its fabric clock */
+		spi-max-frequency = <18000000>;
+	};
 };
 
 &usb {                    /* [V] USB FS device -- DFU + the Hantek USB control protocol
