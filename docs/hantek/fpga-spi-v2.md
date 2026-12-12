@@ -144,11 +144,12 @@ Distilled from ScopeFun, BitScope, LiteScope, SUMP/OLS and enxor
   (8 bit), `0x1F04` interleave-cal measured offset (low byte; placeholder for the
   chip-ID slot), else `0xA5`.
 - Write: `0x1C01` (any value arms), `0x1C10` edge (0 rising, 1 falling, 2 any),
-  `0x1C11` level, `0x1C12` hysteresis, `0x1C18` post-trigger delay (low byte),
+  `0x1C11` level, `0x1C12` hysteresis, `0x1C14` bits [3:0] log2 decimation (0 = 250 MSa/s;
+  n keeps 1 of 2^n samples, subsampled), `0x1C18` post-trigger delay (low byte),
   `0x1D00`/`0x1D01` front-end bytes (shifted MSB-first into U1/U7, bit 7 → QH;
   bit-to-Q mapping unverified on the board). The firmware does the latching-relay
   pulse: write with the coil bit, wait, write without.
-- Not yet: `0x05`, `0x0A`, `0x1C02–03`, `0x1C14`, `0x1C1C`, `0x1C20–24`,
+- Not yet: `0x05`, `0x0A`, `0x1C02–03`, `0x1C14` hres/minmax bits, `0x1C1C`, `0x1C20–24`,
   `0x1E00+`, `0x1F00`, `0x1F08`.
 
 The private `spi_debug.py` exploration block (2026-07) prototyped STATUS, temp,

@@ -4,12 +4,14 @@
 Integrates the redesign spine into one synthesizable module and drives the whole
 flow over SPI-v2:
 
-    interleaved ADC → interleave-cal (auto) → capture core (trigger+freeze)
-                                              ↕ SPI-v2 register bridge
+    ADC pair (A, B) → interleave-cal → clamp → decimate → capture core (trigger+freeze)
+                                                          ↕ SPI-v2 register bridge
     STM32:  config trigger → arm → poll status → read wp_trig → read window
 
+- Fabric clock = ADC encode clock (125 MHz); one A/B sample pair per clock = 250 MSa/s (#227).
+
 The end-to-end sim bit-bangs real SPI transactions (mode-0) to arm the scope,
-feeds an interleaved ADC stream with a rising edge, polls the status register,
+feeds A/B sample pairs with a rising edge, polls the status register,
 then reads back wp_trig and the frozen window — proving the full stack.
 
 Amaranth, self-checked, emits aw2_gateware.v. Reuses ScopeCapture + InterleaveCal.
@@ -23,6 +25,7 @@ from amaranth.back import verilog
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from scope_capture import ScopeCapture
 from interleave_cal import InterleaveCal
+from decimate import Decimate
 from afe_shift import AfeShift, Hc595Model
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -34,6 +37,7 @@ P_CMD, P_AHI, P_ALO, P_DATA = range(4)
 R_STATUS, R_CTRL   = 0x1C00, 0x1C01
 R_WPTRIG           = 0x1C04
 R_TEDGE, R_TLEVEL, R_THYST = 0x1C10, 0x1C11, 0x1C12
+R_DECIM            = 0x1C14           # [3:0] log2 decimation
 R_POSTDLY          = 0x1C18
 R_MEASOFF          = 0x1F04
 R_AFE1, R_AFE2     = 0x1D00, 0x1D01   # CH1/CH2 front-end byte -> U1/U7 74HC595
@@ -43,9 +47,9 @@ class Aw2Gateware(Elaboratable):
     def __init__(self, depth=256):
         self.depth = depth
         self.aw = (depth - 1).bit_length()
-        # interleaved ADC front-end
-        self.adc   = Signal(8)
-        self.phase = Signal()          # 0=slice A, 1=slice B
+        # AD9288 slices: one pair per fabric clock, A = the earlier sample
+        self.adc_a = Signal(8)
+        self.adc_b = Signal(8)
         self.stb   = Signal(init=1)
         # SPI-v2
         self.sck = Signal(); self.cs_n = Signal(); self.mosi = Signal(); self.miso = Signal()
@@ -55,19 +59,23 @@ class Aw2Gateware(Elaboratable):
         self.afe_stcp = [Signal(name=f"afe{c}_stcp") for c in (1, 2)]
 
     def ports(self):
-        return [self.adc, self.phase, self.stb, self.sck, self.cs_n, self.mosi, self.miso,
+        return [self.adc_a, self.adc_b, self.stb, self.sck, self.cs_n, self.mosi, self.miso,
                 *self.afe_ds, *self.afe_shcp, *self.afe_stcp]
 
     def elaborate(self, platform):
         m = Module()
         m.submodules.ical = ical = InterleaveCal()
+        m.submodules.dec  = dec  = Decimate()
         m.submodules.cap  = cap  = ScopeCapture(depth=self.depth, rd_domain="spi")
 
-        # front-end: interleave-corrected sample, clamped to 8 bits, feeds the capture core
-        m.d.comb += [ical.adc.eq(self.adc), ical.phase.eq(self.phase), ical.stb.eq(self.stb)]
-        cval = ical.corrected
-        m.d.sync += [cap.adc.eq(Mux(cval < 0, 0, Mux(cval > 255, 255, cval))),
-                     cap.sample_stb.eq(ical.corrected_stb)]      # clamp stage registered
+        # front-end: corrected B clamped to 8 bits from its sign and bit 8 (no carry chain)
+        m.d.comb += [ical.a.eq(self.adc_a), ical.b.eq(self.adc_b), ical.stb.eq(self.stb)]
+        cb = ical.out_b
+        ca = Signal(8); cbc = Signal(8); cv = Signal()
+        m.d.sync += [ca.eq(ical.out_a), cv.eq(ical.out_stb),
+                     cbc.eq(Mux(cb[-1], 0, Mux(cb[8], 255, cb[:8])))]
+        m.d.comb += [dec.a.eq(ca), dec.b.eq(cbc), dec.stb.eq(cv),
+                     cap.a.eq(dec.out_a), cap.b.eq(dec.out_b), cap.stb.eq(dec.out_stb)]
 
         # ── SPI-v2 slave, clocked by SCK (mode 0) ───────────────────────
         # spi:    SCK rising, async reset while CS is high (frame state)
@@ -85,9 +93,11 @@ class Aw2Gateware(Elaboratable):
         r_level = Signal(8, init=128)
         r_hyst  = Signal(8, init=4)
         r_post  = Signal(16, init=30)
+        r_decim = Signal(4)
         arm_tgl = Signal()
         m.d.comb += [cap.trig_edge.eq(r_edge), cap.trig_level.eq(r_level),
-                     cap.trig_hyst.eq(r_hyst), cap.post_delay.eq(r_post)]
+                     cap.trig_hyst.eq(r_hyst), cap.post_delay.eq(r_post),
+                     dec.log2.eq(r_decim)]
 
         # SCK-domain toggle -> 2-flop sync -> one-cycle pulse in sync
         def toggle_pulse(tgl):
@@ -138,6 +148,7 @@ class Aw2Gateware(Elaboratable):
                             with m.Case(R_TLEVEL):  m.d.spicfg += r_level.eq(recv)
                             with m.Case(R_THYST):   m.d.spicfg += r_hyst.eq(recv)
                             with m.Case(R_POSTDLY): m.d.spicfg += r_post.eq(recv)
+                            with m.Case(R_DECIM):   m.d.spicfg += r_decim.eq(recv)
                             with m.Case(R_AFE1):
                                 m.d.spicfg += [afe_val[0].eq(recv), afe_tgl[0].eq(~afe_tgl[0])]
                             with m.Case(R_AFE2):
@@ -204,38 +215,33 @@ def simulate():
         for _ in range(T): await ctx.tick()
         return got
 
-    EDGE_AT = 300   # past the pre-trigger fill hold-off (256 - post 30 - 2 = 224 samples)
-    def slice_at(i):
-        base = 60 if i < EDGE_AT else 200
-        phase = i & 1
-        return (base + (6 if phase else 0)), phase   # B slice +6 mismatch
-
+    DECIMS = (0, 2)                     # log2 decimation per capture
     res = {}
     async def tb(ctx):
-        ctx.set(dut.cs_n, 1); ctx.set(dut.adc, 60)
+        ctx.set(dut.cs_n, 1); ctx.set(dut.adc_a, 60); ctx.set(dut.adc_b, 66)
         for _ in range(4): await ctx.tick()
         # configure trigger over SPI: level=128, hyst=8, edge=rising, post=30
         await frame(ctx, CMD_WRITE, 0x1C, 0x11, data=[128])   # level
         await frame(ctx, CMD_WRITE, 0x1C, 0x12, data=[8])     # hyst
         await frame(ctx, CMD_WRITE, 0x1C, 0x10, data=[0])     # edge=rising
         await frame(ctx, CMD_WRITE, 0x1C, 0x18, data=[30])    # post_delay
-        # arm over SPI
-        await frame(ctx, CMD_WRITE, 0x1C, 0x01, data=[1])
-        # feed the interleaved ADC stream through the edge
-        for i in range(EDGE_AT + 100):
-            v, p = slice_at(i)
-            ctx.set(dut.adc, v); ctx.set(dut.phase, p)
-            await ctx.tick()
-        # poll STATUS over SPI until frozen (bit2)
-        status = 0
-        for _ in range(4):
-            status = (await frame(ctx, CMD_READ, 0x1C, 0x00, reads=1))[0]
-            if status & 0b100: break
-        res["status"] = status
-        # read wp_trig + a window around it over SPI
-        res["wp"] = (await frame(ctx, CMD_READ, 0x1C, 0x04, reads=1))[0]
-        wp = res["wp"]
-        res["win"] = await frame(ctx, CMD_READ, (wp - 3) >> 8, (wp - 3) & 0xFF, reads=8)
+        for d in DECIMS:
+            await frame(ctx, CMD_WRITE, 0x1C, 0x14, data=[d])
+            ctx.set(dut.adc_a, 60); ctx.set(dut.adc_b, 66)
+            await frame(ctx, CMD_WRITE, 0x1C, 0x01, data=[1])  # arm
+            # step past the fill hold-off (256 - post 30 - 2 = 224 kept samples); B slice +6
+            edge_at = 300 << d
+            for k in range(edge_at):
+                base = [60 if 2 * k + j < edge_at else 200 for j in (0, 1)]
+                ctx.set(dut.adc_a, base[0]); ctx.set(dut.adc_b, base[1] + 6)
+                await ctx.tick()
+            status = 0
+            for _ in range(4):                          # poll STATUS until frozen (bit2)
+                status = (await frame(ctx, CMD_READ, 0x1C, 0x00, reads=1))[0]
+                if status & 0b100: break
+            wp = (await frame(ctx, CMD_READ, 0x1C, 0x04, reads=1))[0]
+            win = await frame(ctx, CMD_READ, (wp - 3) >> 8, (wp - 3) & 0xFF, reads=8)
+            res[d] = (status, wp, win)
         # AFE bytes over SPI -> the two 74HC595s
         await frame(ctx, CMD_WRITE, 0x1D, 0x00, data=[0x81])  # CH1 10 mV/div, low-range coil
         await frame(ctx, CMD_WRITE, 0x1D, 0x01, data=[0x68])  # CH2 10 V/div, high-range coil
@@ -248,19 +254,17 @@ def simulate():
             for c in range(2):
                 hc[c].step(*v[3 * c:3 * c + 3])
 
-    s = Simulator(dut); s.add_clock(1e-8); s.add_testbench(tb); s.add_process(watch_595); s.run()
+    s = Simulator(dut); s.add_clock(8e-9); s.add_testbench(tb); s.add_process(watch_595); s.run()
 
     out("═"*70); out(" aw2_gateware — end-to-end over SPI-v2"); out("═"*70)
-    st = res.get("status", 0); wp = res.get("wp"); win = res.get("win", [])
-    ok_frozen = bool(st & 0b100)
-    lat = InterleaveCal.LATENCY + 1 + 3   # front-end + clamp register + Schmitt/edge detect
-    ok_wp     = wp is not None and abs(wp - (EDGE_AT + lat) % DEPTH) <= 2
-    ok_win    = len(win) == 8 and win[0] < 128 and win[-1] > 128
-    out(f"  SPI-configured trigger, armed over SPI")
-    out(f"  STATUS after capture : 0b{st:03b} (armed/trig/frozen)  {'PASS' if ok_frozen else 'FAIL'}")
-    out(f"  wp_trig via SPI      : {wp} (≈ edge {EDGE_AT}+{lat} mod {DEPTH})  {'PASS' if ok_wp else 'FAIL'}")
-    out(f"  window via SPI burst : {win}")
-    out(f"    (pre-low → post-high, interleave-corrected)          {'PASS' if ok_win else 'FAIL'}")
+    ok_cap = True
+    for d in DECIMS:
+        st, wp, win = res.get(d, (0, None, []))
+        # frozen; window[3] = wp_trig = first sample past the level
+        ok = bool(st & 0b100) and len(win) == 8 and max(win[:3]) < 128 and min(win[3:]) > 128
+        ok_cap &= ok
+        out(f"  decim 2^{d}: STATUS 0b{st:03b}, wp_trig {wp}, window {win}  {'PASS' if ok else 'FAIL'}")
+    out("    (frozen; window[3] = wp_trig = first sample past the level, B offset corrected)")
 
     vpath = os.path.join(os.path.dirname(__file__), "aw2_gateware.v")
     d2 = Aw2Gateware(depth=DEPTH)
@@ -270,7 +274,7 @@ def simulate():
 
     ok_afe = hc[0].q == 0x81 and hc[1].q == 0x68
     out(f"  AFE via SPI -> 595s  : U1 0x{hc[0].q or 0:02X}, U7 0x{hc[1].q or 0:02X} (want 0x81, 0x68)  {'PASS' if ok_afe else 'FAIL'}")
-    allok = ok_frozen and ok_wp and ok_win and ok_afe
+    allok = ok_cap and ok_afe
     out(""); out(f"OVERALL: {'PASS' if allok else 'FAIL'}")
     os.makedirs(os.path.dirname(LOG), exist_ok=True)
     with open(LOG, "w") as fh: fh.write("\n".join(lines) + "\n")

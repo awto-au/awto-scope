@@ -43,28 +43,32 @@ the rest, vs a MachXO2-1200:
 | capture + trigger + averager + min/max + cal + segments + arb-AWG (est) | ~430 | 7 |
 | **Total** | **~1234 / 1280 (96%)** | **7 / 7** |
 
-Measured, placed (`fpga/hantek/scripts/fit_report.py`, 2026-12-12): `aw2_gateware`
-= SCK-clocked SPI-v2 slave + 256×8 capture ring + Schmitt trigger + pipelined
-interleave-cal + 2 AFE 74HC595 drivers, on LCMXO2-1200HC-4TG100C, I/O unconstrained, yosys 0.70,
-nextpnr 0.11.1:
+Measured, placed (`fpga/hantek/scripts/fit_report.py --all-seeds`, 2026-12-13, awto-2000 #227):
+`aw2_gateware` = SCK-clocked SPI-v2 slave + 2-wide front end (one AD9288 A/B pair per
+125 MHz clock = 250 MSa/s) + interleave-cal + power-of-two decimator + 128×16 capture ring
++ 2-sample Schmitt trigger + 2 AFE 74HC595 drivers, on LCMXO2-1200HC-4TG100C, I/O
+unconstrained, yosys 0.70, nextpnr 0.11.1, constraint 125 MHz:
 
-| TRELLIS_COMB | TRELLIS_FF | DP8KC (EBR) | Fmax fabric clk | Fmax SCK |
+| TRELLIS_COMB | TRELLIS_FF | DP8KC (EBR) | Fmax fabric clk (4 seeds) | Fmax SCK |
 |---|---|---|---|---|
-| 631 / 1280 (49 %) | 358 / 1280 (28 %) | 1 / 7 | 92.1 MHz | 59.1 MHz |
+| 751 / 1280 (59 %) | 556 / 1280 (43 %) | 1 / 7 | 126.0–130.6 MHz | 45.1–51.4 MHz |
 
 - Ring is in EBR only with a synchronous read port (an async port put it in
-  distributed RAM: 128 of 160 RAM LUTs).
-- Fabric path history: 45.5 MHz single-stage → 82.9–94.6 MHz with the ADC
-  registered at the input, the interleave correction and clamp registered, the
-  LMS update split over two cycles and the trigger thresholds registered.
+  distributed RAM: 128 of 160 RAM LUTs). 16-bit words with byte write enables; reads
+  stay per sample (byte), so the SPI-v2 ring map is unchanged.
+- Trigger: both samples compared per clock (nibble compares, then combine), Schmitt
+  state threaded a → b, first crossing wins. Ring data is delayed to match, so
+  `wp_trig` is the first sample past the level.
+- Paths that had to be cut for 125 MHz: 8-bit threshold compares (LUT tree + routing),
+  clamp of corrected B (sign/bit-8 select instead of compares), decimator and
+  interleave-cal window-end compares (registered flags), post-trigger countdown
+  (precomputed pair count + registered last flag).
+- Remaining worst path: capture FSM next-state (3 LUTs); margin is 1–4 %.
 - SCK path: rising-edge state → falling-edge MISO load (half period). Register
   reads are muxed at the rising edge; the falling edge sees EBR clock-to-out
-  (5.2 ns) + a 2:1 mux.
-- nextpnr-machxo2 0.11.1 fails dedicated clock routing on some placements;
+  (5.2 ns) + a 2:1 mux. F103 SPI1 maxes at 36 MHz (PCLK2/2).
+- nextpnr-machxo2 0.11.1 fails dedicated clock routing on some placements (seed 5 here);
   `fit_report.py` retries seeds and logs the one used.
-- The board clocks the AD9288 at 125 MHz per slice (250 MSa/s interleaved); the
-  current one-sample-per-clock front end cannot run at 250 MHz. See the
-  2-samples-per-clock front-end issue (awto-2000 #227).
 
 **Everything fits in one bitstream — EBR is not actually a constraint.** The key
 realisation: for the all-in-one goal, **capture depth is irrelevant** — the ring

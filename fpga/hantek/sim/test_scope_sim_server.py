@@ -55,7 +55,7 @@ def run():
     m.quit(); m.close(); sim.stop()
 
     ok_frozen = bool(status & 0b100)
-    ok_edge   = len(win) == 8 and min(win) < 128 and max(win) > 128
+    ok_edge   = len(win) == 8 and max(win[:3]) < 128 and min(win[3:]) > 128
 
     out("═" * 70)
     out(" aw2_gateware SPI-v2 sim over socket — Renode-attachable, firmware-in-the-loop")
@@ -65,7 +65,7 @@ def run():
         f"{'PASS' if ok_frozen else 'FAIL'}")
     out(f"  wp_trig via SPI      : {wp}")
     out(f"  window via SPI burst : {win}")
-    out(f"    (edge captured: has a <128 and a >128 sample)          "
+    out(f"    (window[3] = wp_trig = first sample past the level)    "
         f"{'PASS' if ok_edge else 'FAIL'}")
 
     allok = ok_frozen and ok_edge

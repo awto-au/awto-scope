@@ -2,6 +2,7 @@
 """Synthesise + place-and-route aw2_gateware on the target part; report LUT4/FF/EBR and Fmax.
 
 - Target: LCMXO2-1200HC-4TG100C (the 2D82's part, IDCODE 0x012BA043).
+- Fabric clock constraint 125 MHz = ADC encode clock (#227).
 - Flow: Amaranth -> Verilog (tmp) -> yosys synth_lattice -family xo2 -> nextpnr-machxo2.
 - I/O unconstrained (no LPF yet): numbers are fabric use + an Fmax estimate, not a board fit.
 - Tools: `yosys`, `yowasp-nextpnr-machxo2` (pip) or `nextpnr-machxo2` on PATH.
@@ -108,6 +109,8 @@ def main():
     global _log_fh
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--kill", action="store_true", help="kill running instances and exit")
+    ap.add_argument("--all-seeds", action="store_true",
+                    help=f"place with every seed in {SEEDS}; report Fmax per seed and the worst")
     args = ap.parse_args()
     if args.kill:
         r = subprocess.run(["pgrep", "-f", Path(__file__).name], capture_output=True, text=True)
@@ -131,18 +134,23 @@ def main():
 
     # nextpnr-machxo2 0.11.1 sometimes fails dedicated clock routing for a placement
     # ("Failed to route net clk ... using dedicated routing"); another seed places
-    # differently. Seeds tried in order; the one used is logged.
+    # differently. Seeds tried in order; the first that routes is reported.
+    per_seed = {}
     for seed in SEEDS:
+        rpath = WORK / f"report_seed{seed}.json"
         npr = run("nextpnr", [nextpnr_cmd(), "--device", DEVICE, "--json", str(jfile),
-                              "--freq", "100", "--timing-allow-fail", "--seed", str(seed),
-                              "--report", str(WORK / "report.json")],
+                              "--freq", "125", "--timing-allow-fail", "--seed", str(seed),
+                              "--report", str(rpath)],
                   WORK / f"nextpnr_seed{seed}.log", fatal=False)
         if npr is not None:
-            log(f"  placed with --seed {seed}")
-            break
-    else:
+            per_seed[seed] = json.loads(rpath.read_text())
+            if not args.all_seeds:
+                break
+    if not per_seed:
         log(f"FAIL nextpnr: no seed of {SEEDS} placed and routed"); sys.exit(1)
-    rep = json.loads((WORK / "report.json").read_text())
+    seed0 = min(per_seed)
+    log(f"  reporting --seed {seed0}")
+    rep = per_seed[seed0]
 
     log(""); log("yosys cells (pre-pack):")
     for k in sorted(cells):
@@ -155,6 +163,12 @@ def main():
     log(""); log("Fmax:")
     for clk, v in rep.get("fmax", {}).items():
         log(f"  {clk:<24} achieved {v['achieved']:.1f} MHz (constraint {v['constraint']:.0f} MHz)")
+    if args.all_seeds:
+        log(""); log(f"Fmax per seed (routed {len(per_seed)} of {len(SEEDS)}):")
+        for clk in rep.get("fmax", {}):
+            got = {sd: r["fmax"][clk]["achieved"] for sd, r in per_seed.items() if clk in r.get("fmax", {})}
+            row = "  ".join(f"s{sd} {f:.1f}" for sd, f in got.items())
+            log(f"  {clk:<24} {row}  worst {min(got.values()):.1f} MHz")
     _log_fh.close()
     return 0
 

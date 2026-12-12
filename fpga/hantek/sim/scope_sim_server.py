@@ -9,8 +9,8 @@ without hardware, and without re-implementing the design behaviourally.
     Renode (STM32 SPI1)  ──socket──▶  this server  ──▶  amaranth.sim(Aw2Gateware)
          MOSI/MISO/CS                 SPI-v2 bit-bang        real gateware + capture
 
-An internal synthetic ADC generator free-runs a periodic interleaved waveform
-with a rising edge, so an armed capture actually triggers and freezes — the
+An internal synthetic ADC generator free-runs a periodic waveform, one A/B sample
+pair per clock, with a rising edge, so an armed capture actually triggers and freezes — the
 attached master only needs to speak SPI-v2 (configure trigger, arm, poll status,
 read wp_trig + window), exactly as the standalone aw2_gateware self-test does.
 
@@ -51,6 +51,7 @@ CMD_READ, CMD_WRITE = 0x03, 0x02
 R_STATUS, R_CTRL = 0x1C00, 0x1C01
 R_WPTRIG = 0x1C04
 R_TEDGE, R_TLEVEL, R_THYST = 0x1C10, 0x1C11, 0x1C12
+R_DECIM = 0x1C14
 R_POSTDLY = 0x1C18
 R_MEASOFF = 0x1F04
 
@@ -63,11 +64,11 @@ _ADC_LOW, _ADC_HIGH = 60, 200
 _ADC_B_MISMATCH = 6           # +6 on the B interleave slice, so interleave-cal has work to do
 
 
-def _adc_sample(i):
-    pos = i % _ADC_PERIOD
-    base = _ADC_LOW if pos < _ADC_EDGE else _ADC_HIGH
-    phase = i & 1
-    return (base + (_ADC_B_MISMATCH if phase else 0)) & 0xFF, phase
+def _adc_pair(k):
+    """Samples 2k (slice A) and 2k+1 (slice B, with its offset mismatch)."""
+    def base(i):
+        return _ADC_LOW if i % _ADC_PERIOD < _ADC_EDGE else _ADC_HIGH
+    return base(2 * k), (base(2 * k + 1) + _ADC_B_MISMATCH) & 0xFF
 
 
 class ScopeSim:
@@ -92,11 +93,11 @@ class ScopeSim:
     async def _tb(self, ctx):
         i = 0
 
-        async def tick():                 # one clock; ADC advances every tick
+        async def tick():                 # one clock = one ADC sample pair
             nonlocal i
-            v, p = _adc_sample(i); i += 1
-            ctx.set(self.dut.adc, v)
-            ctx.set(self.dut.phase, p)
+            a, b = _adc_pair(i); i += 1
+            ctx.set(self.dut.adc_a, a)
+            ctx.set(self.dut.adc_b, b)
             await ctx.tick()
 
         ctx.set(self.dut.cs_n, 1)
@@ -189,7 +190,7 @@ class ScopeSim:
 
     def _run_sim(self):
         sim = Simulator(self.dut)
-        sim.add_clock(1e-8)
+        sim.add_clock(8e-9)                # 125 MHz fabric clock
         sim.add_testbench(self._tb)
         sim.run()
 
