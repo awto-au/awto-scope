@@ -85,11 +85,17 @@ class Aw2Gateware(Elaboratable):
         bitcnt = Signal(3); rx = Signal(8); phase = Signal(2)
         cmd = Signal(8); addr = Signal(16)
         recv = Cat(mosi, rx[:7])
+        # addr's next value feeds the synchronous ring read port, so ring data is valid
+        # the same cycle addr updates (as with an async port, but maps to EBR)
+        addr_next = Signal(16)
+        m.d.comb += addr_next.eq(addr)
+        m.d.sync += addr.eq(addr_next)
 
         # read data multiplexer over the flat address space
         rdata = Signal(8)
+        m.d.comb += cap.rd_addr.eq(addr_next[:self.aw])
         with m.If(addr < 0x1000):
-            m.d.comb += cap.rd_addr.eq(addr[:self.aw]), rdata.eq(cap.rd_data)
+            m.d.comb += rdata.eq(cap.rd_data)
         with m.Elif(addr == R_STATUS):
             m.d.comb += rdata.eq(Cat(cap.armed, cap.triggered, cap.frozen))
         with m.Elif(addr == R_WPTRIG):
@@ -116,9 +122,9 @@ class Aw2Gateware(Elaboratable):
                     with m.Case(P_CMD):
                         m.d.sync += [cmd.eq(recv), phase.eq(P_AHI)]
                     with m.Case(P_AHI):
-                        m.d.sync += [addr[8:].eq(recv), phase.eq(P_ALO)]
+                        m.d.comb += addr_next[8:].eq(recv); m.d.sync += phase.eq(P_ALO)
                     with m.Case(P_ALO):
-                        m.d.sync += [addr[:8].eq(recv), phase.eq(P_DATA)]
+                        m.d.comb += addr_next[:8].eq(recv); m.d.sync += phase.eq(P_DATA)
                     with m.Case(P_DATA):
                         with m.If(cmd == CMD_WRITE):
                             with m.Switch(addr):
@@ -127,7 +133,7 @@ class Aw2Gateware(Elaboratable):
                                 with m.Case(R_TLEVEL):  m.d.sync += r_level.eq(recv)
                                 with m.Case(R_THYST):   m.d.sync += r_hyst.eq(recv)
                                 with m.Case(R_POSTDLY): m.d.sync += r_post.eq(recv)
-                        m.d.sync += addr.eq(addr + 1)
+                        m.d.comb += addr_next.eq(addr + 1)
         return m
 
 

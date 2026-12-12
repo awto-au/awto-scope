@@ -32,16 +32,28 @@ This plan turns the exploration in `fpga/explore/` + the research in
   up to 36 MHz pushed (~2.25–4.5 MB/s). Capture-fast-freeze-read-slow.
 - **All work lives in awto-2000** (`fpga/`), pluribus is only the sim harness.
 
-## Can every feature fit in ONE bitstream? (budget: `scripts/fpga_budget.py`)
+## Can every feature fit in ONE bitstream?
 
-Real yosys synthesis of the built blocks + estimates for the rest, vs a
-MachXO2-1200:
+Planning budget (2026-07): yosys synthesis of the explore/ blocks + estimates for
+the rest, vs a MachXO2-1200:
 
 | | LUT4 | EBR |
 |---|---|---|
 | ProcAWG + LineCompressor + ReactiveAWG + SPI-v2 (synth) | 772 | 0 |
 | capture + trigger + averager + min/max + cal + segments + arb-AWG (est) | ~430 | 7 |
 | **Total** | **~1234 / 1280 (96%)** | **7 / 7** |
+
+Measured, placed (`fpga/hantek/scripts/fit_report.py`, 2026-12-12): `aw2_gateware` = SPI-v2 slave + 256×8 capture ring + Schmitt trigger
++ interleave-cal, on LCMXO2-1200HC-4TG100C, I/O unconstrained, yosys 0.70,
+nextpnr 0.11.1:
+
+| TRELLIS_COMB | TRELLIS_FF | DP8KC (EBR) | Fmax (nextpnr) |
+|---|---|---|---|
+| 579 / 1280 (45 %) | 212 / 1280 (17 %) | 1 / 7 | 45.5 MHz |
+
+- Ring is in EBR only with a synchronous read port; the earlier async port put it
+  in distributed RAM (128 of 160 RAM LUTs, 880 COMB).
+- Critical path: interleave-cal offset adder → Schmitt compare carry chain.
 
 **Everything fits in one bitstream — EBR is not actually a constraint.** The key
 realisation: for the all-in-one goal, **capture depth is irrelevant** — the ring

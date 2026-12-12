@@ -5,7 +5,7 @@ Circular capture buffer + Schmitt-hysteresis trigger + pre/post-trigger freeze,
 the Red-Pitaya "capture fast, freeze, read slow" scheme. Everything else in the
 redesign (averager, min/max, compression, AWG, SPI-v2) bolts onto this.
 
-Register-mapped control (the SPI-v2 slave in explore/spi_debug.py bridges these):
+Register-mapped control (aw2_gateware.py's SPI-v2 slave bridges these):
   arm → poll status (triggered/frozen) → read wp_trig → read the frozen ring.
 
 Amaranth, self-checked, emits scope_capture.v. This is the general test case
@@ -17,7 +17,7 @@ from amaranth.lib.memory import Memory
 from amaranth.sim import Simulator
 from amaranth.back import verilog
 
-REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # fpga/
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # fpga/hantek/
 LOG = os.path.join(REPO, "tmp", "scope_capture.log")
 
 EDGE_RISING, EDGE_FALLING, EDGE_ANY = 0, 1, 2
@@ -43,7 +43,8 @@ class ScopeCapture(Elaboratable):
         self.frozen     = Signal()
         self.wp_cur     = Signal(self.aw)
         self.wp_trig    = Signal(self.aw)
-        # frozen-buffer readback port
+        # frozen-buffer readback port: synchronous (maps to EBR); rd_data is valid the
+        # cycle after rd_addr is sampled
         self.rd_addr    = Signal(self.aw)
         self.rd_data    = Signal(sw)
 
@@ -51,7 +52,7 @@ class ScopeCapture(Elaboratable):
         m = Module()
         m.submodules.mem = mem = Memory(shape=self.sw, depth=self.depth, init=[])
         wrp = mem.write_port()
-        rdp = mem.read_port(domain="comb")
+        rdp = mem.read_port()
         m.d.comb += [rdp.addr.eq(self.rd_addr), self.rd_data.eq(rdp.data)]
 
         wr = Signal(self.aw)

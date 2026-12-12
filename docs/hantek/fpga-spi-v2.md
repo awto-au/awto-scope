@@ -7,8 +7,8 @@ uniform framed protocol over a flat resource address space — modelled on Red
 Pitaya's register semantics (`fpga-scope-research.md` §2) and standard
 MachXO2 SPI-slave patterns.
 
-Reference implementation + self-check: `fpga/explore/spi_debug.py`
-(synthesizable Amaranth, emits `spi_debug.v`).
+Implementation: `fpga/hantek/rtl/aw2_gateware.py` (Amaranth, self-checked). What
+it decodes today is in **Status** below; the rest of this page is the target spec.
 
 ## Electrical
 
@@ -30,8 +30,8 @@ a contiguous span. Reads return data starting on the byte after `ADDR_LO`.
 |-----|------|---------|
 | `0x03` | READ | none → device returns bytes from ADDR, auto-increment |
 | `0x02` | WRITE | data bytes → written to ADDR, auto-increment |
-| `0x05` | STATUS | none → 1 status byte (no address phase) |
-| `0x0A` | JTAG | SPI↔external-JTAG passthrough (see below) |
+| `0x05` | STATUS | none → 1 status byte (no address phase) — planned |
+| `0x0A` | JTAG | SPI↔external-JTAG passthrough (see below) — planned |
 
 ## Flat address map
 
@@ -125,8 +125,18 @@ Distilled from ScopeFun, BitScope, LiteScope, SUMP/OLS and enxor
 
 ## Status
 
-`spi_debug.py` implements + self-checks READ/WRITE/STATUS burst, temp, chip-ID,
-pin-status, write-readback, and the JTAG bridge hooks — all passing, emits
-synthesizable Verilog. The scope-control registers (`0x1C10+`) are specified
-here and land when the capture top is assembled (trigger + circular buffer +
-decimation + segments).
+`aw2_gateware.py` implements:
+
+- Commands: `0x02` WRITE, `0x03` READ (burst, auto-increment). Any command byte
+  other than `0x02` currently behaves as READ.
+- Read: `0x0000–0x0FFF` capture ring (256 deep, address wraps mod 256),
+  `0x1C00` STATUS `{bit0 armed, bit1 triggered, bit2 frozen}`, `0x1C04` wp_trig
+  (8 bit), `0x1F04` interleave-cal measured offset (low byte; placeholder for the
+  chip-ID slot), else `0xA5`.
+- Write: `0x1C01` (any value arms), `0x1C10` edge (0 rising, 1 falling, 2 any),
+  `0x1C11` level, `0x1C12` hysteresis, `0x1C18` post-trigger delay (low byte).
+- Not yet: `0x05`, `0x0A`, `0x1C02–03`, `0x1C14`, `0x1C1C`, `0x1C20–24`,
+  `0x1E00+`, `0x1F00`, `0x1F08`.
+
+The private `spi_debug.py` exploration block (2026-07) prototyped STATUS, temp,
+chip-ID, pin-status and the JTAG hooks; none of it is in `aw2_gateware` yet.

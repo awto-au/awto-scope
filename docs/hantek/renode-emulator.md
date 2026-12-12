@@ -37,9 +37,10 @@ is written automatically to `.run/openssl-legacy.cnf` on first use.
 
 ## Quick start
 
-All commands run from:
+The emulator lives in the private RE repo (`awto-2000`, `code/renode/`; it loads vendor
+firmware, so it is not published here). All commands run from there:
 ```
-cd ./vendors/hantek/2d82/reference/dso2000/scripts/renode
+cd code/renode
 ```
 
 | Command | What it does |
@@ -47,14 +48,18 @@ cd ./vendors/hantek/2d82/reference/dso2000/scripts/renode
 | `python3 hantek_emu.py render` | Boot, render LCD to PNG, open in IDE |
 | `python3 hantek_emu.py gui` | Open native GTK live window (from-source build) |
 | `python3 hantek_emu.py start` | Start persistent session (monitor socket on :3140) |
+| `python3 hantek_emu.py --binary <zephyr.elf> --fpga aw2 start` | Run this repo's firmware against the `aw2_gateware` co-sim (`fpga/hantek/sim/`) |
 | `python3 hantek_emu.py stop` | Clean shutdown (kills by PID + port check) |
-| `python3 hantek_emu.py --kill` | Force-kill all Renode/btn_panel.py zombies |
+| `python3 hantek_emu.py --kill` | Force-kill all Renode/btn_panel zombies |
 | `python3 hantek_emu.py status` | Show running state |
 | `python3 hantek_emu.py cmd 'MONITOR_CMD'` | Send monitor command to running session |
-| `python3 hantek_emu.py key 5` | Press key code 5 (inject via hook -- see Key Matrix) |
+| `python3 hantek_emu.py key 5` | Press key code 5 (OEM: matrix hook; Zephyr: key FIFO at 0x50000004) |
 | `python3 hantek_emu.py btn pb5` | Tap GPIO button (GPIO pin direct press) |
+| `python3 hantek_emu.py shell '<line>'` | Zephyr firmware: type a shell line on USART1, print the reply |
+| `python3 hantek_emu.py snap [name]` | Render the running instance's LCD to PNG |
 | `python3 hantek_emu.py uart` | Print USART1 debug output captured in renode.log |
-| `python3 hantek_emu.py dmm [byte]` | Inject CS7721 DMM byte into USART1 RX |
+| `python3 hantek_emu.py dmm [byte]` | OEM firmware: inject a CS7721 byte into USART1 RX |
+| `python3 hantek_emu.py dmmframe -1.234 kOhm AUTO` | Zephyr firmware: inject one 14-byte CS7721 frame into USART2 |
 | `python3 hantek_emu.py gain_map` | Step through all 10 V/div gains, log cfg_bytes |
 | `python3 hantek_emu.py fpga_trace` | Hook all FPGA SPI functions, log decoded commands |
 
@@ -389,16 +394,18 @@ search + the ISC programming persist path, the FPGA stub needs a DAC->ADC transf
 ## File map
 
 ```
-vendors/hantek/2d82/reference/dso2000/scripts/renode/
-+-- hantek_emu.py          ONE control script (render/gui/start/stop/key/btn/uart/dmm/gain_map/fpga_trace)
+code/renode/   (awto-2000)
++-- hantek_emu.py          ONE control script (render/gui/start/stop/key/btn/uart/dmm/shell/snap/dmmframe/...)
 +-- app.bin                Vendor firmware stripped to app (0x08005000, 320KB)
 +-- rcc_fix.repl           Python RCC model -- REQUIRED for boot
-+-- flash_fix.repl         Python FLASH controller -- suppresses SVD log spam
++-- flash_fix.repl         Python FLASH controller -- suppresses SVD log spam (OEM firmware)
++-- STM32F1FlashController.cs  C# FLASH controller: unlock/erase/program (Zephyr NVS)
 +-- buttons.repl           GPIO button hooks
 +-- stm32f103_live.repl    Stock STM32F103 platform description
 +-- smart_lcd.repl         Python FSMC/ILI9341 peripheral (render mode)
 +-- ILI9341FSMC.cs         C# FSMC display peripheral (gui mode -- needs from-source Renode)
-+-- fpga_spi_stub.repl     SPI1 stub (loopback -- not yet a full decode peripheral)
++-- fpga_spi_stub.repl     SPI1 stub (--fpga stub)
++-- FpgaSPI.cs             OEM-protocol FPGA model (--fpga oem, default)
     (build from source: tools/scripts/build_renode.py -- also sets up the openssl workaround)
 +-- decode_pins.py         Decodes GPIO CRL/CRH register dumps to pin function table
 +-- map_keys.py            Key matrix analysis helpers
@@ -471,5 +478,5 @@ it, and waits for the port to be free. Do not bypass this by using `renode` dire
 
 **SysTick COUNTFLAG deadlock.** Firmware polls `SYST_CSR.COUNTFLAG` without polling `SYST_CVR`. Reading `SYST_CSR` does NOT call `SyncTime()` in Renode, so virtual time doesn't advance during the spin. With `AdvanceImmediately = false` (default), the CPU throttle sleep fires and blocks the host thread -- SysTick cannot fire while the thread is blocked. Fix: `emulation SetGlobalAdvanceImmediately true` in the resc (before `start`).
 
-**The canapple path.** The original `live.resc` was written against `<workspace>/canapple/`
-(the old repo name). That path is dead. Never use `live.resc` directly -- use `hantek_emu.py`.
+**The hand-written `.resc` files** (`live.resc`, `gpio.resc`, ...) are the early experiments;
+their paths are `$ORIGIN`-relative. Use `hantek_emu.py` for normal runs.
