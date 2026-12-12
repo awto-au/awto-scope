@@ -1,6 +1,7 @@
 #include "screens/screen_waveform.h"
 #include "a2k/ui/screen_mgr.h"
 #include "scope_acq.h"
+#include "a2k/dsp/measure.h"
 #include <zephyr/logging/log.h>
 #include <lvgl.h>
 
@@ -216,9 +217,9 @@ void screen_waveform_enter(void *ctx)
     lv_obj_set_style_radius(measbar, 0, LV_PART_MAIN);
     lv_obj_set_style_pad_all(measbar, 2, LV_PART_MAIN);
 
-    /* CH1 measurements left: raw ADC codes until volts calibration exists */
+    /* CH1 measurements left: ADC codes / samples until calibration and timebase exist */
     s_meas = lv_label_create(measbar);
-    lv_label_set_text(s_meas, "min --- max ---\nwaiting for trigger");
+    lv_label_set_text(s_meas, "pp ---\nwaiting for trigger");
     lv_obj_set_style_text_color(s_meas, COL_CH1, LV_PART_MAIN);
     lv_obj_align(s_meas, LV_ALIGN_LEFT_MID, 4, 0);
 
@@ -284,23 +285,45 @@ void screen_waveform_key(void *ctx, uint8_t key)
     update_trig_ui();
 }
 
+/* x10, rounded: lv_snprintf has no %f by default */
+static int tenths(float v)
+{
+    return (int)(v * 10.0f + (v < 0 ? -0.5f : 0.5f));
+}
+
+/* Codes and samples until volts calibration and the sample rate exist. */
+static void show_meas(void)
+{
+    a2k_measure_t m;
+    char per[24] = "per ---";
+
+    a2k_measure(s_frame.s, FPGA_CAPTURE_DEPTH, &m);
+    if (m.period_valid) {
+        int p = tenths(m.period_samples);
+
+        lv_snprintf(per, sizeof(per), "per %d.%d smp", p / 10, p % 10);
+    }
+    int rms = tenths(m.ac_rms);
+
+    if (m.level_valid) {
+        lv_label_set_text_fmt(s_meas, "pp %u  rms %d.%d\n%s  duty %d%%", m.pp, rms / 10, rms % 10,
+                              per, (int)(m.duty_pct + 0.5f));
+    } else {
+        lv_label_set_text_fmt(s_meas, "pp %u  rms %d.%d\nflat: no timing", m.pp, rms / 10, rms % 10);
+    }
+}
+
 void screen_waveform_render(void *ctx)
 {
     ARG_UNUSED(ctx);
     if (!s_scr || !scope_acq_latest(&s_frame, &s_seen)) {
         return;
     }
-    uint8_t lo = 255, hi = 0;
-
     for (int i = 0; i < FPGA_CAPTURE_DEPTH; i++) {
-        uint8_t c = s_frame.s[i];
-
-        s_pts[i].y = code_to_y(c);
-        lo = MIN(lo, c);
-        hi = MAX(hi, c);
+        s_pts[i].y = code_to_y(s_frame.s[i]);
     }
     lv_line_set_points(s_trace, s_pts, FPGA_CAPTURE_DEPTH);   /* re-set to invalidate */
-    lv_label_set_text_fmt(s_meas, "min %3u max %3u\nacq %u", lo, hi, s_frame.seq);
+    show_meas();
 }
 
 const a2k_screen_ops_t screen_waveform_ops = {

@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""Build and run the pure-C host tests in code/lib/tests/ with the host compiler.
+
+- Each tests/test_<x>.c is compiled with its sources from TESTS below; -Werror.
+- Log: tmp/logs/host_tests.log; binaries: tmp/host_tests/.
+"""
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+# test file -> library sources it compiles against
+TESTS = {
+    "test_measure.c": ["src/dsp/measure.c"],
+}
+CFLAGS = ["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-D_DEFAULT_SOURCE"]
+# Compile + run of one test: well under 1 s each; 3x a cold gcc run as the backstop.
+LIMIT_S = 5
+
+
+def repo_root() -> Path:
+    env = os.environ.get("AWTO_SCOPE_REPO")
+    if env and Path(env).is_dir():
+        return Path(env).resolve()
+    here = Path(__file__).resolve().parent
+    try:
+        out = subprocess.run(["git", "-C", str(here), "rev-parse", "--show-toplevel"],
+                             capture_output=True, text=True, timeout=0.25)
+        if out.returncode == 0 and out.stdout.strip():
+            return Path(out.stdout.strip())
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return here.parents[1]
+
+
+REPO = repo_root()
+LIB = REPO / "code" / "lib"
+WORK = REPO / "tmp" / "host_tests"
+LOG = REPO / "tmp" / "logs" / "host_tests.log"
+
+
+def main() -> int:
+    WORK.mkdir(parents=True, exist_ok=True)
+    LOG.parent.mkdir(parents=True, exist_ok=True)
+    fails = 0
+    with open(LOG, "w") as log:
+        def out(msg):
+            print(msg, flush=True)
+            log.write(msg + "\n")
+
+        for test, srcs in TESTS.items():
+            exe = WORK / Path(test).stem
+            cc = ["cc", *CFLAGS, f"-I{LIB / 'include'}", str(LIB / "tests" / test),
+                  *(str(LIB / s) for s in srcs), "-lm", "-o", str(exe)]
+            for argv in (cc, [str(exe)]):
+                try:
+                    r = subprocess.run(argv, capture_output=True, text=True, timeout=LIMIT_S)
+                except subprocess.TimeoutExpired:
+                    out(f"{test}: TIMEOUT after {LIMIT_S} s: {argv[0]}")
+                    fails += 1
+                    break
+                if r.stdout or r.stderr:
+                    out((r.stdout + r.stderr).rstrip())
+                if r.returncode:
+                    out(f"{test}: FAIL rc={r.returncode} ({Path(argv[0]).name})")
+                    fails += 1
+                    break
+            else:
+                out(f"{test}: ok")
+        out(f"host_tests: {len(TESTS) - fails}/{len(TESTS)} pass")
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
