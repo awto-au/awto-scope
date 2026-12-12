@@ -52,9 +52,22 @@ int              fpga_read(uint16_t addr, uint8_t *buf, size_t n);
 int              fpga_write(uint16_t addr, const uint8_t *buf, size_t n);
 /* Set the trigger, arm, wait for the freeze; *wp_trig = ring index of the trigger sample. */
 int              fpga_capture(const struct fpga_trigger *trig, uint8_t *wp_trig);
-/* Front-end byte for a V/div (10..10000 mV, OEM steps); -EINVAL for other values. */
-int              fpga_afe_cfg(uint16_t mv_per_div, bool dc, bool bw_limit, bool gnd, uint8_t *cfg);
+/* Front-end settings for one channel. */
+struct fpga_afe {
+	uint16_t mv_per_div;   /* 10..10000, OEM steps */
+	bool     dc;           /* false = AC coupled */
+	bool     bw_limit;
+	bool     gnd;          /* input grounded */
+};
+/* Front-end byte for *a; -EINVAL for a V/div that is not an OEM step. */
+int              fpga_afe_cfg(const struct fpga_afe *a, uint8_t *cfg);
+/* Smallest OEM V/div step >= mv, or 0 if mv is above the largest. */
+uint16_t         fpga_afe_vdiv_ceil(uint32_t mv);
 /* Set channel 0/1: write cfg with its relay coil bit, wait, write without (latching relay). */
 int              fpga_afe_set(unsigned int ch, uint8_t cfg);
+/* fpga_afe_cfg + fpga_afe_set, and remember *a for fpga_afe_get. */
+int              fpga_afe_apply(unsigned int ch, const struct fpga_afe *a);
+/* Last applied settings; -ENODATA if none since boot (latching relays: state unknown). */
+int              fpga_afe_get(unsigned int ch, struct fpga_afe *a);
 
 #endif /* A2K_BOARD_FPGA_H */

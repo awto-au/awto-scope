@@ -31,4 +31,14 @@ target_sources(app PRIVATE
     src/screens/screen_awg.c
     src/screens/screen_menu.c
     src/screens/screen_cal.c
+    src/remote/scpi_port.c
+    src/remote/scpi_cmds.c
 )
+
+# SCPI parser, vendored (third_party/scpi-parser/README.md). USE_FULL_ERROR_LIST: SYST:ERR? text.
+set(SCPI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/scpi-parser/libscpi)
+file(GLOB SCPI_SRCS ${SCPI_DIR}/src/*.c)
+target_sources(app PRIVATE ${SCPI_SRCS})
+target_include_directories(app PRIVATE ${SCPI_DIR}/inc)
+# USE_CUSTOM_DTOSTRE: the library formats floats itself; picolibc printf here has no %g.
+target_compile_definitions(app PRIVATE USE_FULL_ERROR_LIST=1 USE_CUSTOM_DTOSTRE=1)

@@ -1,6 +1,6 @@
 # New-firmware USB Protocol Design — Fluke-inspired, streaming-first
 
-**STATUS: design proposal, nothing implemented.** This document specifies a protocol for the
+**STATUS: §3–4 superseded.** The command channel is SCPI over CDC ACM ([`scpi.md`](scpi.md); decision awto-2000#226). No existing tool speaks the custom framed protocol in §3–4. The survey (§2) and the USB notes in §5 still apply. This document specifies a protocol for the
 **clean-room Zephyr reimplementation** (`code/app/`, `code/a2k_board/`, `code/lib/`) — it
 is a fresh design, not a compatibility layer for existing Hantek software.
 
@@ -29,8 +29,8 @@ controller polled at 20 Hz. Three goals, in priority order:
    re-requesting on a timer. The vendor protocol's request/reply-per-64-bytes model (see
    `usb-protocol.md` §"Waveform Data") is the thing being replaced, not emulated.
 3. **Small packets are a feature, not a limitation** — USB Full Speed bulk transfers on the
-   STM32F103 (12 Mbit/s, this MCU has no High-Speed PHY — confirmed from `vendors/hantek/2d82/ghidra/STM32F103.svd`,
-   which names the peripheral `USB_OTG_FS`) top out at 64-byte max packet size for bulk endpoints.
+   STM32F103 (12 Mbit/s, this MCU has no High-Speed PHY; the STM32F103xE has the FS device block,
+   devicetree `&usb`) top out at 64-byte max packet size for bulk endpoints.
    Rather than fighting this, the design leans into small, fixed-size, self-framed records that
    stream continuously — the same pattern used by USB logic analyzers and other
    continuously-streaming FS instruments (§2.4). §2.5/§4.3 checked this specifically against how
@@ -340,10 +340,9 @@ for deep memory) but not for the *numbers* (chunk sizes, point counts per reques
 works out what those numbers should actually be for this hardware.**
 
 **USB speed-class confirmation — the gap is real, not assumed.** This device's MCU (STM32F103)
-exposes only a **USB Full-Speed (12 Mbit/s) peripheral** — confirmed directly from
-`vendors/hantek/2d82/ghidra/STM32F103.svd`, which names the peripheral block `USB_OTG_FS` / `OTG_FS_DEVICE`, described
-in-file as *"USB on the go full speed"*; there is no High-Speed PHY on this silicon, matching this
-doc's §1 claim. By contrast:
+exposes only a **USB Full-Speed (12 Mbit/s) device peripheral** (devicetree `&usb`; the
+`USB_OTG_FS` name in the Ghidra SVD is wrong for the F103xE). There is no High-Speed PHY on this
+silicon, matching this doc's §1 claim. By contrast:
 
 - **Keysight InfiniiVision 3000 X-Series**: the Programmer's Guide's "Using the USB (Device)
   Interface" setup section states plainly: *"Connect a USB cable from the controller PC's USB port

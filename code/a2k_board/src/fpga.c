@@ -106,16 +106,26 @@ int fpga_capture(const struct fpga_trigger *trig, uint8_t *wp_trig)
 	return rc;
 }
 
-int fpga_afe_cfg(uint16_t mv_per_div, bool dc, bool bw_limit, bool gnd, uint8_t *cfg)
+int fpga_afe_cfg(const struct fpga_afe *a, uint8_t *cfg)
 {
 	for (size_t i = 0; i < ARRAY_SIZE(s_vdiv); i++) {
-		if (s_vdiv[i].mv == mv_per_div) {
-			*cfg = s_vdiv[i].cfg | (dc ? FPGA_AFE_DC : 0) |
-			       (bw_limit ? FPGA_AFE_BW_LIMIT : 0) | (gnd ? FPGA_AFE_RANGE_GND : 0);
+		if (s_vdiv[i].mv == a->mv_per_div) {
+			*cfg = s_vdiv[i].cfg | (a->dc ? FPGA_AFE_DC : 0) |
+			       (a->bw_limit ? FPGA_AFE_BW_LIMIT : 0) | (a->gnd ? FPGA_AFE_RANGE_GND : 0);
 			return 0;
 		}
 	}
 	return -EINVAL;
+}
+
+uint16_t fpga_afe_vdiv_ceil(uint32_t mv)
+{
+	for (size_t i = 0; i < ARRAY_SIZE(s_vdiv); i++) {
+		if (s_vdiv[i].mv >= mv) {
+			return s_vdiv[i].mv;
+		}
+	}
+	return 0;
 }
 
 int fpga_afe_set(unsigned int ch, uint8_t cfg)
@@ -132,6 +142,46 @@ int fpga_afe_set(unsigned int ch, uint8_t cfg)
 		rc = fpga_write(reg, &held, 1);
 		k_msleep(AFE_SETTLE_MS);
 	}
+	return rc;
+}
+
+/* Last applied settings per channel; relays latch, so the power-up state is unknown. */
+static struct fpga_afe s_afe[2];
+static bool s_afe_known[2];
+static K_MUTEX_DEFINE(s_afe_lock);
+
+int fpga_afe_apply(unsigned int ch, const struct fpga_afe *a)
+{
+	uint8_t cfg;
+	int rc = ch > 1 ? -EINVAL : fpga_afe_cfg(a, &cfg);
+
+	if (rc) {
+		return rc;
+	}
+	k_mutex_lock(&s_afe_lock, K_FOREVER);
+	s_afe_known[ch] = false;   /* a failed write leaves the relays unknown */
+	rc = fpga_afe_set(ch, cfg);
+	if (rc == 0) {
+		s_afe[ch] = *a;
+		s_afe_known[ch] = true;
+	}
+	k_mutex_unlock(&s_afe_lock);
+	return rc;
+}
+
+int fpga_afe_get(unsigned int ch, struct fpga_afe *a)
+{
+	int rc = -ENODATA;
+
+	if (ch > 1) {
+		return -EINVAL;
+	}
+	k_mutex_lock(&s_afe_lock, K_FOREVER);
+	if (s_afe_known[ch]) {
+		*a = s_afe[ch];
+		rc = 0;
+	}
+	k_mutex_unlock(&s_afe_lock);
 	return rc;
 }
 
@@ -249,22 +299,21 @@ static int cmd_capture(const struct shell *sh, size_t argc, char **argv)
 static int cmd_afe(const struct shell *sh, size_t argc, char **argv)
 {
 	unsigned int ch = strtoul(argv[1], NULL, 0);
-	uint16_t mv = strtoul(argv[2], NULL, 0);
-	bool dc = true, gnd = false, bw = false;
+	struct fpga_afe a = { .mv_per_div = strtoul(argv[2], NULL, 0), .dc = true };
 	uint8_t cfg;
 
 	for (size_t i = 3; i < argc; i++) {
-		dc = strcmp(argv[i], "ac") ? dc : false;
-		gnd = gnd || !strcmp(argv[i], "gnd");
-		bw = bw || !strcmp(argv[i], "bw");
+		a.dc = strcmp(argv[i], "ac") ? a.dc : false;
+		a.gnd = a.gnd || !strcmp(argv[i], "gnd");
+		a.bw_limit = a.bw_limit || !strcmp(argv[i], "bw");
 	}
-	if (ch < 1 || ch > 2 || fpga_afe_cfg(mv, dc, bw, gnd, &cfg)) {
+	if (ch < 1 || ch > 2 || fpga_afe_cfg(&a, &cfg)) {
 		shell_error(sh, "fpga afe: want ch 1|2 and mV/div 10,20,50,...,10000");
 		return -EINVAL;
 	}
-	int rc = fpga_afe_set(ch - 1, cfg);
+	int rc = fpga_afe_apply(ch - 1, &a);
 
-	shell_print(sh, "fpga afe: CH%u %u mV/div cfg=0x%02x rc=%d", ch, mv, cfg, rc);
+	shell_print(sh, "fpga afe: CH%u %u mV/div cfg=0x%02x rc=%d", ch, a.mv_per_div, cfg, rc);
 	return rc;
 }
 

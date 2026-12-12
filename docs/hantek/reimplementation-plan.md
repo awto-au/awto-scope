@@ -399,7 +399,7 @@ Compatible with existing PC app (`HTHardDll.dll` API). From `vendors/hantek/2d82
 - `fw_usb_cali_write_handler` — receives calibration write from PC
 - `fw_usb_ep0_*` — control endpoint (device lifecycle, DFU)
 
-Phase 1: implement the same command set so `Scope.exe` running under Wine can connect and display waveforms. Use Zephyr USB device API.
+Superseded: the host protocol is SCPI over CDC ACM ([`scpi.md`](scpi.md), decision awto-2000#226). Scope.exe/HTHardDll compatibility is not a goal. The handlers above remain RE reference only.
 
 ### 7. Settings persistence (`subsys/settings_store/`)
 
@@ -639,7 +639,7 @@ app/
 
 10. **Memory save/recall** — 6 flash slots + SDIO export.
 
-11. **USB protocol** — compatible with HTHardDll.dll so Scope.exe connects.
+11. **USB protocol** — SCPI over CDC ACM ([`scpi.md`](scpi.md)). Not HTHardDll/Scope.exe compatible (awto-2000#226).
 
 12. **Math/FFT/XY** — math channel rendering, FFT (use CMSIS-DSP), XY mode.
 
