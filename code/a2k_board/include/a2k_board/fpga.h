@@ -1,6 +1,7 @@
 #ifndef A2K_BOARD_FPGA_H
 #define A2K_BOARD_FPGA_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <zephyr/sys/util.h>
@@ -15,6 +16,7 @@
 #define FPGA_REG_TEDGE      0x1C10u   /* FPGA_EDGE_*; TLEVEL and THYST follow at +1, +2 */
 #define FPGA_REG_POSTDLY    0x1C18u   /* samples captured after the trigger */
 #define FPGA_REG_MEASOFF    0x1F04u   /* interleave-cal measured B-slice offset */
+#define FPGA_REG_AFE1       0x1D00u   /* CH1 front-end byte -> U1 74HC595; CH2 at +1 -> U7 */
 #define FPGA_REG_UNMAPPED   0x1FFFu   /* unmapped: reads FPGA_UNMAPPED_VALUE (alive probe) */
 #define FPGA_UNMAPPED_VALUE 0xA5u
 
@@ -25,6 +27,15 @@
 #define FPGA_EDGE_RISING  0u
 #define FPGA_EDGE_FALLING 1u
 #define FPGA_EDGE_ANY     2u
+
+/* Front-end byte (OEM REG 0x00/0x01 layout, docs/hantek/fpga-spi.md §3) */
+#define FPGA_AFE_COIL_LO   BIT(0)    /* relay coil, ranges <= 200 mV/div */
+#define FPGA_AFE_CH_OFF    BIT(1)
+#define FPGA_AFE_BW_LIMIT  BIT(2)
+#define FPGA_AFE_COIL_HI   BIT(3)    /* relay coil, ranges >= 500 mV/div */
+#define FPGA_AFE_DC        BIT(4)
+#define FPGA_AFE_RANGE_GND 0xE0u     /* RANGE[7:5] = 111 grounds the input */
+#define FPGA_AFE_COILS     (FPGA_AFE_COIL_LO | FPGA_AFE_COIL_HI)
 
 #define FPGA_MAX_BURST FPGA_CAPTURE_DEPTH
 
@@ -41,5 +52,9 @@ int              fpga_read(uint16_t addr, uint8_t *buf, size_t n);
 int              fpga_write(uint16_t addr, const uint8_t *buf, size_t n);
 /* Set the trigger, arm, wait for the freeze; *wp_trig = ring index of the trigger sample. */
 int              fpga_capture(const struct fpga_trigger *trig, uint8_t *wp_trig);
+/* Front-end byte for a V/div (10..10000 mV, OEM steps); -EINVAL for other values. */
+int              fpga_afe_cfg(uint16_t mv_per_div, bool dc, bool bw_limit, bool gnd, uint8_t *cfg);
+/* Set channel 0/1: write cfg with its relay coil bit, wait, write without (latching relay). */
+int              fpga_afe_set(unsigned int ch, uint8_t cfg);
 
 #endif /* A2K_BOARD_FPGA_H */

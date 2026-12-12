@@ -74,7 +74,7 @@ All runtime transactions: CS LOW → 2-byte command+register header → optional
 | [1] | `CH_INACTIVE` | 1=not the active display channel |
 | [0] | `RELAY_COIL_B` | Low-gain relay pulse (10–200 mV). Cleared in second write. |
 
-**V/div table (DC coupling, BW off, active):**
+**V/div table** — values hold RANGE + relay-coil bits only (bit 4 = 0); OR in bit 4 (DC), bit 2 (BW), bit 1 (off).
 
 | V/div | cfg | RANGE[7:5] | COIL_A | COIL_B |
 |-------|-----|------------|--------|--------|

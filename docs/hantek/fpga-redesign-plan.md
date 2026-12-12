@@ -45,20 +45,23 @@ the rest, vs a MachXO2-1200:
 
 Measured, placed (`fpga/hantek/scripts/fit_report.py`, 2026-12-12): `aw2_gateware`
 = SCK-clocked SPI-v2 slave + 256×8 capture ring + Schmitt trigger + pipelined
-interleave-cal, on LCMXO2-1200HC-4TG100C, I/O unconstrained, yosys 0.70,
+interleave-cal + 2 AFE 74HC595 drivers, on LCMXO2-1200HC-4TG100C, I/O unconstrained, yosys 0.70,
 nextpnr 0.11.1:
 
 | TRELLIS_COMB | TRELLIS_FF | DP8KC (EBR) | Fmax fabric clk | Fmax SCK |
 |---|---|---|---|---|
-| 568 / 1280 (44 %) | 290 / 1280 (23 %) | 1 / 7 | 94.6 MHz | 55.8 MHz |
+| 631 / 1280 (49 %) | 358 / 1280 (28 %) | 1 / 7 | 92.1 MHz | 59.1 MHz |
 
 - Ring is in EBR only with a synchronous read port (an async port put it in
   distributed RAM: 128 of 160 RAM LUTs).
 - Fabric path history: 45.5 MHz single-stage → 82.9–94.6 MHz with the ADC
   registered at the input, the interleave correction and clamp registered, the
   LMS update split over two cycles and the trigger thresholds registered.
-- SCK path: rising-edge state → falling-edge MISO load (half period); the read
-  select is decoded at the rising edge.
+- SCK path: rising-edge state → falling-edge MISO load (half period). Register
+  reads are muxed at the rising edge; the falling edge sees EBR clock-to-out
+  (5.2 ns) + a 2:1 mux.
+- nextpnr-machxo2 0.11.1 fails dedicated clock routing on some placements;
+  `fit_report.py` retries seeds and logs the one used.
 - The board clocks the AD9288 at 125 MHz per slice (250 MSa/s interleaved); the
   current one-sample-per-clock front end cannot run at 250 MHz. See the
   2-samples-per-clock front-end issue (awto-2000 #227).

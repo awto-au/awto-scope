@@ -24,6 +24,7 @@ TOP = "aw2_gateware"
 STALL_S = 60
 # Overall backstop: 3x measured cold worst case per tool (see fit_report.log for the run times).
 LIMIT_S = {"yosys": 3, "nextpnr": 5}
+SEEDS = (1, 2, 3, 4, 5)
 
 
 def repo_root() -> Path:
@@ -53,7 +54,7 @@ def log(msg=""):
     _log_fh.write(msg + "\n"); _log_fh.flush()
 
 
-def run(name, argv, out_path):
+def run(name, argv, out_path, fatal=True):
     """Run a tool with a stall guard + overall limit; full output to out_path."""
     t0 = time.monotonic(); last = [t0, ""]
     with open(out_path, "w") as fh:
@@ -78,7 +79,10 @@ def run(name, argv, out_path):
     dt = time.monotonic() - t0
     log(f"  {name}: rc={p.returncode} in {dt:.1f} s -> {out_path.relative_to(REPO)}")
     if p.returncode:
-        log(f"FAIL {name}: see {out_path}"); sys.exit(1)
+        log(f"FAIL {name}: see {out_path}")
+        if fatal:
+            sys.exit(1)
+        return None
     return out_path.read_text()
 
 
@@ -87,8 +91,7 @@ def emit_verilog() -> Path:
     from amaranth.back import verilog
     from aw2_gateware import Aw2Gateware
     dut = Aw2Gateware(depth=256)
-    v = verilog.convert(dut, name=TOP, ports=[dut.adc, dut.phase, dut.stb,
-                                              dut.sck, dut.cs_n, dut.mosi, dut.miso])
+    v = verilog.convert(dut, name=TOP, ports=dut.ports())
     path = WORK / f"{TOP}.v"
     path.write_text(v)
     return path
@@ -126,9 +129,19 @@ def main():
     cells = {m.group(2): int(m.group(1))
              for m in re.finditer(r"^\s+(\d+)\s+(?:[\d.]+\s+)?(\S+)\s*$", ys.split("Printing statistics")[-1], re.M)}
 
-    npr = run("nextpnr", [nextpnr_cmd(), "--device", DEVICE, "--json", str(jfile),
-                          "--freq", "100", "--timing-allow-fail", "--report", str(WORK / "report.json")],
-              WORK / "nextpnr.log")
+    # nextpnr-machxo2 0.11.1 sometimes fails dedicated clock routing for a placement
+    # ("Failed to route net clk ... using dedicated routing"); another seed places
+    # differently. Seeds tried in order; the one used is logged.
+    for seed in SEEDS:
+        npr = run("nextpnr", [nextpnr_cmd(), "--device", DEVICE, "--json", str(jfile),
+                              "--freq", "100", "--timing-allow-fail", "--seed", str(seed),
+                              "--report", str(WORK / "report.json")],
+                  WORK / f"nextpnr_seed{seed}.log", fatal=False)
+        if npr is not None:
+            log(f"  placed with --seed {seed}")
+            break
+    else:
+        log(f"FAIL nextpnr: no seed of {SEEDS} placed and routed"); sys.exit(1)
     rep = json.loads((WORK / "report.json").read_text())
 
     log(""); log("yosys cells (pre-pack):")

@@ -58,6 +58,8 @@ a contiguous span. Reads return data starting on the byte after `ADDR_LO`.
 | `0x1C20–21` | **readback window** offset (lo/hi) — decouples transferred window from capture |
 | `0x1C22–23` | readback window length (lo/hi) |
 | `0x1C24` | readback subsample / skip (thin the transfer further) |
+| `0x1D00` | **CH1 front-end byte** (write) → U1 74HC595; OEM REG 0x00 layout ([fpga-spi.md](fpga-spi.md) §3) |
+| `0x1D01` | **CH2 front-end byte** (write) → U7 74HC595; OEM REG 0x01 layout |
 | `0x1E00–01` | **I/O pad status** readback (lo/hi) |
 | `0x1E10` | GPIO drive register (unknown-pin probing) |
 | `0x1F00–01` | **die temperature** (lo/hi) — from an EXTERNAL I2C sensor; MachXO2 has no on-die sensor (see below) |
@@ -142,7 +144,10 @@ Distilled from ScopeFun, BitScope, LiteScope, SUMP/OLS and enxor
   (8 bit), `0x1F04` interleave-cal measured offset (low byte; placeholder for the
   chip-ID slot), else `0xA5`.
 - Write: `0x1C01` (any value arms), `0x1C10` edge (0 rising, 1 falling, 2 any),
-  `0x1C11` level, `0x1C12` hysteresis, `0x1C18` post-trigger delay (low byte).
+  `0x1C11` level, `0x1C12` hysteresis, `0x1C18` post-trigger delay (low byte),
+  `0x1D00`/`0x1D01` front-end bytes (shifted MSB-first into U1/U7, bit 7 → QH;
+  bit-to-Q mapping unverified on the board). The firmware does the latching-relay
+  pulse: write with the coil bit, wait, write without.
 - Not yet: `0x05`, `0x0A`, `0x1C02–03`, `0x1C14`, `0x1C1C`, `0x1C20–24`,
   `0x1E00+`, `0x1F00`, `0x1F08`.
 

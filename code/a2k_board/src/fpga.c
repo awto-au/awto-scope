@@ -22,6 +22,21 @@ LOG_MODULE_REGISTER(a2k_fpga, LOG_LEVEL_INF);
  * bound; on hardware the wait depends on the input signal (trigger modes come later). */
 #define CAPTURE_POLLS 16
 
+/* Latching AFE relay: coil on for PULSE, off, then SETTLE before the next change. OEM
+ * fw_fpga_ch1_frontend values; relay part unidentified. One 2C72 worked at 1 ms + 1 ms
+ * (awto-2000 #225) - measure on this board before shortening. */
+#define AFE_PULSE_MS  50
+#define AFE_SETTLE_MS 50
+
+/* V/div -> RANGE[7:5] + relay coil, OEM table (docs/hantek/fpga-spi.md §3). */
+static const struct {
+	uint16_t mv;
+	uint8_t  cfg;
+} s_vdiv[] = {
+	{ 10, 0x81 },   { 20, 0xC1 },   { 50, 0x21 },   { 100, 0x01 },  { 200, 0x61 },
+	{ 500, 0x88 },  { 1000, 0xC8 }, { 2000, 0x48 }, { 5000, 0x08 }, { 10000, 0x68 },
+};
+
 static const struct spi_dt_spec s_spi = SPI_DT_SPEC_GET(
 	DT_NODELABEL(fpga_spi), SPI_OP_MODE_CONTROLLER | SPI_WORD_SET(8) | SPI_TRANSFER_MSB);
 
@@ -87,6 +102,35 @@ int fpga_capture(const struct fpga_trigger *trig, uint8_t *wp_trig)
 		LOG_DBG("fpga: capture not frozen after %d status polls (status=0x%02x)",
 			CAPTURE_POLLS, st);
 		rc = -ETIMEDOUT;
+	}
+	return rc;
+}
+
+int fpga_afe_cfg(uint16_t mv_per_div, bool dc, bool bw_limit, bool gnd, uint8_t *cfg)
+{
+	for (size_t i = 0; i < ARRAY_SIZE(s_vdiv); i++) {
+		if (s_vdiv[i].mv == mv_per_div) {
+			*cfg = s_vdiv[i].cfg | (dc ? FPGA_AFE_DC : 0) |
+			       (bw_limit ? FPGA_AFE_BW_LIMIT : 0) | (gnd ? FPGA_AFE_RANGE_GND : 0);
+			return 0;
+		}
+	}
+	return -EINVAL;
+}
+
+int fpga_afe_set(unsigned int ch, uint8_t cfg)
+{
+	if (ch > 1) {
+		return -EINVAL;
+	}
+	const uint16_t reg = FPGA_REG_AFE1 + ch;
+	const uint8_t held = cfg & ~FPGA_AFE_COILS;
+	int rc = fpga_write(reg, &cfg, 1);
+
+	if (rc == 0 && (cfg & FPGA_AFE_COILS)) {
+		k_msleep(AFE_PULSE_MS);
+		rc = fpga_write(reg, &held, 1);
+		k_msleep(AFE_SETTLE_MS);
 	}
 	return rc;
 }
@@ -201,11 +245,35 @@ static int cmd_capture(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+/* fpga afe <1|2> <mV/div> [ac|dc|gnd] [bw] */
+static int cmd_afe(const struct shell *sh, size_t argc, char **argv)
+{
+	unsigned int ch = strtoul(argv[1], NULL, 0);
+	uint16_t mv = strtoul(argv[2], NULL, 0);
+	bool dc = true, gnd = false, bw = false;
+	uint8_t cfg;
+
+	for (size_t i = 3; i < argc; i++) {
+		dc = strcmp(argv[i], "ac") ? dc : false;
+		gnd = gnd || !strcmp(argv[i], "gnd");
+		bw = bw || !strcmp(argv[i], "bw");
+	}
+	if (ch < 1 || ch > 2 || fpga_afe_cfg(mv, dc, bw, gnd, &cfg)) {
+		shell_error(sh, "fpga afe: want ch 1|2 and mV/div 10,20,50,...,10000");
+		return -EINVAL;
+	}
+	int rc = fpga_afe_set(ch - 1, cfg);
+
+	shell_print(sh, "fpga afe: CH%u %u mV/div cfg=0x%02x rc=%d", ch, mv, cfg, rc);
+	return rc;
+}
+
 SHELL_STATIC_SUBCMD_SET_CREATE(sub_fpga,
 	SHELL_CMD(probe, NULL, "Check aw2_gateware responds on SPI1", cmd_probe),
 	SHELL_CMD_ARG(read, NULL, "read <addr> [n]", cmd_read, 2, 1),
 	SHELL_CMD_ARG(write, NULL, "write <addr> <byte>...", cmd_write, 3, 15),
 	SHELL_CMD_ARG(capture, NULL, "capture [level] [n]: arm, wait, print window", cmd_capture, 1, 2),
+	SHELL_CMD_ARG(afe, NULL, "afe <1|2> <mV/div> [ac|dc|gnd] [bw]: set front end", cmd_afe, 3, 2),
 	SHELL_SUBCMD_SET_END);
 SHELL_CMD_REGISTER(fpga, &sub_fpga, "aw2_gateware SPI-v2 access", NULL);
 

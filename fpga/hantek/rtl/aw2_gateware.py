@@ -23,6 +23,7 @@ from amaranth.back import verilog
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from scope_capture import ScopeCapture
 from interleave_cal import InterleaveCal
+from afe_shift import AfeShift, Hc595Model
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LOG = os.path.join(REPO, "tmp", "aw2_gateware.log")
@@ -35,6 +36,7 @@ R_WPTRIG           = 0x1C04
 R_TEDGE, R_TLEVEL, R_THYST = 0x1C10, 0x1C11, 0x1C12
 R_POSTDLY          = 0x1C18
 R_MEASOFF          = 0x1F04
+R_AFE1, R_AFE2     = 0x1D00, 0x1D01   # CH1/CH2 front-end byte -> U1/U7 74HC595
 
 
 class Aw2Gateware(Elaboratable):
@@ -47,6 +49,14 @@ class Aw2Gateware(Elaboratable):
         self.stb   = Signal(init=1)
         # SPI-v2
         self.sck = Signal(); self.cs_n = Signal(); self.mosi = Signal(); self.miso = Signal()
+        # AFE shift registers: U1 (CH1, FPGA pins 62/63/64), U7 (CH2, pins 8/9/10)
+        self.afe_ds = [Signal(name=f"afe{c}_ds") for c in (1, 2)]
+        self.afe_shcp = [Signal(name=f"afe{c}_shcp") for c in (1, 2)]
+        self.afe_stcp = [Signal(name=f"afe{c}_stcp") for c in (1, 2)]
+
+    def ports(self):
+        return [self.adc, self.phase, self.stb, self.sck, self.cs_n, self.mosi, self.miso,
+                *self.afe_ds, *self.afe_shcp, *self.afe_stcp]
 
     def elaborate(self, platform):
         m = Module()
@@ -79,10 +89,27 @@ class Aw2Gateware(Elaboratable):
         m.d.comb += [cap.trig_edge.eq(r_edge), cap.trig_level.eq(r_level),
                      cap.trig_hyst.eq(r_hyst), cap.post_delay.eq(r_post)]
 
-        # arm: toggle in SCK domain -> 2-flop sync -> one-cycle pulse in sync
-        a1, a2, a3 = Signal(), Signal(), Signal()
-        m.d.sync += [a1.eq(arm_tgl), a2.eq(a1), a3.eq(a2)]
-        m.d.comb += cap.arm.eq(a2 ^ a3)
+        # SCK-domain toggle -> 2-flop sync -> one-cycle pulse in sync
+        def toggle_pulse(tgl):
+            a1, a2, a3 = Signal(), Signal(), Signal()
+            m.d.sync += [a1.eq(tgl), a2.eq(a1), a3.eq(a2)]
+            return a2 ^ a3
+        m.d.comb += cap.arm.eq(toggle_pulse(arm_tgl))
+
+        # AFE bytes: written in the SCK domain, shifted out by the fabric clock
+        afe_val = [Signal(8, name=f"afe{c}_val") for c in (1, 2)]
+        afe_tgl = [Signal(name=f"afe{c}_tgl") for c in (1, 2)]
+        for c in range(2):
+            sh = AfeShift(div=4)
+            m.submodules[f"afe{c + 1}"] = sh
+            pend = Signal(name=f"afe{c + 1}_pend")
+            with m.If(toggle_pulse(afe_tgl[c])):
+                m.d.sync += pend.eq(1)
+            with m.Elif(pend & ~sh.busy):
+                m.d.sync += pend.eq(0)
+            m.d.comb += [sh.value.eq(afe_val[c]), sh.go.eq(pend & ~sh.busy),
+                         self.afe_ds[c].eq(sh.ds), self.afe_shcp[c].eq(sh.shcp),
+                         self.afe_stcp[c].eq(sh.stcp)]
 
         bitcnt = Signal(3); rx = Signal(7); phase = Signal(2)
         cmd = Signal(8); addr = Signal(16)
@@ -111,27 +138,30 @@ class Aw2Gateware(Elaboratable):
                             with m.Case(R_TLEVEL):  m.d.spicfg += r_level.eq(recv)
                             with m.Case(R_THYST):   m.d.spicfg += r_hyst.eq(recv)
                             with m.Case(R_POSTDLY): m.d.spicfg += r_post.eq(recv)
+                            with m.Case(R_AFE1):
+                                m.d.spicfg += [afe_val[0].eq(recv), afe_tgl[0].eq(~afe_tgl[0])]
+                            with m.Case(R_AFE2):
+                                m.d.spicfg += [afe_val[1].eq(recv), afe_tgl[1].eq(~afe_tgl[1])]
                     m.d.comb += addr_next.eq(addr + 1)
 
-        # read select decoded from addr_next at the rising edge, so the falling-edge
-        # load is one small mux. Registers are sampled asynchronously: read them while
-        # stable (status bits are independent; wp_trig only changes while armed).
-        sel = Signal(range(5))
-        with m.If(addr_next < 0x1000):        m.d.spi += sel.eq(0)
-        with m.Elif(addr_next == R_STATUS):   m.d.spi += sel.eq(1)
-        with m.Elif(addr_next == R_WPTRIG):   m.d.spi += sel.eq(2)
-        with m.Elif(addr_next == R_MEASOFF):  m.d.spi += sel.eq(3)
-        with m.Else():                        m.d.spi += sel.eq(4)
+        # Register reads are muxed and registered at the rising edge, so the falling-edge
+        # load is a 2:1 mux after the EBR's clock-to-out. Registers are sampled
+        # asynchronously: read them while stable (status bits are independent; wp_trig
+        # only changes while armed).
+        is_ring = Signal(); reg_byte = Signal(8)
+        m.d.spi += is_ring.eq(addr_next < 0x1000)
+        with m.If(addr_next == R_STATUS):
+            m.d.spi += reg_byte.eq(Cat(cap.armed, cap.triggered, cap.frozen))
+        with m.Elif(addr_next == R_WPTRIG):
+            m.d.spi += reg_byte.eq(cap.wp_trig)
+        with m.Elif(addr_next == R_MEASOFF):
+            m.d.spi += reg_byte.eq(ical.meas_offset[:8])
+        with m.Else():
+            m.d.spi += reg_byte.eq(0xA5)
         load = Signal()                       # next falling edge starts a data byte
         m.d.spi += load.eq((bitcnt == 7) & ((phase == P_ALO) | (phase == P_DATA)))
-
         rdata = Signal(8)
-        with m.Switch(sel):
-            with m.Case(0): m.d.comb += rdata.eq(cap.rd_data)
-            with m.Case(1): m.d.comb += rdata.eq(Cat(cap.armed, cap.triggered, cap.frozen))
-            with m.Case(2): m.d.comb += rdata.eq(cap.wp_trig)
-            with m.Case(3): m.d.comb += rdata.eq(ical.meas_offset[:8])
-            with m.Default(): m.d.comb += rdata.eq(0xA5)
+        m.d.comb += rdata.eq(Mux(is_ring, cap.rd_data, reg_byte))
 
         # MISO: load a byte on the falling edge after a byte completes, shift after
         tx = Signal(8)
@@ -206,8 +236,19 @@ def simulate():
         res["wp"] = (await frame(ctx, CMD_READ, 0x1C, 0x04, reads=1))[0]
         wp = res["wp"]
         res["win"] = await frame(ctx, CMD_READ, (wp - 3) >> 8, (wp - 3) & 0xFF, reads=8)
+        # AFE bytes over SPI -> the two 74HC595s
+        await frame(ctx, CMD_WRITE, 0x1D, 0x00, data=[0x81])  # CH1 10 mV/div, low-range coil
+        await frame(ctx, CMD_WRITE, 0x1D, 0x01, data=[0x68])  # CH2 10 V/div, high-range coil
+        for _ in range(100): await ctx.tick()               # one shift = 72 clocks at div=4
 
-    s = Simulator(dut); s.add_clock(1e-8); s.add_testbench(tb); s.run()
+    hc = [Hc595Model(), Hc595Model()]
+    async def watch_595(ctx):
+        sigs = [x for c in range(2) for x in (dut.afe_ds[c], dut.afe_shcp[c], dut.afe_stcp[c])]
+        async for _clk, _rst, *v in ctx.tick().sample(*sigs):
+            for c in range(2):
+                hc[c].step(*v[3 * c:3 * c + 3])
+
+    s = Simulator(dut); s.add_clock(1e-8); s.add_testbench(tb); s.add_process(watch_595); s.run()
 
     out("═"*70); out(" aw2_gateware — end-to-end over SPI-v2"); out("═"*70)
     st = res.get("status", 0); wp = res.get("wp"); win = res.get("win", [])
@@ -222,12 +263,14 @@ def simulate():
     out(f"    (pre-low → post-high, interleave-corrected)          {'PASS' if ok_win else 'FAIL'}")
 
     vpath = os.path.join(os.path.dirname(__file__), "aw2_gateware.v")
-    v = verilog.convert(Aw2Gateware(depth=DEPTH), name="aw2_gateware", ports=[
-        dut.adc, dut.phase, dut.stb, dut.sck, dut.cs_n, dut.mosi, dut.miso])
+    d2 = Aw2Gateware(depth=DEPTH)
+    v = verilog.convert(d2, name="aw2_gateware", ports=d2.ports())
     with open(vpath, "w") as fh: fh.write(v)
     out(""); out(f"── emitted {os.path.relpath(vpath, REPO)} ({v.count(chr(10))} lines) ──")
 
-    allok = ok_frozen and ok_wp and ok_win
+    ok_afe = hc[0].q == 0x81 and hc[1].q == 0x68
+    out(f"  AFE via SPI -> 595s  : U1 0x{hc[0].q or 0:02X}, U7 0x{hc[1].q or 0:02X} (want 0x81, 0x68)  {'PASS' if ok_afe else 'FAIL'}")
+    allok = ok_frozen and ok_wp and ok_win and ok_afe
     out(""); out(f"OVERALL: {'PASS' if allok else 'FAIL'}")
     os.makedirs(os.path.dirname(LOG), exist_ok=True)
     with open(LOG, "w") as fh: fh.write("\n".join(lines) + "\n")
