@@ -13,9 +13,17 @@ it decodes today is in **Status** below; the rest of this page is the target spe
 ## Electrical
 
 Mode-0 SPI (CPOL=0, CPHA=0), MSB-first, FPGA is the slave. Pins from the
-recovered hardware map: **SCK=31, MOSI=49, MISO=32, nCS=27**. The SPI clock is
-NOT a fabric clock — MOSI/SCK/CS are synchronised into a fast fabric clock and
-edge-detected, so SCK is limited to ~1/4 of the fabric clock (a few MHz).
+recovered hardware map: **SCK=31, MOSI=49, MISO=32, nCS=27**.
+
+- `aw2_gateware` clocks the slave directly from SCK: MOSI sampled on the rising
+  edge, MISO shifted on the falling edge, frame state reset while nCS is high.
+  SCK is not limited by the fabric clock.
+- Placed SCK Fmax: see `fpga-redesign-plan.md` (measured table). Above the
+  STM32F103 SPI1 maximum of 36 MHz (PCLK2/2).
+- Config registers live in the SCK domain; `0x1C01` (arm) crosses to the fabric
+  clock through a toggle + 2-flop synchroniser, so write config before arming.
+- Status/pointer reads sample fabric-clock signals asynchronously: poll STATUS,
+  then read `wp_trig` and the ring once frozen.
 
 ## Framing
 

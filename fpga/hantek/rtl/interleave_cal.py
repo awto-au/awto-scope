@@ -33,53 +33,71 @@ class InterleaveCal(Elaboratable):
         self.adc   = Signal(sw)          # incoming interleaved sample
         self.phase = Signal()            # 0 = slice A, 1 = slice B
         self.stb   = Signal(init=1)
-        self.corrected = Signal(signed(sw + 2))   # offset-corrected sample
+        self.corrected = Signal(signed(sw + 2))   # offset-corrected sample, LATENCY cycles late
+        self.corrected_stb = Signal()             # stb aligned with corrected
         self.off_b     = Signal(signed(sw + 2))   # applied B offset correction
         # ── CHECK / diagnostics (readable over SPI-v2) ──────────────────
         self.meas_offset = Signal(signed(sw + 2))  # measured A/B offset mismatch (statistic)
         self.gain_err    = Signal(signed(sw + 2))  # measured ppA-ppB (gain mismatch → feeds LUT)
         self.stable      = Signal()                # 1 = loop converged (residual ≤ 1 LSB)
 
+    LATENCY = 2   # input register + correction register
+
     def elaborate(self, platform):
         m = Module()
-        accw = self.sw + self.wl + 2
-        sumA  = Signal(signed(accw)); cntA = Signal(self.wl + 1)
-        sumB  = Signal(signed(accw)); cntB = Signal(self.wl + 1)
+        sw, wl = self.sw, self.wl
+        accw = sw + wl + 2
+
+        # stage 1: register the ADC at the pins
+        adc1 = Signal(sw); ph1 = Signal(); stb1 = Signal()
+        m.d.sync += [adc1.eq(self.adc), ph1.eq(self.phase), stb1.eq(self.stb)]
+        # stage 2: apply the B offset, register
+        corr2 = Signal(signed(sw + 2)); adc2 = Signal(sw); ph2 = Signal(); stb2 = Signal()
+        m.d.sync += [corr2.eq(Mux(ph1, adc1 + self.off_b, adc1)),
+                     adc2.eq(adc1), ph2.eq(ph1), stb2.eq(stb1)]
+        m.d.comb += [self.corrected.eq(corr2), self.corrected_stb.eq(stb2)]
+
+        # window statistics on stage-2 data
+        sumA  = Signal(signed(accw)); cntA = Signal(wl + 1)
+        sumB  = Signal(signed(accw)); cntB = Signal(wl + 1)
         sumBr = Signal(signed(accw))                 # RAW B sum → the true-mismatch check
-        # per-window peak-to-peak per slice (reuses the min/max decimator idea)
-        minA = Signal(self.sw, init=(1 << self.sw) - 1); maxA = Signal(self.sw)
-        minB = Signal(self.sw, init=(1 << self.sw) - 1); maxB = Signal(self.sw)
+        minA = Signal(sw, init=(1 << sw) - 1); maxA = Signal(sw)
+        minB = Signal(sw, init=(1 << sw) - 1); maxB = Signal(sw)
+        # window-end latches, then a 2-cycle update: err, then off_b (keeps adders unchained)
+        finA = Signal(signed(accw)); finB = Signal(signed(accw)); finBr = Signal(signed(accw))
+        ppA = Signal(sw); ppB = Signal(sw)
+        upd1 = Signal(); upd2 = Signal()
+        err = Signal(signed(sw + 2))
 
-        corr = Signal(signed(self.sw + 2))
-        m.d.comb += corr.eq(Mux(self.phase, self.adc + self.off_b, self.adc))
-        m.d.comb += self.corrected.eq(corr)
-
-        with m.If(self.stb):
-            with m.If(self.phase == 0):
-                m.d.sync += [sumA.eq(sumA + self.adc), cntA.eq(cntA + 1)]
-                with m.If(self.adc < minA): m.d.sync += minA.eq(self.adc)
-                with m.If(self.adc > maxA): m.d.sync += maxA.eq(self.adc)
+        m.d.sync += [upd1.eq(0), upd2.eq(upd1)]
+        with m.If(stb2):
+            with m.If(ph2 == 0):
+                m.d.sync += [sumA.eq(sumA + adc2), cntA.eq(cntA + 1)]
+                with m.If(adc2 < minA): m.d.sync += minA.eq(adc2)
+                with m.If(adc2 > maxA): m.d.sync += maxA.eq(adc2)
             with m.Else():
-                new_sumB  = sumB + corr           # corrected → residual err drives the loop
-                new_sumBr = sumBr + self.adc       # raw → the measured mismatch (check)
+                new_sumB  = sumB + corr2          # corrected → residual err drives the loop
+                new_sumBr = sumBr + adc2          # raw → the measured mismatch (check)
                 new_cntB  = cntB + 1
-                with m.If(self.adc < minB): m.d.sync += minB.eq(self.adc)
-                with m.If(self.adc > maxB): m.d.sync += maxB.eq(self.adc)
+                with m.If(adc2 < minB): m.d.sync += minB.eq(adc2)
+                with m.If(adc2 > maxB): m.d.sync += maxB.eq(adc2)
                 with m.If(new_cntB == self.win):
-                    meanA  = sumA >> self.wl
-                    meanB  = new_sumB >> self.wl
-                    meanBr = new_sumBr >> self.wl
-                    err    = meanA - meanB
                     m.d.sync += [
-                        self.off_b.eq(self.off_b + (err >> self.mu)),   # LMS correct
-                        self.meas_offset.eq(meanBr - meanA),            # CHECK: B-slice mismatch (+ = B high)
-                        self.gain_err.eq((maxA - minA) - (maxB - minB)),# CHECK: gain mismatch
-                        self.stable.eq((err <= 1) & (err >= -1)),       # CHECK: converged
+                        finA.eq(sumA), finB.eq(new_sumB), finBr.eq(new_sumBr),
+                        ppA.eq(maxA - minA), ppB.eq(maxB - minB), upd1.eq(1),
                         sumA.eq(0), cntA.eq(0), sumB.eq(0), sumBr.eq(0), cntB.eq(0),
-                        minA.eq((1 << self.sw) - 1), maxA.eq(0),
-                        minB.eq((1 << self.sw) - 1), maxB.eq(0)]
+                        minA.eq((1 << sw) - 1), maxA.eq(0),
+                        minB.eq((1 << sw) - 1), maxB.eq(0)]
                 with m.Else():
                     m.d.sync += [sumB.eq(new_sumB), sumBr.eq(new_sumBr), cntB.eq(new_cntB)]
+
+        with m.If(upd1):
+            m.d.sync += [err.eq((finA >> wl) - (finB >> wl)),
+                         self.meas_offset.eq((finBr >> wl) - (finA >> wl)),   # + = B high
+                         self.gain_err.eq(ppA - ppB)]
+        with m.If(upd2):
+            m.d.sync += [self.off_b.eq(self.off_b + (err >> self.mu)),        # LMS correct
+                         self.stable.eq((err <= 1) & (err >= -1))]
         return m
 
 

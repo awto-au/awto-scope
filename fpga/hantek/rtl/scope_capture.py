@@ -24,8 +24,9 @@ EDGE_RISING, EDGE_FALLING, EDGE_ANY = 0, 1, 2
 
 
 class ScopeCapture(Elaboratable):
-    def __init__(self, depth=256, sw=8):
+    def __init__(self, depth=256, sw=8, rd_domain="sync"):
         self.depth = depth
+        self.rd_domain = rd_domain
         self.aw = (depth - 1).bit_length()
         self.sw = sw
         # ADC sample stream (one merged channel for the MVP; DDR 2ch is next)
@@ -43,8 +44,8 @@ class ScopeCapture(Elaboratable):
         self.frozen     = Signal()
         self.wp_cur     = Signal(self.aw)
         self.wp_trig    = Signal(self.aw)
-        # frozen-buffer readback port: synchronous (maps to EBR); rd_data is valid the
-        # cycle after rd_addr is sampled
+        # frozen-buffer readback port: synchronous in rd_domain (maps to EBR, which has
+        # independent port clocks); rd_data is valid after the edge that samples rd_addr
         self.rd_addr    = Signal(self.aw)
         self.rd_data    = Signal(sw)
 
@@ -52,7 +53,7 @@ class ScopeCapture(Elaboratable):
         m = Module()
         m.submodules.mem = mem = Memory(shape=self.sw, depth=self.depth, init=[])
         wrp = mem.write_port()
-        rdp = mem.read_port()
+        rdp = mem.read_port(domain=self.rd_domain)
         m.d.comb += [rdp.addr.eq(self.rd_addr), self.rd_data.eq(rdp.data)]
 
         wr = Signal(self.aw)
@@ -63,7 +64,8 @@ class ScopeCapture(Elaboratable):
         sch_p = Signal()        # previous, for edge detect
         hi = Signal(self.sw + 1)
         lo = Signal(self.sw + 2)
-        m.d.comb += [hi.eq(self.trig_level + self.trig_hyst),
+        # thresholds registered: they change only on a config write
+        m.d.sync += [hi.eq(self.trig_level + self.trig_hyst),
                      lo.eq(self.trig_level - self.trig_hyst)]
         with m.If(self.sample_stb):
             m.d.sync += sch_p.eq(sch)

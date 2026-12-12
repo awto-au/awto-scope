@@ -43,17 +43,25 @@ the rest, vs a MachXO2-1200:
 | capture + trigger + averager + min/max + cal + segments + arb-AWG (est) | ~430 | 7 |
 | **Total** | **~1234 / 1280 (96%)** | **7 / 7** |
 
-Measured, placed (`fpga/hantek/scripts/fit_report.py`, 2026-12-12): `aw2_gateware` = SPI-v2 slave + 256×8 capture ring + Schmitt trigger
-+ interleave-cal, on LCMXO2-1200HC-4TG100C, I/O unconstrained, yosys 0.70,
+Measured, placed (`fpga/hantek/scripts/fit_report.py`, 2026-12-12): `aw2_gateware`
+= SCK-clocked SPI-v2 slave + 256×8 capture ring + Schmitt trigger + pipelined
+interleave-cal, on LCMXO2-1200HC-4TG100C, I/O unconstrained, yosys 0.70,
 nextpnr 0.11.1:
 
-| TRELLIS_COMB | TRELLIS_FF | DP8KC (EBR) | Fmax (nextpnr) |
-|---|---|---|---|
-| 579 / 1280 (45 %) | 212 / 1280 (17 %) | 1 / 7 | 45.5 MHz |
+| TRELLIS_COMB | TRELLIS_FF | DP8KC (EBR) | Fmax fabric clk | Fmax SCK |
+|---|---|---|---|---|
+| 568 / 1280 (44 %) | 290 / 1280 (23 %) | 1 / 7 | 94.6 MHz | 55.8 MHz |
 
-- Ring is in EBR only with a synchronous read port; the earlier async port put it
-  in distributed RAM (128 of 160 RAM LUTs, 880 COMB).
-- Critical path: interleave-cal offset adder → Schmitt compare carry chain.
+- Ring is in EBR only with a synchronous read port (an async port put it in
+  distributed RAM: 128 of 160 RAM LUTs).
+- Fabric path history: 45.5 MHz single-stage → 82.9–94.6 MHz with the ADC
+  registered at the input, the interleave correction and clamp registered, the
+  LMS update split over two cycles and the trigger thresholds registered.
+- SCK path: rising-edge state → falling-edge MISO load (half period); the read
+  select is decoded at the rising edge.
+- The board clocks the AD9288 at 125 MHz per slice (250 MSa/s interleaved); the
+  current one-sample-per-clock front end cannot run at 250 MHz. See the
+  2-samples-per-clock front-end issue (awto-2000 #227).
 
 **Everything fits in one bitstream — EBR is not actually a constraint.** The key
 realisation: for the all-in-one goal, **capture depth is irrelevant** — the ring

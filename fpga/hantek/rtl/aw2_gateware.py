@@ -16,7 +16,7 @@ Amaranth, self-checked, emits aw2_gateware.v. Reuses ScopeCapture + InterleaveCa
 """
 import os
 import sys
-from amaranth import Elaboratable, Module, Signal, Cat, Mux
+from amaranth import Elaboratable, Module, Signal, Cat, Mux, ClockDomain, ClockSignal, ResetSignal
 from amaranth.sim import Simulator
 from amaranth.back import verilog
 
@@ -51,89 +51,95 @@ class Aw2Gateware(Elaboratable):
     def elaborate(self, platform):
         m = Module()
         m.submodules.ical = ical = InterleaveCal()
-        m.submodules.cap  = cap  = ScopeCapture(depth=self.depth)
+        m.submodules.cap  = cap  = ScopeCapture(depth=self.depth, rd_domain="spi")
 
-        # front-end: interleave-corrected sample feeds the capture core
+        # front-end: interleave-corrected sample, clamped to 8 bits, feeds the capture core
         m.d.comb += [ical.adc.eq(self.adc), ical.phase.eq(self.phase), ical.stb.eq(self.stb)]
-        corr8 = Signal(8)
-        m.d.comb += corr8.eq(cap.adc)     # placeholder to size; real assign below
-        # clamp corrected (signed sw+2) to 8-bit unsigned for the ring
         cval = ical.corrected
-        m.d.comb += cap.adc.eq(Mux(cval < 0, 0, Mux(cval > 255, 255, cval)))
-        m.d.comb += cap.sample_stb.eq(self.stb)
+        m.d.sync += [cap.adc.eq(Mux(cval < 0, 0, Mux(cval > 255, 255, cval))),
+                     cap.sample_stb.eq(ical.corrected_stb)]      # clamp stage registered
 
-        # ── config registers (driven by SPI writes) ─────────────────────
+        # ── SPI-v2 slave, clocked by SCK (mode 0) ───────────────────────
+        # spi:    SCK rising, async reset while CS is high (frame state)
+        # spicfg: SCK rising, no reset (config registers persist across frames)
+        # spi_n:  SCK falling, shifts MISO out
+        # No SCK oversampling, so SCK is not limited by the sync clock. CDC: config is
+        # written before the arm toggle, which crosses into sync through 2 flops.
+        m.domains.spi    = ClockDomain("spi", async_reset=True)
+        m.domains.spicfg = ClockDomain("spicfg", reset_less=True)
+        m.domains.spi_n  = ClockDomain("spi_n", clk_edge="neg", reset_less=True)
+        m.d.comb += [ClockSignal("spi").eq(self.sck), ResetSignal("spi").eq(self.cs_n),
+                     ClockSignal("spicfg").eq(self.sck), ClockSignal("spi_n").eq(self.sck)]
+
         r_edge  = Signal(2)
         r_level = Signal(8, init=128)
         r_hyst  = Signal(8, init=4)
         r_post  = Signal(16, init=30)
-        arm_pulse = Signal()
+        arm_tgl = Signal()
         m.d.comb += [cap.trig_edge.eq(r_edge), cap.trig_level.eq(r_level),
-                     cap.trig_hyst.eq(r_hyst), cap.post_delay.eq(r_post),
-                     cap.arm.eq(arm_pulse)]
+                     cap.trig_hyst.eq(r_hyst), cap.post_delay.eq(r_post)]
 
-        # ── SPI-v2 slave, bridged to the capture register map ───────────
-        def sync2(sig):
-            a, b = Signal(), Signal()
-            m.d.sync += [a.eq(sig), b.eq(a)]
-            return b
-        sck = sync2(self.sck); cs = sync2(self.cs_n); mosi = sync2(self.mosi)
-        sck_d = Signal(); m.d.sync += sck_d.eq(sck)
-        rise = sck & ~sck_d
-        cs_act = ~cs
+        # arm: toggle in SCK domain -> 2-flop sync -> one-cycle pulse in sync
+        a1, a2, a3 = Signal(), Signal(), Signal()
+        m.d.sync += [a1.eq(arm_tgl), a2.eq(a1), a3.eq(a2)]
+        m.d.comb += cap.arm.eq(a2 ^ a3)
 
-        bitcnt = Signal(3); rx = Signal(8); phase = Signal(2)
+        bitcnt = Signal(3); rx = Signal(7); phase = Signal(2)
         cmd = Signal(8); addr = Signal(16)
-        recv = Cat(mosi, rx[:7])
-        # addr's next value feeds the synchronous ring read port, so ring data is valid
-        # the same cycle addr updates (as with an async port, but maps to EBR)
+        recv = Cat(self.mosi, rx)
+        # addr's next value feeds the SCK-clocked ring read port, so ring data is
+        # ready by the following falling edge
         addr_next = Signal(16)
         m.d.comb += addr_next.eq(addr)
-        m.d.sync += addr.eq(addr_next)
-
-        # read data multiplexer over the flat address space
-        rdata = Signal(8)
+        m.d.spi += addr.eq(addr_next)
         m.d.comb += cap.rd_addr.eq(addr_next[:self.aw])
-        with m.If(addr < 0x1000):
-            m.d.comb += rdata.eq(cap.rd_data)
-        with m.Elif(addr == R_STATUS):
-            m.d.comb += rdata.eq(Cat(cap.armed, cap.triggered, cap.frozen))
-        with m.Elif(addr == R_WPTRIG):
-            m.d.comb += rdata.eq(cap.wp_trig)
-        with m.Elif(addr == R_MEASOFF):
-            m.d.comb += rdata.eq(ical.meas_offset[:8])
+
+        m.d.spi += [rx.eq(recv[:7]), bitcnt.eq(bitcnt + 1)]
+        with m.If(bitcnt == 7):
+            with m.Switch(phase):
+                with m.Case(P_CMD):
+                    m.d.spi += [cmd.eq(recv), phase.eq(P_AHI)]
+                with m.Case(P_AHI):
+                    m.d.comb += addr_next[8:].eq(recv); m.d.spi += phase.eq(P_ALO)
+                with m.Case(P_ALO):
+                    m.d.comb += addr_next[:8].eq(recv); m.d.spi += phase.eq(P_DATA)
+                with m.Case(P_DATA):
+                    with m.If(cmd == CMD_WRITE):
+                        with m.Switch(addr):
+                            with m.Case(R_CTRL):    m.d.spicfg += arm_tgl.eq(~arm_tgl)
+                            with m.Case(R_TEDGE):   m.d.spicfg += r_edge.eq(recv)
+                            with m.Case(R_TLEVEL):  m.d.spicfg += r_level.eq(recv)
+                            with m.Case(R_THYST):   m.d.spicfg += r_hyst.eq(recv)
+                            with m.Case(R_POSTDLY): m.d.spicfg += r_post.eq(recv)
+                    m.d.comb += addr_next.eq(addr + 1)
+
+        # read select decoded from addr_next at the rising edge, so the falling-edge
+        # load is one small mux. Registers are sampled asynchronously: read them while
+        # stable (status bits are independent; wp_trig only changes while armed).
+        sel = Signal(range(5))
+        with m.If(addr_next < 0x1000):        m.d.spi += sel.eq(0)
+        with m.Elif(addr_next == R_STATUS):   m.d.spi += sel.eq(1)
+        with m.Elif(addr_next == R_WPTRIG):   m.d.spi += sel.eq(2)
+        with m.Elif(addr_next == R_MEASOFF):  m.d.spi += sel.eq(3)
+        with m.Else():                        m.d.spi += sel.eq(4)
+        load = Signal()                       # next falling edge starts a data byte
+        m.d.spi += load.eq((bitcnt == 7) & ((phase == P_ALO) | (phase == P_DATA)))
+
+        rdata = Signal(8)
+        with m.Switch(sel):
+            with m.Case(0): m.d.comb += rdata.eq(cap.rd_data)
+            with m.Case(1): m.d.comb += rdata.eq(Cat(cap.armed, cap.triggered, cap.frozen))
+            with m.Case(2): m.d.comb += rdata.eq(cap.wp_trig)
+            with m.Case(3): m.d.comb += rdata.eq(ical.meas_offset[:8])
+            with m.Default(): m.d.comb += rdata.eq(0xA5)
+
+        # MISO: load a byte on the falling edge after a byte completes, shift after
+        tx = Signal(8)
+        with m.If(load):
+            m.d.spi_n += tx.eq(rdata)
         with m.Else():
-            m.d.comb += rdata.eq(0xA5)
-
-        out_byte = Signal(8)
-        with m.If(phase == P_DATA):
-            m.d.comb += out_byte.eq(rdata)
-        sel = Signal(3); m.d.comb += sel.eq(7 - bitcnt)
-        m.d.comb += self.miso.eq(out_byte.bit_select(sel, 1))
-
-        m.d.sync += arm_pulse.eq(0)          # default: no arm this cycle
-        with m.If(~cs_act):
-            m.d.sync += [bitcnt.eq(0), phase.eq(P_CMD)]
-        with m.Elif(rise):
-            m.d.sync += [rx.eq(recv), bitcnt.eq(bitcnt + 1)]
-            with m.If(bitcnt == 7):
-                m.d.sync += bitcnt.eq(0)
-                with m.Switch(phase):
-                    with m.Case(P_CMD):
-                        m.d.sync += [cmd.eq(recv), phase.eq(P_AHI)]
-                    with m.Case(P_AHI):
-                        m.d.comb += addr_next[8:].eq(recv); m.d.sync += phase.eq(P_ALO)
-                    with m.Case(P_ALO):
-                        m.d.comb += addr_next[:8].eq(recv); m.d.sync += phase.eq(P_DATA)
-                    with m.Case(P_DATA):
-                        with m.If(cmd == CMD_WRITE):
-                            with m.Switch(addr):
-                                with m.Case(R_CTRL):    m.d.sync += arm_pulse.eq(1)
-                                with m.Case(R_TEDGE):   m.d.sync += r_edge.eq(recv)
-                                with m.Case(R_TLEVEL):  m.d.sync += r_level.eq(recv)
-                                with m.Case(R_THYST):   m.d.sync += r_hyst.eq(recv)
-                                with m.Case(R_POSTDLY): m.d.sync += r_post.eq(recv)
-                        m.d.comb += addr_next.eq(addr + 1)
+            m.d.spi_n += tx.eq(tx << 1)
+        m.d.comb += self.miso.eq(tx[7])
         return m
 
 
@@ -206,11 +212,12 @@ def simulate():
     out("═"*70); out(" aw2_gateware — end-to-end over SPI-v2"); out("═"*70)
     st = res.get("status", 0); wp = res.get("wp"); win = res.get("win", [])
     ok_frozen = bool(st & 0b100)
-    ok_wp     = wp is not None and abs(wp - EDGE_AT % DEPTH) <= 3
+    lat = InterleaveCal.LATENCY + 1 + 3   # front-end + clamp register + Schmitt/edge detect
+    ok_wp     = wp is not None and abs(wp - (EDGE_AT + lat) % DEPTH) <= 2
     ok_win    = len(win) == 8 and win[0] < 128 and win[-1] > 128
     out(f"  SPI-configured trigger, armed over SPI")
     out(f"  STATUS after capture : 0b{st:03b} (armed/trig/frozen)  {'PASS' if ok_frozen else 'FAIL'}")
-    out(f"  wp_trig via SPI      : {wp} (≈ edge {EDGE_AT} mod {DEPTH})  {'PASS' if ok_wp else 'FAIL'}")
+    out(f"  wp_trig via SPI      : {wp} (≈ edge {EDGE_AT}+{lat} mod {DEPTH})  {'PASS' if ok_wp else 'FAIL'}")
     out(f"  window via SPI burst : {win}")
     out(f"    (pre-low → post-high, interleave-corrected)          {'PASS' if ok_win else 'FAIL'}")
 
