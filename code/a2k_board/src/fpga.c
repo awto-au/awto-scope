@@ -90,6 +90,7 @@ int fpga_capture(const struct fpga_trigger *trig, uint8_t *wp_trig)
 	int rc;
 
 	rc = fpga_write(FPGA_REG_TEDGE, tcfg, sizeof(tcfg));
+	rc = rc ?: fpga_write(FPGA_REG_DECIM, &trig->decim, 1);
 	rc = rc ?: fpga_write(FPGA_REG_POSTDLY, &trig->post, 1);
 	rc = rc ?: fpga_write(FPGA_REG_CTRL, &arm, 1);
 	for (int i = 0; rc == 0 && i < CAPTURE_POLLS; i++) {

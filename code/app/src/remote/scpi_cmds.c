@@ -7,6 +7,7 @@
 #include <strings.h>
 #include <zephyr/kernel.h>
 #include "a2k/dsp/measure.h"
+#include "a2k/dsp/scale.h"
 #include "a2k_board/fpga.h"
 
 #define RIGOL_INVALID 9.9e37f  /* Rigol's "measurement not available" value */
@@ -25,10 +26,11 @@ static scpi_result_t core_tst_q(scpi_t *ctx)
 	return SCPI_RES_OK;
 }
 
-/* *RST: trigger to defaults, acquisition running. Front-end relays are left alone. */
+/* *RST: trigger and timebase to defaults, acquisition running. Front-end relays are left alone. */
 static scpi_result_t core_rst(scpi_t *ctx)
 {
 	scope_acq_set_trigger(TRIG_LEVEL_DEFAULT, FPGA_EDGE_RISING);
+	scope_acq_set_timebase(SCOPE_ACQ_TB_DEFAULT);
 	scope_acq_start();
 	return SCPI_CoreRst(ctx);
 }
@@ -69,6 +71,74 @@ static scpi_result_t trig_slope(scpi_t *ctx)
 	return SCPI_RES_OK;
 }
 
+/* CH1 volts per ADC code at the current V/div (the trigger source is CH1). */
+static float trig_v_per_code(void)
+{
+	struct fpga_afe a;
+
+	if (fpga_afe_get(0, &a)) {
+		a = FPGA_AFE_DEFAULT;
+	}
+	return a2k_volts_per_code(a.mv_per_div);
+}
+
+/* :TRIGger:EDGe:LEVel <V>: stored as an ADC code, so it rescales if V/div changes. */
+static scpi_result_t trig_level(scpi_t *ctx)
+{
+	double v;
+	uint8_t level, edge;
+
+	if (!SCPI_ParamDouble(ctx, &v, TRUE)) {
+		return SCPI_RES_ERR;
+	}
+	double code = round(A2K_ZERO_CODE + v / (double)trig_v_per_code());
+
+	if (code < SCOPE_ACQ_LEVEL_MIN || code > SCOPE_ACQ_LEVEL_MAX) {
+		SCPI_ErrorPush(ctx, SCPI_ERROR_DATA_OUT_OF_RANGE);
+		return SCPI_RES_ERR;
+	}
+	scope_acq_get_trigger(&level, &edge);
+	scope_acq_set_trigger((uint8_t)code, edge);
+	return SCPI_RES_OK;
+}
+
+static scpi_result_t trig_level_q(scpi_t *ctx)
+{
+	uint8_t level, edge;
+
+	scope_acq_get_trigger(&level, &edge);
+	SCPI_ResultFloat(ctx, ((int)level - A2K_ZERO_CODE) * trig_v_per_code());
+	return SCPI_RES_OK;
+}
+
+/* :TIMebase[:MAIN]:SCALe <s/div>: rounds up to the next 1-2-5 step. */
+static scpi_result_t tim_scale(scpi_t *ctx)
+{
+	scpi_number_t v;
+
+	if (!SCPI_ParamNumber(ctx, scpi_special_numbers_def, &v, TRUE)) {
+		return SCPI_RES_ERR;
+	}
+	if (v.special || (v.unit != SCPI_UNIT_NONE && v.unit != SCPI_UNIT_SECOND) || !(v.content.value > 0)) {
+		SCPI_ErrorPush(ctx, SCPI_ERROR_ILLEGAL_PARAMETER_VALUE);
+		return SCPI_RES_ERR;
+	}
+	int tb = a2k_tb_ceil(v.content.value * 1e9);
+
+	if (tb < 0) {
+		SCPI_ErrorPush(ctx, SCPI_ERROR_DATA_OUT_OF_RANGE);
+		return SCPI_RES_ERR;
+	}
+	scope_acq_set_timebase((uint8_t)tb);
+	return SCPI_RES_OK;
+}
+
+static scpi_result_t tim_scale_q(scpi_t *ctx)
+{
+	SCPI_ResultFloat(ctx, a2k_tb_ns[scope_acq_get_timebase()] * 1e-9f);
+	return SCPI_RES_OK;
+}
+
 static scpi_result_t trig_slope_q(scpi_t *ctx)
 {
 	static const char *const name[] = {
@@ -101,7 +171,7 @@ static bool channel(scpi_t *ctx, unsigned int *ch)
 static void afe_current(unsigned int ch, struct fpga_afe *a)
 {
 	if (fpga_afe_get(ch, a)) {
-		*a = (struct fpga_afe){ .mv_per_div = 1000, .dc = true };
+		*a = FPGA_AFE_DEFAULT;
 	}
 }
 
@@ -230,12 +300,10 @@ static scpi_result_t chan_bwlimit_q(scpi_t *ctx)
 
 /* ── waveform + measurements (CH1 only: the capture ring holds one channel) ── */
 
-/* Latest completed capture into port scratch; -230 if none yet. */
+/* A capture taken with the current settings into port scratch; -230 if none yet. */
 static bool frame(scpi_t *ctx)
 {
-	uint32_t seen = 0;
-
-	if (!scope_acq_latest(&port(ctx)->frame, &seen)) {
+	if (!scope_acq_fresh(&port(ctx)->frame)) {
 		SCPI_ErrorPush(ctx, SCPI_ERROR_DATA_CORRUPT);
 		return false;
 	}
@@ -291,6 +359,29 @@ static scpi_result_t wav_points_q(scpi_t *ctx)
 	return SCPI_RES_OK;
 }
 
+/* :WAVeform:PREamble?: format, type, points, count, xinc, xorigin, xref, yinc, yorigin, yref.
+ * Rigol: t = (i - xref) * xinc + xorigin; V = (code - yorigin - yref) * yinc. */
+static scpi_result_t wav_preamble_q(scpi_t *ctx)
+{
+	if (!frame(ctx)) {
+		return SCPI_RES_ERR;
+	}
+	const struct scope_frame *f = &port(ctx)->frame;
+	float xinc = a2k_sample_s(f->decim);
+
+	SCPI_ResultInt32(ctx, 0);                      /* BYTE */
+	SCPI_ResultInt32(ctx, 0);                      /* NORMal */
+	SCPI_ResultInt32(ctx, FPGA_CAPTURE_DEPTH);
+	SCPI_ResultInt32(ctx, 1);
+	SCPI_ResultFloat(ctx, xinc);
+	SCPI_ResultFloat(ctx, -(float)SCOPE_ACQ_TRIG_INDEX * xinc);
+	SCPI_ResultInt32(ctx, 0);
+	SCPI_ResultFloat(ctx, a2k_volts_per_code(f->mv_per_div));
+	SCPI_ResultInt32(ctx, 0);
+	SCPI_ResultInt32(ctx, A2K_ZERO_CODE);
+	return SCPI_RES_OK;
+}
+
 /* Raw ADC codes, oldest first, trigger at sample FPGA_CAPTURE_DEPTH / 2. */
 static scpi_result_t wav_data_q(scpi_t *ctx)
 {
@@ -308,7 +399,7 @@ static const scpi_choice_def_t s_items[] = {
 	{ "FTIMe", FTIM }, SCPI_CHOICE_LIST_END
 };
 
-/* :MEASure:ITEM? <item>[,CHANnel1]. Units: ADC codes and samples (docs/hantek/scpi.md). */
+/* :MEASure:ITEM? <item>[,CHANnel1]. Volts (nominal scale), seconds, Hz (docs/hantek/scpi.md). */
 static scpi_result_t meas_item_q(scpi_t *ctx)
 {
 	int32_t item;
@@ -320,21 +411,25 @@ static scpi_result_t meas_item_q(scpi_t *ctx)
 	if (!source(ctx, FALSE) || !frame(ctx)) {
 		return SCPI_RES_ERR;
 	}
-	a2k_measure(port(ctx)->frame.s, FPGA_CAPTURE_DEPTH, &m);
+	const struct scope_frame *f = &port(ctx)->frame;
 
+	a2k_measure(f->s, FPGA_CAPTURE_DEPTH, &m);
+
+	float vpc = a2k_volts_per_code(f->mv_per_div);
+	float ts = a2k_sample_s(f->decim);
 	float v = RIGOL_INVALID;
 
 	switch (item) {
-	case VMAX: v = m.max; break;
-	case VMIN: v = m.min; break;
-	case VPP:  v = m.pp; break;
-	case VAVG: v = m.mean; break;
-	case VRMS: v = m.ac_rms; break;
-	case PER:  v = m.period_valid ? m.period_samples : v; break;
-	case FREQ: v = m.period_valid ? 1.0f / m.period_samples : v; break;
+	case VMAX: v = ((int)m.max - A2K_ZERO_CODE) * vpc; break;
+	case VMIN: v = ((int)m.min - A2K_ZERO_CODE) * vpc; break;
+	case VPP:  v = m.pp * vpc; break;
+	case VAVG: v = (m.mean - A2K_ZERO_CODE) * vpc; break;
+	case VRMS: v = m.ac_rms * vpc; break;
+	case PER:  v = m.period_valid ? m.period_samples * ts : v; break;
+	case FREQ: v = m.period_valid ? 1.0f / (m.period_samples * ts) : v; break;
 	case PDUT: v = m.level_valid ? m.duty_pct / 100.0f : v; break;
-	case RTIM: v = m.rise_valid ? m.rise_samples : v; break;
-	case FTIM: v = m.fall_valid ? m.fall_samples : v; break;
+	case RTIM: v = m.rise_valid ? m.rise_samples * ts : v; break;
+	case FTIM: v = m.fall_valid ? m.fall_samples * ts : v; break;
 	}
 	SCPI_ResultFloat(ctx, v);
 	return SCPI_RES_OK;
@@ -368,6 +463,10 @@ const scpi_command_t scpi_cmds[] = {
 	{ .pattern = "STOP", .callback = stop },
 	{ .pattern = "TRIGger:EDGe:SLOPe", .callback = trig_slope },
 	{ .pattern = "TRIGger:EDGe:SLOPe?", .callback = trig_slope_q },
+	{ .pattern = "TRIGger:EDGe:LEVel", .callback = trig_level },
+	{ .pattern = "TRIGger:EDGe:LEVel?", .callback = trig_level_q },
+	{ .pattern = "TIMebase[:MAIN]:SCALe", .callback = tim_scale },
+	{ .pattern = "TIMebase[:MAIN]:SCALe?", .callback = tim_scale_q },
 	{ .pattern = "CHANnel#:SCALe", .callback = chan_scale },
 	{ .pattern = "CHANnel#:SCALe?", .callback = chan_scale_q },
 	{ .pattern = "CHANnel#:COUPling", .callback = chan_coupling },
@@ -379,6 +478,7 @@ const scpi_command_t scpi_cmds[] = {
 	{ .pattern = "WAVeform:FORMat", .callback = wav_format },
 	{ .pattern = "WAVeform:FORMat?", .callback = wav_format_q },
 	{ .pattern = "WAVeform:POINts?", .callback = wav_points_q },
+	{ .pattern = "WAVeform:PREamble?", .callback = wav_preamble_q },
 	{ .pattern = "WAVeform:DATA?", .callback = wav_data_q },
 	{ .pattern = "MEASure:ITEM?", .callback = meas_item_q },
 	SCPI_CMD_LIST_END

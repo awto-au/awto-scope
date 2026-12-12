@@ -6,6 +6,7 @@
 #include <zephyr/logging/log.h>
 #include <zephyr/sys/atomic.h>
 #include <zephyr/sys/util.h>
+#include "a2k/dsp/scale.h"
 
 LOG_MODULE_REGISTER(scope_acq, LOG_LEVEL_INF);
 
@@ -19,6 +20,8 @@ static struct fpga_trigger s_trig = {
 	.edge = FPGA_EDGE_RISING, .level = 128, .hyst = SCOPE_ACQ_HYST,
 	.post = FPGA_CAPTURE_DEPTH - 2 - SCOPE_ACQ_TRIG_INDEX,
 };
+static uint8_t s_tb = SCOPE_ACQ_TB_DEFAULT;
+static atomic_t s_started;       /* captures begun */
 
 /* Armed: check STATUS once per display refresh; a result can't be shown sooner. */
 #define WAIT_POLL_MS CONFIG_LV_DEF_REFR_PERIOD
@@ -65,6 +68,23 @@ void scope_acq_get_trigger(uint8_t *level, uint8_t *edge)
 	k_mutex_unlock(&s_lock);
 }
 
+void scope_acq_set_timebase(uint8_t tb)
+{
+	k_mutex_lock(&s_lock, K_FOREVER);
+	s_tb = MIN(tb, a2k_tb_count - 1);
+	k_mutex_unlock(&s_lock);
+	atomic_inc(&s_trig_gen);
+}
+
+uint8_t scope_acq_get_timebase(void)
+{
+	k_mutex_lock(&s_lock, K_FOREVER);
+	uint8_t tb = s_tb;
+
+	k_mutex_unlock(&s_lock);
+	return tb;
+}
+
 bool scope_acq_latest(struct scope_frame *out, uint32_t *seen)
 {
 	bool fresh = false;
@@ -82,12 +102,38 @@ bool scope_acq_latest(struct scope_frame *out, uint32_t *seen)
 	return fresh;
 }
 
+/* Wait for a capture begun after the call: the in-flight one finishes, then a new one.
+ * Each takes <= 2 records of samples (fill + one signal period within a record) plus one
+ * status poll; x1.25 per the timeout rule. */
+bool scope_acq_fresh(struct scope_frame *out)
+{
+	uint32_t seen = 0;
+	uint32_t after = (uint32_t)atomic_get(&s_started);
+	int64_t t0 = k_uptime_get();
+	float rec_ms = FPGA_CAPTURE_DEPTH * a2k_sample_s(a2k_tb_decim(
+		a2k_tb_ns[scope_acq_get_timebase()], FPGA_CAPTURE_DEPTH)) * 1000.0f;
+	int64_t limit_ms = (int64_t)(1.25f * 2.0f * (2.0f * rec_ms + WAIT_POLL_MS)) + 1;
+	bool any = scope_acq_latest(out, &seen);
+
+	while (scope_acq_running() && !(any && out->start > after)) {
+		if (k_uptime_get() - t0 > limit_ms) {
+			LOG_WRN("scope_acq: no fresh capture in %lld ms (limit %lld ms)",
+				k_uptime_get() - t0, limit_ms);
+			break;
+		}
+		k_sleep(K_MSEC(1));
+		any |= scope_acq_latest(out, &seen);
+	}
+	return any;
+}
+
 static int arm(const struct fpga_trigger *t)
 {
 	const uint8_t tcfg[] = { t->edge, t->level, t->hyst };
 	const uint8_t go = 1;
 	int rc = fpga_write(FPGA_REG_TEDGE, tcfg, sizeof(tcfg));
 
+	rc = rc ?: fpga_write(FPGA_REG_DECIM, &t->decim, 1);
 	rc = rc ?: fpga_write(FPGA_REG_POSTDLY, &t->post, 1);
 	return rc ?: fpga_write(FPGA_REG_CTRL, &go, 1);
 }
@@ -122,12 +168,23 @@ static void acq_thread(void *a, void *b, void *c)
 			continue;
 		}
 		struct fpga_trigger trig;
+		struct fpga_afe afe;
 		atomic_val_t gen = atomic_get(&s_trig_gen);
-		uint8_t wp;
+		uint8_t wp, tb;
 
+		/* volts need a known V/div: latching relays are unknown until first set */
+		if (fpga_afe_get(0, &afe)) {
+			afe = FPGA_AFE_DEFAULT;
+			if (fpga_afe_apply(0, &afe)) {
+				LOG_WRN("scope_acq: default front end not applied");
+			}
+		}
 		k_mutex_lock(&s_lock, K_FOREVER);
 		trig = s_trig;
+		tb = s_tb;
 		k_mutex_unlock(&s_lock);
+		trig.decim = (uint8_t)a2k_tb_decim(a2k_tb_ns[tb], FPGA_CAPTURE_DEPTH);
+		uint32_t start = (uint32_t)atomic_inc(&s_started) + 1u;
 
 		int rc = capture(&trig, gen, &wp);
 
@@ -148,6 +205,10 @@ static void acq_thread(void *a, void *b, void *c)
 		memcpy(s_latest.s, s_back, sizeof(s_back));
 		s_latest.level = trig.level;
 		s_latest.edge = trig.edge;
+		s_latest.tb = tb;
+		s_latest.decim = trig.decim;
+		s_latest.mv_per_div = afe.mv_per_div;
+		s_latest.start = start;
 		s_latest.seq++;
 		k_mutex_unlock(&s_lock);
 	}

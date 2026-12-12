@@ -15,8 +15,12 @@
 
 struct scope_frame {
 	uint32_t seq;                          /* increments per completed capture */
+	uint32_t start;                        /* capture-start count when this one began */
 	uint8_t  level;                        /* trigger level used */
 	uint8_t  edge;                         /* FPGA_EDGE_* used */
+	uint8_t  tb;                           /* timebase step used (a2k_tb_ns index) */
+	uint8_t  decim;                        /* log2 decimation used */
+	uint16_t mv_per_div;                   /* CH1 V/div used */
 	uint8_t  s[FPGA_CAPTURE_DEPTH];        /* oldest first, trigger at SCOPE_ACQ_TRIG_INDEX */
 };
 
@@ -27,7 +31,14 @@ bool scope_acq_running(void);
 /* Applies from the next capture; level is clamped to SCOPE_ACQ_LEVEL_MIN..MAX. */
 void scope_acq_set_trigger(uint8_t level, uint8_t edge);
 void scope_acq_get_trigger(uint8_t *level, uint8_t *edge);
+#define SCOPE_ACQ_TB_DEFAULT 7   /* a2k_tb_ns index: 1 us/div */
+/* Timebase step (a2k_tb_ns index); applies from the next capture, clamped to the table. */
+void scope_acq_set_timebase(uint8_t tb);
+uint8_t scope_acq_get_timebase(void);
 /* Copy the newest frame if it is newer than *seen; returns true and updates *seen. */
 bool scope_acq_latest(struct scope_frame *out, uint32_t *seen);
+/* A frame whose capture started after this call (current settings); stopped: the newest.
+ * Falls back to the newest on timeout. Returns false if there has been no capture. */
+bool scope_acq_fresh(struct scope_frame *out);
 
 #endif /* SCOPE_ACQ_H */

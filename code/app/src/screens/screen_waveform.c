@@ -2,8 +2,10 @@
 #include "a2k/ui/screen_mgr.h"
 #include "scope_acq.h"
 #include "a2k/dsp/measure.h"
+#include "a2k/dsp/scale.h"
 #include <zephyr/logging/log.h>
 #include <lvgl.h>
+#include <math.h>
 
 LOG_MODULE_REGISTER(a2k_screen_waveform, LOG_LEVEL_INF);
 
@@ -46,6 +48,8 @@ LOG_MODULE_REGISTER(a2k_screen_waveform, LOG_LEVEL_INF);
 #define KEY_UP     10
 #define KEY_DOWN   11
 #define KEY_ENTER  12
+#define KEY_RIGHT  14   /* slower timebase */
+#define KEY_LEFT   15   /* faster timebase */
 #define KEY_RUN    20
 
 #define LEVEL_STEP  4   /* half the trigger hysteresis band */
@@ -54,16 +58,29 @@ static lv_obj_t *s_scr;
 static lv_obj_t *s_trace;
 static lv_obj_t *s_trig;
 static lv_obj_t *s_tinfo;
+static lv_obj_t *s_tb;
+static lv_obj_t *s_vdiv;
 static lv_obj_t *s_meas;
 static lv_obj_t *s_run;
 static lv_point_precise_t s_pts[FPGA_CAPTURE_DEPTH];
 static struct scope_frame s_frame;
 static uint32_t s_seen;
 
-/* ADC code 0..255 -> graticule y (255 at the top) */
+/* ADC code -> graticule y: A2K_ZERO_CODE at the centre, A2K_CODES_PER_DIV per division,
+ * clipped to the graticule */
 static lv_value_precise_t code_to_y(uint8_t code)
 {
-    return (lv_value_precise_t)((GRAT_H - 1) - (int)code * (GRAT_H - 1) / 255);
+    int y = GRAT_H / 2 - ((int)code - A2K_ZERO_CODE) * GRAT_H / (A2K_VDIV * A2K_CODES_PER_DIV);
+
+    return (lv_value_precise_t)CLAMP(y, 0, GRAT_H - 1);
+}
+
+/* CH1 V/div: last applied, else what the capture thread will apply */
+static uint16_t ch1_mv(void)
+{
+    struct fpga_afe a;
+
+    return fpga_afe_get(0, &a) ? FPGA_AFE_DEFAULT.mv_per_div : a.mv_per_div;
 }
 
 /* ── helper: thin horizontal rule ───────────────────────────────────────*/
@@ -100,12 +117,25 @@ static void update_trig_ui(void)
     };
     uint8_t level, edge;
 
+    char v[12];
+
     scope_acq_get_trigger(&level, &edge);
-    lv_label_set_text_fmt(s_tinfo, "T %s %u", edge_sym[edge], level);
+    a2k_fmt_si(v, sizeof(v), ((int)level - A2K_ZERO_CODE) * a2k_volts_per_code(ch1_mv()), "V");
+    lv_label_set_text_fmt(s_tinfo, "T %s %s", edge_sym[edge], v);
     /* font height, not object height: the label may not be laid out yet on first call */
     int32_t h = lv_font_get_line_height(lv_obj_get_style_text_font(s_trig, LV_PART_MAIN));
 
     lv_obj_set_y(s_trig, (int32_t)code_to_y(level) - h / 2);
+}
+
+static void update_scale_ui(void)
+{
+    char t[12], v[12];
+
+    a2k_fmt_si(t, sizeof(t), a2k_tb_ns[scope_acq_get_timebase()] * 1e-9f, "s");
+    a2k_fmt_si(v, sizeof(v), ch1_mv() / 1000.0f, "V");
+    lv_label_set_text_fmt(s_tb, "%s/div", t);
+    lv_label_set_text_fmt(s_vdiv, "CH1 %s", v);
 }
 
 static void update_run_ui(void)
@@ -193,10 +223,9 @@ void screen_waveform_enter(void *ctx)
     lv_obj_set_style_radius(topbar, 0, LV_PART_MAIN);
     lv_obj_set_style_pad_all(topbar, 0, LV_PART_MAIN);
 
-    /* Only what is real today: one 8-bit channel, a 256-sample window, the trigger.
-     * Volts/div and time/div need calibration and the sample clock first. */
-    make_label(topbar, "CH1", COL_CH1, LV_ALIGN_LEFT_MID, 4, 0);
-    make_label(topbar, "256 samples", COL_WHITE, LV_ALIGN_CENTER, 0, 0);
+    /* CH1 V/div, time/div, trigger. Volts use the nominal scale until calibration. */
+    s_vdiv = make_label(topbar, "", COL_CH1, LV_ALIGN_LEFT_MID, 4, 0);
+    s_tb = make_label(topbar, "", COL_WHITE, LV_ALIGN_CENTER, 0, 0);
     s_tinfo = make_label(topbar, "", COL_TRIG, LV_ALIGN_RIGHT_MID, -4, 0);
 
     /* ── separators ────────────────────────────────────────────────────*/
@@ -217,7 +246,7 @@ void screen_waveform_enter(void *ctx)
     lv_obj_set_style_radius(measbar, 0, LV_PART_MAIN);
     lv_obj_set_style_pad_all(measbar, 2, LV_PART_MAIN);
 
-    /* CH1 measurements left: ADC codes / samples until calibration and timebase exist */
+    /* CH1 measurements left */
     s_meas = lv_label_create(measbar);
     lv_label_set_text(s_meas, "pp ---\nwaiting for trigger");
     lv_obj_set_style_text_color(s_meas, COL_CH1, LV_PART_MAIN);
@@ -241,6 +270,7 @@ void screen_waveform_enter(void *ctx)
     s_seen = 0;
     scope_acq_start();
     update_trig_ui();
+    update_scale_ui();
     update_run_ui();
     LOG_INF("screen_waveform: entered");
 }
@@ -268,6 +298,18 @@ void screen_waveform_key(void *ctx, uint8_t key)
     case KEY_TRIG:
         scope_acq_set_trigger(level, (edge + 1) % (FPGA_EDGE_ANY + 1));
         break;
+    case KEY_RIGHT:
+    case KEY_LEFT: {
+        uint8_t tb = scope_acq_get_timebase();
+
+        if (key == KEY_RIGHT && tb + 1 < a2k_tb_count) {
+            scope_acq_set_timebase(tb + 1);
+        } else if (key == KEY_LEFT && tb > 0) {
+            scope_acq_set_timebase(tb - 1);
+        }
+        update_scale_ui();
+        return;
+    }
     case KEY_RUN:
         if (scope_acq_running()) {
             scope_acq_stop();
@@ -285,45 +327,48 @@ void screen_waveform_key(void *ctx, uint8_t key)
     update_trig_ui();
 }
 
-/* x10, rounded: lv_snprintf has no %f by default */
-static int tenths(float v)
-{
-    return (int)(v * 10.0f + (v < 0 ? -0.5f : 0.5f));
-}
-
-/* Codes and samples until volts calibration and the sample rate exist. */
 static void show_meas(void)
 {
     a2k_measure_t m;
-    char per[24] = "per ---";
+    float vpc = a2k_volts_per_code(s_frame.mv_per_div);
+    float ts = a2k_sample_s(s_frame.decim);
+    char pp[12], rms[12], f[12] = "---";
 
     a2k_measure(s_frame.s, FPGA_CAPTURE_DEPTH, &m);
+    a2k_fmt_si(pp, sizeof(pp), m.pp * vpc, "V");
+    a2k_fmt_si(rms, sizeof(rms), m.ac_rms * vpc, "V");
     if (m.period_valid) {
-        int p = tenths(m.period_samples);
-
-        lv_snprintf(per, sizeof(per), "per %d.%d smp", p / 10, p % 10);
+        a2k_fmt_si(f, sizeof(f), 1.0f / (m.period_samples * ts), "Hz");
     }
-    int rms = tenths(m.ac_rms);
-
     if (m.level_valid) {
-        lv_label_set_text_fmt(s_meas, "pp %u  rms %d.%d\n%s  duty %d%%", m.pp, rms / 10, rms % 10,
-                              per, (int)(m.duty_pct + 0.5f));
+        lv_label_set_text_fmt(s_meas, "pp %s  rms %s\nf %s  duty %d%%", pp, rms, f,
+                              (int)(m.duty_pct + 0.5f));
     } else {
-        lv_label_set_text_fmt(s_meas, "pp %u  rms %d.%d\nflat: no timing", m.pp, rms / 10, rms % 10);
+        lv_label_set_text_fmt(s_meas, "pp %s  rms %s\nflat: no timing", pp, rms);
     }
 }
 
+/* Draw the A2K_HDIV * time/div around the trigger: the record holds that or more. */
 void screen_waveform_render(void *ctx)
 {
     ARG_UNUSED(ctx);
     if (!s_scr || !scope_acq_latest(&s_frame, &s_seen)) {
         return;
     }
-    for (int i = 0; i < FPGA_CAPTURE_DEPTH; i++) {
-        s_pts[i].y = code_to_y(s_frame.s[i]);
+    float w = (float)A2K_HDIV * a2k_tb_ns[s_frame.tb] * 1e-9f / a2k_sample_s(s_frame.decim);
+    float first = SCOPE_ACQ_TRIG_INDEX - w / 2.0f;
+    int i0 = MAX(0, (int)ceilf(first));
+    int i1 = MIN(FPGA_CAPTURE_DEPTH - 1, (int)floorf(first + w));
+    int n = 0;
+
+    for (int i = i0; i <= i1; i++, n++) {
+        s_pts[n].x = (lv_value_precise_t)((i - first) * (GRAT_W - 1) / w);
+        s_pts[n].y = code_to_y(s_frame.s[i]);
     }
-    lv_line_set_points(s_trace, s_pts, FPGA_CAPTURE_DEPTH);   /* re-set to invalidate */
+    lv_line_set_points(s_trace, s_pts, n);   /* re-set to invalidate */
     show_meas();
+    update_trig_ui();    /* volts follow the frame's V/div */
+    update_scale_ui();
 }
 
 const a2k_screen_ops_t screen_waveform_ops = {

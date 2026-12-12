@@ -6,6 +6,7 @@ zephyr_library_sources(
     src/ui/screen_mgr.c
     src/ui/softkey.c
     src/dsp/measure.c
+    src/dsp/scale.c
     src/dsp/waveform.c
     stm32/src/dma_fill.c
     stm32/src/fsmc.c

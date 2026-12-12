@@ -16,11 +16,11 @@ The aw2 firmware speaks SCPI text. The commands are IEEE 488.2 common commands p
 - Replies end in `\r\n` (the scpi-parser default).
 - Separate commands with `;`.
 
-## Units before calibration
+## Units
 
-- Vertical values are **ADC codes** (0..255; 0x80 is about the input zero). Volts need the AFE calibration.
-- Horizontal values are **samples**. Seconds need the sample clock and timebase (awto-2000#227).
-- Rigol tools read these numbers as volts and seconds. Until calibration exists, scale them in the host script.
+- Volts use a **nominal** scale until per-range calibration exists: code 128 = 0 V, 25 codes per division (`lib/include/a2k/dsp/scale.h`). Source: OEM `fw_calibrate` targets 0 / ±100 codes = centre / ±4 div. Real offset and gain errors are not corrected yet.
+- Seconds: 250 MSa/s (AD9288 A/B at 125 MHz) >> log2 decimation. The timebase picks the smallest decimation whose 256-sample record covers 12 divisions.
+- A reading command waits for a capture started after it arrives, so it reflects the current settings. Timeout = 1.25 × 2 × (2 records + one 33 ms status poll); on expiry it returns the newest frame and logs a warning. Stopped: the newest frame.
 - When a measurement is not available, the reply is `9.9E37` (Rigol's convention).
 
 ## Commands
@@ -28,27 +28,30 @@ The aw2 firmware speaks SCPI text. The commands are IEEE 488.2 common commands p
 | Command | Reply / effect |
 |---|---|
 | `*IDN?` | `awto,2D82AUTO,0,aw2-<ver>` |
-| `*RST` | Trigger set to level 128, rising edge, acquisition running. Front-end relays are not changed. |
+| `*RST` | Trigger level 0 V (code 128), rising edge, 1 µs/div, acquisition running. Front-end relays are not changed. |
 | `*TST?` | `0` if the FPGA answered at boot, else `1` |
 | `*CLS` `*ESE[?]` `*ESR?` `*OPC[?]` `*SRE[?]` `*STB?` `*WAI` | IEEE 488.2 (library) |
 | `SYSTem:ERRor[:NEXT]?` `SYSTem:ERRor:COUNt?` `SYSTem:VERSion?` | SCPI-99 (library) |
 | `STATus:QUEStionable[:EVENt]?` `:ENABle[?]` `STATus:PRESet` | SCPI-99 (library) |
-| `:RUN` / `:STOP` | Start or stop acquisition. Each reading command takes the newest frame and requests the next one. |
+| `:RUN` / `:STOP` | Start or stop acquisition. |
 | `:TRIGger:EDGe:SLOPe POSitive\|NEGative\|RFALl` `[?]` | FPGA trigger edge |
+| `:TRIGger:EDGe:LEVel <V>` `[?]` | CH1 volts. Stored as an ADC code, so it moves with V/div. Outside codes 8..247 gives -222. |
+| `:TIMebase[:MAIN]:SCALe <s>` `[?]` | Rounded up to the next 1-2-5 step, 5 ns..2 ms/div. Above 2 ms gives -222. |
 | `:CHANnel<1\|2>:SCALe <V>` `[?]` | Rounded up to the next OEM step (10 mV..10 V, 1-2-5). Above 10 V gives -222. |
 | `:CHANnel<n>:COUPling AC\|DC\|GND` `[?]` | GND keeps the AC/DC relay where it was |
 | `:CHANnel<n>:BWLimit 20M\|OFF` `[?]` | `20M` is Rigol's token. The 2D82 filter corner has not been measured. |
 | `:WAVeform:SOURce CHAN1` `[?]` | CH1 only: the capture ring holds one channel |
 | `:WAVeform:FORMat BYTE` `[?]` | BYTE only |
 | `:WAVeform:POINts?` | `256` |
-| `:WAVeform:DATA?` | IEEE 488.2 block `#3256` + 256 codes, oldest first, trigger at sample 128 |
-| `:MEASure:ITEM? <item>[,CHAN1]` | `VMAX VMIN VPP VAVG VRMS` (codes), `PERiod RTIMe FTIMe` (samples), `FREQuency` (1/sample), `PDUTy` (0..1). VRMS is AC RMS about the mean. |
+| `:WAVeform:PREamble?` | `0,0,256,1,xinc,xorigin,0,yinc,0,128`: Rigol order. t = i·xinc + xorigin (trigger at t = 0); V = (code − 128)·yinc |
+| `:WAVeform:DATA?` | IEEE 488.2 block `#3256` + 256 codes, oldest first, trigger at sample 128. The record can span more than the 12 screen divisions. |
+| `:MEASure:ITEM? <item>[,CHAN1]` | `VMAX VMIN VPP VAVG VRMS` (V), `PERiod RTIMe FTIMe` (s), `FREQuency` (Hz), `PDUTy` (0..1), over the whole 256-sample record. VRMS is AC RMS about the mean. |
 
 Channel queries before any setting since boot return -230 "Data corrupt or stale". The relays latch, so their power-up state is unknown. A setting made with the shell command `fpga afe` counts as known.
 
 ## Not yet
 
-- `:TRIGger:EDGe:LEVel`, `:TIMebase:*` and `:WAVeform:PREamble?`: these need volts and seconds.
+- Calibrated volts (per-range offset and gain), `:TIMebase:OFFSet`, 1-2-5 sample rates (decimation is powers of two only).
 - `:SINGle`, `:TRIGger:STATus?`, CH2 capture, DMM (Agilent 34401) and AWG (Rigol DG) dialects.
 - USBTMC: Zephyr's class is device_next only (awto-2000#226).
 

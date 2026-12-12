@@ -14,6 +14,7 @@
 #define FPGA_REG_CTRL       0x1C01u   /* any write arms a capture */
 #define FPGA_REG_WPTRIG     0x1C04u   /* ring index of the trigger sample */
 #define FPGA_REG_TEDGE      0x1C10u   /* FPGA_EDGE_*; TLEVEL and THYST follow at +1, +2 */
+#define FPGA_REG_DECIM      0x1C14u   /* [3:0] log2 decimation: 250 MSa/s >> n */
 #define FPGA_REG_POSTDLY    0x1C18u   /* samples captured after the trigger */
 #define FPGA_REG_MEASOFF    0x1F04u   /* interleave-cal measured B-slice offset */
 #define FPGA_REG_AFE1       0x1D00u   /* CH1 front-end byte -> U1 74HC595; CH2 at +1 -> U7 */
@@ -44,6 +45,7 @@ struct fpga_trigger {
 	uint8_t level;
 	uint8_t hyst;
 	uint8_t post;
+	uint8_t decim;   /* log2; 0 = 250 MSa/s */
 };
 
 int              fpga_init(void);
@@ -59,6 +61,8 @@ struct fpga_afe {
 	bool     bw_limit;
 	bool     gnd;          /* input grounded */
 };
+/* Power-on choice while the relays' state is unknown. */
+#define FPGA_AFE_DEFAULT ((struct fpga_afe){ .mv_per_div = 1000, .dc = true })
 /* Front-end byte for *a; -EINVAL for a V/div that is not an OEM step. */
 int              fpga_afe_cfg(const struct fpga_afe *a, uint8_t *cfg);
 /* Smallest OEM V/div step >= mv, or 0 if mv is above the largest. */
