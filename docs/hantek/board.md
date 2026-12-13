@@ -32,7 +32,7 @@ Hardware facts about this device. Companion to `hantek_2d82.dts`.
 | J3 | microSD connector | — | microSD slot (SDIO); 2× 4-resistor packs (pull-ups/series termination on data lines) | confirmed |
 | J? | USB-C connector | — | USB FS device (DFU + scope protocol) | confirmed type |
 | J? | 4-pin 2.54mm header | — | SWD debug. Pin 1=5V, Pin 2=SWDCLK, Pin 3=SWDIO, Pin 4=GND — corresponding test points present | confirmed |
-| J? | 4-pin 2.54mm header | — | Function TBD | designator TBD |
+| J? | 4-pin 2.54mm header ("Program Arm1") | — | USART1 debug console, 115200 8N1, 3.3 V: 3.3V / TX (PA9) / RX (PA10) / GND (awto-2000#106) | confirmed — bench capture 2026-12-13 |
 | J? | 1× 2-pin 2.54mm header | — | Function TBD | designator TBD |
 | (none) | 33-pin FPC | — | Inter-board connector → AFE board (signals + power) | no silkscreen designator on either board |
 | J? | 2× switch-mode PSU | — | Power supply — rails TBD | designator TBD |

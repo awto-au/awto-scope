@@ -24,7 +24,9 @@ Confidence: ✓ = confirmed from code trace; ? = inferred from context; no ref =
 | PA9 | USART1_TX | USART1 AF | ✓ | `fw_usart1_gpio_init` — debug 115200 baud |
 | PA10 | USART1_RX | USART1 AF | ✓ | `fw_usart1_gpio_init` — debug 115200 baud |
 
-> **Bench note (physical debug header):** connecting a USB-serial adapter to the physical 4-pin USART1 header only reads clean idle (no framing, no data) with the AFE/DMM board FPC cable **connected**. Disconnecting that FPC injects noise/glitches onto the captured line (non-periodic garbage bytes, no valid UART framing) — likely coupling from the shared DMM serial bus (PE0/PC4, see `DMM_SR_DATA` below) onto the USART1 lines when the FPC is unseated. Keep the AFE FPC connected during any USART1 bench capture.
+> **Bench note (physical debug header):** 4-pin header, 3.3V / TX (PA9) / RX (PA10) / GND (awto-2000#106). Wire it crossed: adapter RX→PA9, adapter TX→PA10, plus GND.
+> - 2026-12-13: clean capture with the AFE board fully removed (PL2303 adapter, stock 2021-08-18 app). The AFE FPC is not needed for a clean line; the noise seen earlier with the FPC unseated has no known cause.
+> - The stock 2021-08-18 app logs on USART1 at boot (`Cali_bra.*`, `CaliParam.volt_cali_data[..]`), then loops `333 MachXO2->BUSY` with no FPGA present (awto-2000#229).
 >
 > **Confirmed working capture command:**
 > ```
