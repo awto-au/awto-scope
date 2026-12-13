@@ -4,6 +4,10 @@ config AW2_BACKLIGHT
     bool "Backlight PWM (TIM1_CH1 / PA8)"
     depends on PWM
 
+config AW2_LEDS
+    bool "Front-panel LEDs: power green, Run/Pause green/red"
+    depends on GPIO
+
 config AW2_LCD
     bool "ILI9341 display via FSMC"
     depends on DISPLAY

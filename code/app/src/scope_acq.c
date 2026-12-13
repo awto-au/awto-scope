@@ -7,6 +7,9 @@
 #include <zephyr/sys/atomic.h>
 #include <zephyr/sys/util.h>
 #include "a2k/dsp/scale.h"
+#if defined(CONFIG_AW2_LEDS)
+#include "a2k_board/leds.h"
+#endif
 
 LOG_MODULE_REGISTER(scope_acq, LOG_LEVEL_INF);
 
@@ -38,12 +41,18 @@ static uint8_t s_back[FPGA_CAPTURE_DEPTH];
 void scope_acq_start(void)
 {
 	atomic_set(&s_running, 1);
+#if defined(CONFIG_AW2_LEDS)
+	leds_run_set(true);
+#endif
 	k_sem_give(&s_go);
 }
 
 void scope_acq_stop(void)
 {
 	atomic_set(&s_running, 0);
+#if defined(CONFIG_AW2_LEDS)
+	leds_run_set(false);
+#endif
 }
 
 bool scope_acq_running(void)

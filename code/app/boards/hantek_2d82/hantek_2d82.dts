@@ -135,6 +135,26 @@
 		backlight = &backlight;
 		buzzer    = &buzzer;
 		lcd-reset = &lcd_reset;
+		led-run   = &led_run;
+		led-hold  = &led_hold;
+		led-power = &led_power;
+	};
+
+	/* Front-panel LEDs, active high (bench 2026-12-14, awto-2000#232) */
+	leds: leds {
+		compatible = "gpio-leds";
+		led_run: led-run {
+			gpios = <&gpioe 5 GPIO_ACTIVE_HIGH>;  /* Run/Pause key, green */
+			label = "LED_RUN";
+		};
+		led_hold: led-hold {
+			gpios = <&gpioe 3 GPIO_ACTIVE_HIGH>;  /* Run/Pause key, red */
+			label = "LED_HOLD";
+		};
+		led_power: led-power {
+			gpios = <&gpiob 8 GPIO_ACTIVE_HIGH>;  /* power button, green */
+			label = "LED_POWER";
+		};
 	};
 
 	gpio_keys: gpio-keys {

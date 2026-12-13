@@ -5,6 +5,7 @@
 #include "a2k_board/drv.h"
 #include "a2k_board/supervisor.h"
 #include "a2k_board/backlight.h"
+#include "a2k_board/leds.h"
 #include "a2k_board/fpga.h"
 #include "a2k_board/dmm.h"
 #include "a2k_board/battery.h"
@@ -113,6 +114,9 @@ void supervisor_init(void)
 
 #if defined(CONFIG_AW2_BACKLIGHT)
     backlight_init();
+#endif
+#if defined(CONFIG_AW2_LEDS)
+    leds_init();
 #endif
 #if defined(CONFIG_AW2_FPGA)
     fpga_init();

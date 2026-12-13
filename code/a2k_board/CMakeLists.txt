@@ -1,5 +1,6 @@
 zephyr_library()
 zephyr_library_sources_ifdef(CONFIG_AW2_BACKLIGHT  src/backlight.c)
+zephyr_library_sources_ifdef(CONFIG_AW2_LEDS       src/leds.c)
 zephyr_library_sources_ifdef(CONFIG_AW2_LCD        src/lcd.c)
 zephyr_library_sources_ifdef(CONFIG_AW2_FPGA       src/fpga.c)
 zephyr_library_sources_ifdef(CONFIG_AW2_AWG        src/awg.c)
