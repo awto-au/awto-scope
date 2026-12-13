@@ -210,6 +210,9 @@
 	/* usb_dc_stm32 applies the default pinctrl state; without one it fails with -ENOENT */
 	pinctrl-0 = <&usb_dm_pa11 &usb_dp_pa12>;
 	pinctrl-names = "default";
+	/* PC15 high = D+ 1.5k pull-up on (stock fw_usb_cmd_parser, bootloader USB_Cable_Config).
+	 * Left floating, the host never sees the device. */
+	disconnect-gpios = <&gpioc 15 GPIO_ACTIVE_HIGH>;
 	status = "okay";
 
 	cdc_acm_uart0: cdc_acm_uart0 {
