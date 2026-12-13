@@ -61,7 +61,7 @@ Confidence: ✓ = confirmed from code trace; ? = inferred from context; no ref =
 | PB5 | KEYMAT_COL_B | GPIO input | ✓ | `fw_keypad_scan_matrix` |
 | PB6 | KEYMAT_COL_A | GPIO input | ✓ | `fw_keypad_scan_matrix` |
 | PB7 | USB_POWER_FLAG | GPIO input | ✓ | Read by `fw_usb_power_sense_update` into `g_usb_power_flag` (SRAM 0x200023d9). HIGH=USB power ready; LOW=no USB power. Gated on PC2=USB_VBUS_SENSE. Used by `fw_battery_voltage_update` to select charging icon vs battery level display. |
-| PB8 | — | GPIO output | trace | `fw_led_and_pb8_gpio_init` configures (mask=0x100) then resets LOW. Called after LCD is up — NOT LCD. Function unknown |
+| PB8 | LED_POWER_GREEN | GPIO output | ✓ | Power-button LED, green; HIGH = on (bench 2026-12-14). Stock `fw_led_gpio_init` configures it with PE3/PE5 and leaves it LOW. The power LED's flashing is not from the MCU (likely the charger IC, awto-2000#232) |
 | PB9 | — | GPIO output | trace | `fw_lcd_gpio_periph_init` configures (mask=0x200, CNF=0x10, mode=3) — return value encodes this. `fw_gpio_lcd_cs_high` sets HIGH. Function unknown — in LCD init path |
 | PB10 | — | — | no ref | never referenced in firmware |
 | PB11 | — | — | no ref | never referenced in firmware |
@@ -127,9 +127,9 @@ Confidence: ✓ = confirmed from code trace; ? = inferred from context; no ref =
 | PE0 | DMM_SR_DATA | GPIO output | ✓ | Shared serial data line for both DMM 595s (U9 + U600, daisy-chained). `fw_dmm_usart_send_byte` (SR1/U9 → CS7721 HOLD/REL/SELECT/RANGE) and `fw_dmm_bit_send_clk` (SR2/U600 → 5 optos → CS7721 MEA1-4/SELECT). |
 | PE1 | POWER_HOLD (candidate) | GPIO output | ? | GH#150, 2026-07-14: `fw_gpio_dmm_gpio_init` (misleadingly named — see TSV) is the FIRST substantive call in `fw_app_main`, before LCD/FPGA/USB init. Configures PE1 as output (mask=2, CNF=0x10, mode=3) and drives it HIGH once (`decompiled_named.c:37973`) — the only GPIOE mask-0x2 write in the entire firmware, never cleared. Bootloader never touches GPIOE at all (clock not even enabled), so the device must survive the whole bootloader DFU-check window on hardware margin alone before this pin is asserted. Medium-high confidence, pending live SWD confirmation (hold PE1 LOW post-boot, check for power loss — same method as the PC15 test). |
 | PE2 | — | — | no ref | never referenced in firmware |
-| PE3 | LED_HOLD_AWG | GPIO output | ✓ | Indicator LED. HIGH when AWG active or DMM HOLD active. LOW otherwise. Both PE3+PE5 go LOW together on screensaver dim — proves LED not analog mux (mux can't safely go undefined). ~16 call sites. |
+| PE3 | LED_HOLD_AWG | GPIO output | ✓ | Run/Pause key LED, red (bench 2026-12-14). HIGH when AWG active or DMM HOLD active. LOW otherwise. Both PE3+PE5 go LOW together on screensaver dim — proves LED not analog mux (mux can't safely go undefined). ~16 call sites. |
 | PE4 | — | — | no ref | never referenced in firmware |
-| PE5 | LED_RUN | GPIO output | ✓ | Indicator LED. HIGH when scope acquisition running or DMM live (no hold). LOW when AWG active, DMM hold, or screensaver. Set HIGH at boot before mode dispatch. Paired with PE3: exactly one HIGH during normal operation, both LOW = screensaver. |
+| PE5 | LED_RUN | GPIO output | ✓ | Run/Pause key LED, green (bench 2026-12-14). HIGH when scope acquisition running or DMM live (no hold). LOW when AWG active, DMM hold, or screensaver. Set HIGH at boot before mode dispatch. Paired with PE3: exactly one HIGH during normal operation, both LOW = screensaver. |
 | PE6 | DMM_U9_RCLK | GPIO output | ✓ | `fw_dmm_usart_send_byte` — RCLK latch for U9 (74HC595, CPU board). U9 outputs → CS7721 HOLD/REL/SELECT/RANGE command pins directly. Shared serial bus with U600: same PE0/PC4 data/clock, different latch pin. |
 | PE7 | FSMC_D4 | FSMC AF | ✓ | `fw_fsmc_init` — LCD data bus |
 | PE8 | FSMC_D5 | FSMC AF | ✓ | `fw_fsmc_init` |
