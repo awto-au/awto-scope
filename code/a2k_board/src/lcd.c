@@ -5,6 +5,8 @@
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/display.h>
 #include <zephyr/logging/log.h>
+#include <zephyr/shell/shell.h>
+#include <stdlib.h>
 #include <soc.h>
 #include "a2k_board/drv.h"
 #include "a2k_board/supervisor.h"
@@ -49,6 +51,11 @@ static void lcd_bus_init(void)
 	RCC->APB2ENR |= RCC_APB2ENR_AFIOEN | RCC_APB2ENR_IOPBEN | RCC_APB2ENR_IOPDEN |
 			RCC_APB2ENR_IOPEEN;
 
+#if !defined(CONFIG_AW2_BACKLIGHT)
+	RCC->APB2ENR |= RCC_APB2ENR_IOPAEN;
+	pin_cfg(GPIOA, BIT(8), PIN_OUT_PP);   /* PA8 backlight full on, as stock fw_lcd_fsmc_gpio_init */
+	GPIOA->BSRR = BIT(8);
+#endif
 	pin_cfg(GPIOB, BIT(9), PIN_OUT_PP);   /* PB9: stock drives it high before LCD init */
 	GPIOB->BSRR = BIT(9);
 	/* PD0/1/8/9/10/14/15 D2/D3/D13-15/D0/D1, PD4 NOE, PD5 NWE, PD7 NE1, PD11 A16 (RS) */
@@ -100,7 +107,7 @@ static void st7789_init_seq(bool skip_delays)
 			  0x12, 0x12, 0x12, 0x17,              /* PVGAMCTRL */
 		0xE1, 14, 0xD0, 0x00, 0x02, 0x07, 0x05, 0x25, 0x2D, 0x44, 0x45, 0x1C,
 			  0x18, 0x16, 0x1C, 0x1D,              /* NVGAMCTRL */
-		0x36, 1, 0xC0,                                 /* MADCTL MY|MX */
+		0x36, 1, 0xA0,   /* MADCTL MY|MV: landscape, found with `lcd madctl` (stock C0 is portrait here) */
 		0x2A, 4, 0x00, 0x00, 0x01, 0x3F,               /* CASET 0..319 */
 		0x2B, 4, 0x00, 0x00, 0x00, 0xEF,               /* RASET 0..239 */
 	};
@@ -479,4 +486,50 @@ static void lcd_transfer_bench(void)
 
 const a2k_drv_t *lcd_status(void) { return &s_status; }
 
+#endif /* CONFIG_AW2_LCD */
+
+#if defined(CONFIG_AW2_LCD)
+/* Bring-up: `lcd test` draws corner blocks (TL red, TR green, BL blue, BR white, centre
+ * yellow) on black; `lcd madctl <hex>` rewrites MADCTL. Writes race LVGL: test when idle. */
+static void sh_fill(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t c)
+{
+	lcd_set_window(x, y, x + w - 1, y + h - 1);
+	for (uint32_t n = (uint32_t)w * h; n; n--) {
+		lcd_dat(c);
+	}
+}
+
+static int cmd_lcd_test(const struct shell *sh, size_t argc, char **argv)
+{
+	ARG_UNUSED(argc); ARG_UNUSED(argv);
+	sh_fill(0, 0, LCD_W, LCD_H, 0x0000);
+	sh_fill(0, 0, 40, 40, 0xF800);
+	sh_fill(LCD_W - 40, 0, 40, 40, 0x07E0);
+	sh_fill(0, LCD_H - 40, 40, 40, 0x001F);
+	sh_fill(LCD_W - 40, LCD_H - 40, 40, 40, 0xFFFF);
+	sh_fill(LCD_W / 2 - 20, LCD_H / 2 - 20, 40, 40, 0xFFE0);
+	sh_fill(0, 60, LCD_W, 4, 0xF81F);   /* magenta bar across the top third */
+	shell_print(sh, "lcd: test pattern drawn");
+	return 0;
+}
+
+static int cmd_lcd_madctl(const struct shell *sh, size_t argc, char **argv)
+{
+	if (argc < 2) {
+		shell_error(sh, "usage: lcd madctl <hex>");
+		return -EINVAL;
+	}
+	uint8_t v = (uint8_t)strtoul(argv[1], NULL, 16);
+
+	lcd_cmd(0x36);
+	lcd_dat(v);
+	shell_print(sh, "lcd: MADCTL=0x%02x", v);
+	return 0;
+}
+
+SHELL_STATIC_SUBCMD_SET_CREATE(sub_lcd,
+	SHELL_CMD(test, NULL, "draw corner test pattern", cmd_lcd_test),
+	SHELL_CMD(madctl, NULL, "set MADCTL <hex>", cmd_lcd_madctl),
+	SHELL_SUBCMD_SET_END);
+SHELL_CMD_REGISTER(lcd, &sub_lcd, "LCD bring-up", cmd_lcd_test);
 #endif /* CONFIG_AW2_LCD */
