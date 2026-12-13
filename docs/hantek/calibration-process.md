@@ -15,7 +15,7 @@ There are three distinct calibration flows:
 
 ## 1. Interactive self-calibration — `fw_calibrate`
 
-Triggered from the scope UI (physical F4 with the CH-param cursor at index 4 — see
+Triggered from the scope UI (physical F1 with the CH-param cursor at index 4 — see
 `fw_recall_default_settings` / `ptr_scope_param_cur`, and the **hang caveat** at the end). This is a
 closed-loop routine: it drives the FPGA vertical-offset DAC, captures the resulting ADC level, and
 **binary-searches the DAC code** until the measured trace sits at a target pixel position. It does
@@ -77,7 +77,7 @@ The search itself (26333–26388):
 ```
 search_lo = search_hi;  search_hi = span + search_lo;  search_mid = search_hi >> 1
 anti-stall: if search_mid repeats 5× (stall_count), force a jump to break oscillation
-if F3 pressed (keycode == 3) → abort: restore scope, clear trigger flag, return
+if F2 pressed (keycode == 3) → abort: restore scope, clear trigger flag, return
 write DAC:  ch0 → fw_fpga_ch1_voffset(mid & 0xff, hi>>9 & 0xff)   # FPGA REG 0x0a, 16-bit LE
             ch1 → fw_fpga_ch2_voffset(...)                        # FPGA REG 0x0c
 fw_delay_ms(50)                          # relay/DAC settle
@@ -176,7 +176,7 @@ The binary search can fail to converge and spin (>1000 non-converging "search" p
 CH-param cursor == 4 is fragile — a USB path can set the cursor to 4 without a physical press
 (`ptr_scope_param_cur`), and then any event landing in `fw_recall_default_settings` with cur == 4
 fires `fw_calibrate` unconditionally (26-line note at `fw_recall_default_settings`). Recovery needs a
-physical F3 (the keycode==3 abort at 26348) or an SWD reset — there is no USB-only recovery. Full
+physical F2 (the keycode==3 abort at 26348) or an SWD reset — there is no USB-only recovery. Full
 detail: `vendors/hantek/2d82/docs/hardware/bugs/usb-cmd16-hang.md`.
 
 The convergence guard that *should* prevent the spin is the `stall_count` anti-oscillation logic

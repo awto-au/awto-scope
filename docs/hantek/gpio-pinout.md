@@ -145,15 +145,18 @@ Confidence: ✓ = confirmed from code trace; ? = inferred from context; no ref =
 
 ## Keypad matrix (full)
 
-Rows driven LOW one at a time; columns read LOW when key pressed.
+Rows driven LOW one at a time; columns read LOW when key pressed. Labels as printed on the panel (bench 2026-12-14, awto-2000#228). Columns listed left to right as seen on the panel.
 
-| Row \ Col | ColA / PB6 | ColB / PB5 | ColC / PC6 | ColD / PB12 |
-|-----------|-----------|-----------|-----------|------------|
-| Row1 / PD13 | 1 F1 | 2 F2 | 3 F3 | 4 F4 |
-| Row2 / PD12 | 5 CH | 6 AWG | 7 DMM | 8 Trig |
-| Row3 / PC3  | 9 Mode | 10 Up | 11 Down | 12 Enter |
-| Row4 / PB14 | 13 Auto | 14 CW | 15 CCW | 16 CH2/V |
-| Row5 / PB13 | 17 BW | 18 Time | 19 TrgLv | 20 Run |
+| Row \ Col | PB12 | PC6 | PB5 | PB6 |
+|-----------|------|-----|-----|-----|
+| Row1 / PD13 | F1 | F2 | F3 | F4 |
+| Row2 / PD12 | Scope | DMM | AWG | Menu |
+| Row3 / PC3  | head icon | Left | Up | Enter |
+| Row4 / PB14 | Trig | Down | Right | Auto |
+| Row5 / PB13 | — (Power button here, not in matrix) | Channel | Time | Run/Pause |
+
+- Stock key code = row*4 + col + 1 with PB6 = col 0: mirrored vs the panel (stock code 4 = F1, 13 = Auto, 18 = Time).
+- aw2 numbers keys left to right from PB12 (key 1 = F1).
 
 ---
 

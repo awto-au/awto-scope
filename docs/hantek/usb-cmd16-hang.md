@@ -129,9 +129,9 @@ host-triggerable abort** — confirmed by reading the full nested `while(true)` 
 convergence check (`fw_abs(local_b0 - iVar8) <= threshold`) is the only other way to advance to
 the next step, and it will never fire while `adc_value` stays pinned at `0xFFFE`.
 
-`fw_encoder_step_read()` returning 3 corresponds to the physical **F3 key** (per the already
+`fw_encoder_step_read()` returning 3 corresponds to the physical **F2 key** (per the already
 hardware-confirmed key layout documented on `fw_scope_frame_tick`, `decompiled_named.c:45731-45741`:
-"3=F3(save_custom1)" in the general key map, reused here as an "abort calibration" input). This is
+"3=F2(save_custom1)" in the general key map, reused here as an "abort calibration" input). This is
 a genuine physical-button-only escape — **no USB command can send this abort.**
 
 ### How did `fw_calibrate()` start firing without a physical action?
@@ -143,13 +143,13 @@ fresh keypress at that specific branch**, unlike sibling branches in the same fu
 
 `fw_recall_default_settings` itself is called from exactly one place:
 `fw_scope_frame_tick(key_code)` at `decompiled_named.c:45866`, gated on `key_code == 4` (physical
-F4). `fw_scope_frame_tick` is called only from `fw_app_main`'s single superloop
+F1). `fw_scope_frame_tick` is called only from `fw_app_main`'s single superloop
 (`decompiled_named.c:46802`), where the `key_code`/`bVar3` value is produced **exclusively** by
 `fw_encoder_step_read()` (scope/AWG mode) or `fw_dmm_byte_read()` (DMM mode) each loop iteration —
 i.e. always a genuine fresh keypad/encoder scan result, never a value replayed from USB. **A fresh
-physical F4 press is required to reach this dispatcher at all.**
+physical F1 press is required to reach this dispatcher at all.**
 
-However, *whether* that F4 press actually triggers `fw_calibrate()` depends entirely on whatever
+However, *whether* that F1 press actually triggers `fw_calibrate()` depends entirely on whatever
 `fw_scope_param_get_cur()` already equals at that moment — and that value can be **stale, left
 over from earlier navigation**, or — critically — **restored via USB** without any fresh physical
 menu navigation. See next section.
@@ -197,7 +197,7 @@ an **unrelated coincidence** for this specific hang.
    blocking code was found in this path.
 
 2. **`fw_calibrate()` infinite binary-search loop with no host-triggerable abort**: a genuine
-   design gap — calibration can only be aborted by a physical F3 press, and the reachability gate
+   design gap — calibration can only be aborted by a physical F2 press, and the reachability gate
    for entering `fw_calibrate()` in the first place (`cur==4` check with no fresh-press
    confirmation at that call site) is looser than the "user explicitly chose Calibrate right now"
    model implied by the old docs. **This is the more likely explanation for the observed total USB
@@ -209,14 +209,14 @@ an **unrelated coincidence** for this specific hang.
    log) far better than a per-transfer state-machine confusion would.
 
 **What we could NOT confirm:** whether the fuzz run's cmd 0x16 packet at #118 is what caused
-`cur` to be 4 at the moment F4 was (physically or via replay) triggered, versus the cursor having
+`cur` to be 4 at the moment F1 was (physically or via replay) triggered, versus the cursor having
 already been at 4 from the `hantek_test_protocol.py` run alone, prior to the fuzzer starting.
-Also unconfirmed: whether a **physical F4 press** actually occurred around iteration #118-123 (the
+Also unconfirmed: whether a **physical F1 press** actually occurred around iteration #118-123 (the
 task states nobody touched the physical UI during the *fuzz* run specifically, which — combined
 with the "USB can only preserve, not set, cur=4" finding above — leaves open the question of
 **how `fw_scope_frame_tick` was reached with key_code==4 at all** if no physical button was
 pressed during the fuzz run. Two possibilities remain, neither fully closed by static analysis
-alone: (a) a stray F4 press did occur but wasn't noticed/logged, or (b) there is a still-untraced
+alone: (a) a stray F1 press did occur but wasn't noticed/logged, or (b) there is a still-untraced
 path that synthesizes a `key_code==4` event without a physical press — no such path was found in
 this pass, but the full keypad-scan/ADC-mux code that populates `g_dat_1768`
 (SRAM `0x2000D35C`) was not traced end-to-end (see `fw_encoder_step_read` TSV entry). This should
@@ -232,21 +232,21 @@ input" premise needs to be fully closed out.
 - The **`fw_calibrate` infinite loop** (finding 2) requires the menu cursor to already be on the
   Calibrate item (`cur==4`) — reachable via prior physical navigation, or via the USB bank-3
   mode-switch preserve/restore mechanism *if* `cur` was already 4 — plus (per current evidence) a
-  fresh physical F4 press. **It is not confirmed to be triggerable by USB traffic alone with no
-  physical input at any point**, though the "how did F4 fire during the fuzz run" question above
+  fresh physical F1 press. **It is not confirmed to be triggerable by USB traffic alone with no
+  physical input at any point**, though the "how did F1 fire during the fuzz run" question above
   is not fully closed.
 
 ## Recovery
 
 **Not tested — hardware was left untouched per instructions.** Based on static analysis:
 
-- The firmware never returns from `fw_calibrate()`'s inner loop except via the F3 abort or
-  convergence (which cannot happen with a railed ADC reading) — a **physical F3 keypress** should,
+- The firmware never returns from `fw_calibrate()`'s inner loop except via the F2 abort or
+  convergence (which cannot happen with a railed ADC reading) — a **physical F2 keypress** should,
   per the traced code, cause it to call `fw_cali_setup_scope()` and return normally, restoring the
   scope and presumably letting the main loop resume polling USB. This is the first thing to try
   before assuming a power cycle is needed, since it is non-destructive and directly supported by
   the traced abort path.
-- If F3 does not recover it (e.g. if the true cause turns out to be something else not captured by
+- If F2 does not recover it (e.g. if the true cause turns out to be something else not captured by
   this analysis), a power cycle should recover the device, since nothing in the traced paths writes
   a "stuck" flag to flash — `fw_calibrate`'s state is all in RAM/FPGA registers and is
   reinitialized by `fw_app_main` on boot. This is an assumption based on the code paths read, not a
@@ -303,7 +303,7 @@ today, not only under adversarial fuzzing.
 
 **Recommendation for future sessions:** treat `fw_calibrate()` hangs as an ambient risk during ANY
 extended USB test session on this unit (not specifically tied to cmd 0x16), and budget for physical
-F3-press recovery or SWD reset as a routine possibility, independent of which USB commands were sent.
+F2-press recovery or SWD reset as a routine possibility, independent of which USB commands were sent.
 
 ## Addendum (2026-07-14): third reproduction, confirmed on the OFFICIAL 2021090901 firmware
 
@@ -329,7 +329,7 @@ mystery firmware, and reproduces on the confirmed-official vendor release under 
 testing (no fuzzing, no out-of-range packets; this occurred during a structured, in-protocol AWG
 + DMM + scope test sequence). Device recovered on its own without intervention this time (USB
 re-enumerated, UART returned to silence) -- unlike the two occurrences above, which required
-active recovery (F3 press / SWD reset). Whether self-recovery vs. requiring intervention depends
+active recovery (F2 press / SWD reset). Whether self-recovery vs. requiring intervention depends
 on which specific stuck state is reached is not yet understood; don't assume self-recovery is
 reliable, still budget for manual recovery as the addendum above recommends.
 
