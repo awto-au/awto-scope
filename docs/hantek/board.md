@@ -27,8 +27,8 @@ Hardware facts about this device. Companion to `hantek_2d82.dts`.
 | Ref | Part | Package | Function | Confidence |
 |-----|------|---------|----------|------------|
 | — | Geehy APM32F103VET6 | LQFP100 | MCU — Cortex-M3, 512 KB flash, 64 KB SRAM (STM32F103VET6-compatible clone) | marking confirmed |
-| — | ILI9341 | — | LCD controller, 320×240 | confirmed (returns ID 0x9341) |
-| J1 | 40-pin FPC connector | — | CPU board → ILI9341 display panel | confirmed |
+| — | ILI9341 or ST7789V | — | LCD controller, 320×240. Stock picks the init by ID4 (0xD3) = 0x9341, else ST7789. The bench unit is ST7789V (RDDID 0x04 = 85 85 52, ID4 = 0) | confirmed 2026-12-14 (awto-2000#229) |
+| J1 | 40-pin FPC connector | — | CPU board → LCD panel | confirmed |
 | J3 | microSD connector | — | microSD slot (SDIO); 2× 4-resistor packs (pull-ups/series termination on data lines) | confirmed |
 | J? | USB-C connector | — | USB FS device (DFU + scope protocol) | confirmed type |
 | J? | 4-pin 2.54mm header | — | SWD debug. Pin 1=5V, Pin 2=SWDCLK, Pin 3=SWDIO, Pin 4=GND — corresponding test points present | confirmed |

@@ -5,6 +5,7 @@
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/display.h>
 #include <zephyr/logging/log.h>
+#include <soc.h>
 #include "a2k_board/drv.h"
 #include "a2k_board/supervisor.h"
 
@@ -21,6 +22,44 @@ static a2k_drv_t s_status = { .name = "lcd" };
 
 static inline void lcd_cmd(uint8_t cmd)  { *LCD_CMD_ADDR  = cmd; }
 static inline void lcd_dat(uint16_t dat) { *LCD_DATA_ADDR = dat; }
+
+/* F1 CRL/CRH nibble: MODE=11 (50 MHz) with CNF=00 push-pull out, or CNF=10 AF push-pull */
+#define PIN_OUT_PP 0x3u
+#define PIN_AF_PP  0xBu
+
+static void pin_cfg(GPIO_TypeDef *port, uint16_t mask, uint32_t nibble)
+{
+	for (int pin = 0; pin < 16; pin++) {
+		if (!(mask & BIT(pin))) {
+			continue;
+		}
+		volatile uint32_t *cr = pin < 8 ? &port->CRL : &port->CRH;
+		uint32_t sh = (pin & 7) * 4;
+
+		*cr = (*cr & ~(0xFu << sh)) | (nibble << sh);
+	}
+}
+
+/* FSMC Bank1/NE1 + bus pins, as stock fw_lcd_gpio_periph_init, fw_lcd_fsmc_gpio_init and
+ * fw_fsmc_lcd_bank_init (SPL FSMC_NORSRAMInit: NOR type, 16-bit, write enable,
+ * mode B, ADDSET 2, DATAST 5). Without this every LCD access reads 0 (awto-2000#229). */
+static void lcd_bus_init(void)
+{
+	RCC->AHBENR |= RCC_AHBENR_FSMCEN;
+	RCC->APB2ENR |= RCC_APB2ENR_AFIOEN | RCC_APB2ENR_IOPBEN | RCC_APB2ENR_IOPDEN |
+			RCC_APB2ENR_IOPEEN;
+
+	pin_cfg(GPIOB, BIT(9), PIN_OUT_PP);   /* PB9: stock drives it high before LCD init */
+	GPIOB->BSRR = BIT(9);
+	/* PD0/1/8/9/10/14/15 D2/D3/D13-15/D0/D1, PD4 NOE, PD5 NWE, PD7 NE1, PD11 A16 (RS) */
+	pin_cfg(GPIOD, 0xc703 | BIT(4) | BIT(5) | BIT(7) | BIT(11), PIN_AF_PP);
+	pin_cfg(GPIOE, 0xff80, PIN_AF_PP);    /* PE7-15: D4-D12 */
+
+	FSMC_Bank1->BTCR[1] = (2u << FSMC_BTRx_ADDSET_Pos) | (5u << FSMC_BTRx_DATAST_Pos) |
+			      FSMC_BTRx_ACCMOD_0;
+	FSMC_Bank1->BTCR[0] = FSMC_BCRx_MTYP_1 | FSMC_BCRx_MWID_0 | FSMC_BCRx_FACCEN |
+			      FSMC_BCRx_WREN | FSMC_BCRx_MBKEN;
+}
 
 static void lcd_reset_pulse(bool skip_delays)
 {
@@ -46,6 +85,34 @@ static void ili9341_init_seq(bool skip_delays)
 	lcd_dat(0x55);              /* RGB565 */
 	lcd_cmd(0x36);              /* MADCTL: landscape 320x240 */
 	lcd_dat(0xc8);              /* MY=1 MX=1 MV=0 BGR=1: confirmed from fw_lcd_init_seq @ 0x0800c954 */
+	lcd_cmd(0x29);              /* DISPON */
+}
+
+/* ST7789V: stock fw_lcd_write_init_seq variant 1 (taken when ID4 != 0x9341) */
+static void st7789_init_seq(bool skip_delays)
+{
+	static const uint8_t seq[] = {
+		/* cmd, n, data... */
+		0xD0, 2, 0xA4, 0x81,                           /* PWCTRL1 */
+		0x3A, 1, 0x05,                                 /* COLMOD RGB565 */
+		0xBB, 1, 0x35,                                 /* VCOMS */
+		0xE0, 14, 0xD0, 0x00, 0x02, 0x07, 0x0B, 0x1A, 0x31, 0x54, 0x40, 0x29,
+			  0x12, 0x12, 0x12, 0x17,              /* PVGAMCTRL */
+		0xE1, 14, 0xD0, 0x00, 0x02, 0x07, 0x05, 0x25, 0x2D, 0x44, 0x45, 0x1C,
+			  0x18, 0x16, 0x1C, 0x1D,              /* NVGAMCTRL */
+		0x36, 1, 0xC0,                                 /* MADCTL MY|MX */
+		0x2A, 4, 0x00, 0x00, 0x01, 0x3F,               /* CASET 0..319 */
+		0x2B, 4, 0x00, 0x00, 0x00, 0xEF,               /* RASET 0..239 */
+	};
+
+	for (size_t i = 0; i < sizeof(seq); i += 2 + seq[i + 1]) {
+		lcd_cmd(seq[i]);
+		for (uint8_t k = 0; k < seq[i + 1]; k++) {
+			lcd_dat(seq[i + 2 + k]);
+		}
+	}
+	lcd_cmd(0x11);              /* SLPOUT */
+	if (!skip_delays) { k_msleep(108); }  /* stock 120 ms, -10 % */
 	lcd_cmd(0x29);              /* DISPON */
 }
 
@@ -284,7 +351,7 @@ static int zd_init(const struct device *dev)
 	return 0;
 }
 
-/* Read ID4 (0xD3) response: dummy, 0x00, 0x93, 0x41.
+/* Read ID4 (0xD3) response: dummy, 0x00, 0x93, 0x41 on an ILI9341.
  * Each *LCD_DATA_ADDR read consumes one byte (8-bit bus, 16-bit FSMC).
  * OEM fw_lcd_read_id discards TWO reads before assembling the ID word. */
 static uint16_t lcd_read_id(void)
@@ -297,43 +364,47 @@ static uint16_t lcd_read_id(void)
 	return id;
 }
 
+/* RDDID (0x04): dummy, then 3 ID bytes; ST7789V answers 0x85 0x85 0x52 */
+static uint32_t lcd_read_rddid(void)
+{
+	lcd_cmd(0x04);
+	(void)*LCD_DATA_ADDR;           /* dummy */
+	uint32_t id = 0;
+
+	for (int i = 0; i < 3; i++) {
+		id = (id << 8) | (*LCD_DATA_ADDR & 0xFF);
+	}
+	return id;
+}
+
+#define ST7789_RDDID 0x858552u
+
 static int lcd_hw_init(void)
 {
 	s_status.enabled = true;
 	bool renode = a2k_is_renode();
+	if (!renode) {
+		lcd_bus_init();   /* Renode models the bus as plain memory: no FSMC registers */
+	}
+	/* stock order: reset, read ID, reset, init sequence for the detected controller */
 	lcd_reset_pulse(renode);
-	ili9341_init_seq(renode);
+	uint16_t id4 = lcd_read_id();
+	uint32_t rddid = lcd_read_rddid();
 
-	uint16_t id = lcd_read_id();
-
-	/*
-	 * Issue #155: on this hardware LCD_ID==0 is the confirmed, reproducible
-	 * "panel not connected" signature (matches vendor firmware's own
-	 * fw_lcd_read_id behaviour observed live with the FPC deliberately
-	 * disconnected). This is distinct from a genuinely floating/undriven
-	 * FSMC data bus, which (weak pull-up bias, no device pulling it low)
-	 * is expected to read back as all-1s (0xFFFF) rather than all-0s — a
-	 * different fault signature (bus/wiring fault) that should NOT be
-	 * treated the same as "no panel".
-	 */
-	if (id == 0x0000) {
+	lcd_reset_pulse(renode);
+	if (id4 == 0x9341) {
+		ili9341_init_seq(renode);
+		LOG_INF("lcd: ok, ILI9341 (ID4 0x%04x) 320x240 RGB565", id4);
+	} else if (rddid == ST7789_RDDID) {
+		/* ST7789V reads ID4 as 0: the old "LCD_ID=0 means no panel" rule was wrong */
+		st7789_init_seq(renode);
+		LOG_INF("lcd: ok, ST7789V (RDDID 0x%06x) 320x240 RGB565", rddid);
+	} else {
 		s_status.ok  = false;
 		s_status.err = -ENODEV;
-		LOG_ERR("lcd: LCD_ID=0x0000 — no panel connected (confirmed signature); "
-			"continuing headless, display writes will be discarded");
+		LOG_ERR("lcd: no known panel (ID4 0x%04x, RDDID 0x%06x); continuing headless, "
+			"display writes will be discarded", id4, rddid);
 		return 0;   /* not a fatal boot error — keep going without a display */
-	}
-	if (id == 0xFFFF) {
-		s_status.ok  = false;
-		s_status.err = -EIO;
-		LOG_ERR("lcd: LCD_ID=0xffff — floating/undriven FSMC data bus "
-			"(bus or wiring fault, NOT the same as 'no panel'); "
-			"continuing headless, display writes will be discarded");
-		return 0;
-	}
-	if (id != 0x9341) {
-		LOG_WRN("lcd: unexpected ID 0x%04x (expected 0x9341) — panel present "
-			"but unrecognised variant, continuing anyway", id);
 	}
 
 	s_status.ok = true;
@@ -342,8 +413,6 @@ static int lcd_hw_init(void)
 	lcd_color_test();
 	lcd_transfer_bench();
 #endif
-
-	LOG_INF("lcd: ok, ILI9341 id=0x%04x 320x240 RGB565", id);
 	return 0;
 }
 /* Priority 80 — before LVGL auto-init (priority 90) so display is ready when LVGL binds it. */
