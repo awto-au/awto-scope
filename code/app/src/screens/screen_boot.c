@@ -13,7 +13,7 @@
 LOG_MODULE_REGISTER(a2k_screen_boot, LOG_LEVEL_INF);
 
 /* Physical layout: 4 keys across × 5 keys down = 20 keys.
- * phys_col (0-3) = row-gpio index, phys_row (0-4) = col-gpio index.
+ * phys_col (0-3) = 3 - row-gpio index (mirrored, #228), phys_row (0-4) = col-gpio index.
  * key = phys_row * KP_COLS + phys_col + 1 */
 #define KP_ROWS  5   /* 5 down  — col-gpio index */
 #define KP_COLS  4   /* 4 across — row-gpio index */
@@ -22,7 +22,7 @@ LOG_MODULE_REGISTER(a2k_screen_boot, LOG_LEVEL_INF);
 /* Pin names for diagnostic display.
  * phys_col (0-3) selects the row-gpio (input pulled low by key contact).
  * phys_row (0-4) selects the col-gpio (scan output driven low by firmware). */
-static const char * const PHYS_COL_PINS[KP_COLS] = { "PB6", "PB5", "PC6", "PB12" };   /* row-gpios */
+static const char * const PHYS_COL_PINS[KP_COLS] = { "PB12", "PC6", "PB5", "PB6" };   /* row-gpios, left to right (#228) */
 static const char * const PHYS_ROW_PINS[KP_ROWS] = { "PD13", "PD12", "PC3", "PB14", "PB13" }; /* col-gpios */
 
 static lv_obj_t *s_scr;
@@ -45,7 +45,8 @@ typedef struct {
 
 static screen_generic_ctx_t s_gctx[KP_KEYS + 1];
 
-/* Key actions confirmed from fw_scope_frame_tick() decompilation:
+/* Key actions from fw_scope_frame_tick() decompilation, in STOCK key codes
+ * (not yet mapped to matrix positions; arrows differ, #228):
  *  1=F1(step/menu)  2=F2(menu-act)  3=F3(save)     4=F4(recall)
  *  5=CH(ch-menu)    6=AWG(awg-mode) 7=DMM(probe)   8=Trig(trig-menu)
  *  9=Mode(ch-sel)   10=▲(inc)       11=▼(dec)       12=Enter/Back
@@ -62,12 +63,12 @@ static const key_nav_t s_nav[KP_KEYS + 1] = {
     [7]  = {&screen_dmm_ops,      NULL,                        0x40,0x80,0xC0, KG_MODE},
     [8]  = {&screen_menu_ops,     NULL,                        0x40,0x80,0xC0, KG_MODE},
     [9]  = {&screen_cal_ops,      NULL,                        0x40,0x80,0xC0, KG_MODE},
-    [10] = {NULL, LV_SYMBOL_UP,                                0x10,0x10,0x10, KG_DPAD},
-    [11] = {NULL, LV_SYMBOL_DOWN,                              0x10,0x10,0x10, KG_DPAD},
+    [10] = {NULL, LV_SYMBOL_LEFT,                                0x10,0x10,0x10, KG_DPAD},
+    [11] = {NULL, LV_SYMBOL_UP,                              0x10,0x10,0x10, KG_DPAD},
     [12] = {NULL, "Enter",                                     0x10,0x10,0x10, KG_DPAD},
     [13] = {NULL, "Auto\nAutoset",                             0x20,0x20,0x20, KG_GREY},
-    [14] = {NULL, LV_SYMBOL_RIGHT,                             0x10,0x10,0x10, KG_DPAD},
-    [15] = {NULL, LV_SYMBOL_LEFT,                              0x10,0x10,0x10, KG_DPAD},
+    [14] = {NULL, LV_SYMBOL_DOWN,                             0x10,0x10,0x10, KG_DPAD},
+    [15] = {NULL, LV_SYMBOL_RIGHT,                              0x10,0x10,0x10, KG_DPAD},
     [16] = {NULL, "Auto\nCH2/V",                               0x20,0x20,0x20, KG_GREY},
     [17] = {NULL, "BW\nHold",                                  0x20,0x20,0x20, KG_GREY},
     [18] = {NULL, "Time\nTimebase",                            0x20,0x20,0x20, KG_GREY},
@@ -75,7 +76,7 @@ static const key_nav_t s_nav[KP_KEYS + 1] = {
     [20] = {NULL, LV_SYMBOL_PLAY " " LV_SYMBOL_PAUSE,          0x20,0x20,0x20, KG_GREY},
 };
 
-static void nav_key(uint8_t key)
+static __maybe_unused void nav_key(uint8_t key)
 {
     if (key < 1 || key > KP_KEYS) { return; }
     const key_nav_t *n = &s_nav[key];
@@ -119,13 +120,13 @@ void screen_boot_enter(void *ctx)
         "F1","F2","F3","F4",
         "Scope","AWG","DMM","Trig",
         "Mode",
-        LV_SYMBOL_UP, LV_SYMBOL_DOWN, "Enter",
-        "Auto", LV_SYMBOL_RIGHT, LV_SYMBOL_LEFT, "CH2/V",
+        LV_SYMBOL_LEFT, LV_SYMBOL_UP, "Enter",
+        "Auto", LV_SYMBOL_DOWN, LV_SYMBOL_RIGHT, "CH2/V",
         "BW/Hold", "Time", "TrigLvl",
         LV_SYMBOL_PLAY " " LV_SYMBOL_PAUSE,
     };
 
-    /* D-pad cross zone: keys 10(▲) 11(▼) 14(►) 15(◄) occupy a 2×2 block
+    /* D-pad cross zone: keys 11(▲) 14(▼) 10(◄) 15(►) occupy a 2×2 block (bench, #228)
      * at grid cols 1-2, rows 2-3.  We draw a single merged zone with 4
      * directional sub-cells arranged as a cross, plus a dark centre. */
     int dpad_x  = 1 * cell_w;                    /* left edge of col 1 */
@@ -150,10 +151,10 @@ void screen_boot_enter(void *ctx)
 
     /* Helper: create one cross-arm cell relative to dpad_zone */
     struct { int key; int x; int y; int w; int h; } arms[4] = {
-        {10, (dpad_w-arm_w)/2-1, 1,           arm_w, arm_h},  /* ▲ top */
-        {11, (dpad_w-arm_w)/2-1, dpad_h-arm_h-3, arm_w, arm_h},  /* ▼ bottom */
-        {15, 1,                  (dpad_h-arm_h)/2-1, arm_w, arm_h},  /* ◄ left */
-        {14, dpad_w-arm_w-3,     (dpad_h-arm_h)/2-1, arm_w, arm_h},  /* ► right */
+        {11, (dpad_w-arm_w)/2-1, 1,           arm_w, arm_h},  /* ▲ top */
+        {14, (dpad_w-arm_w)/2-1, dpad_h-arm_h-3, arm_w, arm_h},  /* ▼ bottom */
+        {10, 1,                  (dpad_h-arm_h)/2-1, arm_w, arm_h},  /* ◄ left */
+        {15, dpad_w-arm_w-3,     (dpad_h-arm_h)/2-1, arm_w, arm_h},  /* ► right */
     };
     for (int i = 0; i < 4; i++) {
         int k = arms[i].key;
@@ -239,11 +240,31 @@ void screen_boot_exit(void *ctx)
     }
 }
 
+#if defined(CONFIG_AW2_KEY_TEST)
+/* Flash yellow on press, then stay green = "seen". */
+#define KT_FLASH_MS 300   /* long enough to see; not a hardware timing */
+static uint32_t s_seen;   /* bit (key-1) set once pressed */
+
 static void cell_reset_cb(lv_timer_t *t)
 {
     lv_obj_t *cell = (lv_obj_t *)lv_timer_get_user_data(t);
-    lv_obj_set_style_bg_color(cell, lv_color_make(0x30, 0x30, 0x30), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(cell, lv_color_make(0x20, 0xA0, 0x40), LV_PART_MAIN);
 }
+
+static void key_test_mark(uint8_t key, int phys_row, int phys_col)
+{
+    lv_obj_t *cell = s_cells[key - 1];
+    s_seen |= BIT(key - 1);
+    if (cell) {
+        lv_obj_set_style_bg_color(cell, lv_color_make(0xFF, 0xE0, 0x00), LV_PART_MAIN);
+        lv_timer_t *t = lv_timer_create(cell_reset_cb, KT_FLASH_MS, cell);
+        lv_timer_set_repeat_count(t, 1);
+    }
+    lv_label_set_text_fmt(s_info, "key %u  %s x %s  seen %u/%u", key,
+        PHYS_ROW_PINS[phys_row], PHYS_COL_PINS[phys_col],
+        (unsigned)__builtin_popcount(s_seen), KP_KEYS);
+}
+#endif
 
 void screen_boot_key(void *ctx, uint8_t key)
 {
@@ -256,9 +277,13 @@ void screen_boot_key(void *ctx, uint8_t key)
     LOG_INF("KEY %-2u  scan=%s(col-gpio)  input=%s(row-gpio)",
         key, PHYS_ROW_PINS[phys_row], PHYS_COL_PINS[phys_col]);
 
+#if defined(CONFIG_AW2_KEY_TEST)
+    key_test_mark(key, phys_row, phys_col);
+#else
     /* Navigate first — before touching LVGL widgets so on_exit/on_enter
      * can safely delete/rebuild the screen tree. */
     nav_key(key);
+#endif
 }
 
 void screen_boot_render(void *ctx)

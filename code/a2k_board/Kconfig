@@ -12,6 +12,9 @@ config AW2_LCD_DEBUG
     bool "LCD colour-corner bring-up test (disable in production)"
     depends on AW2_LCD
 
+config AW2_KEY_TEST
+    bool "Boot screen is a key test: keys light their cell, no navigation"
+
 config AW2_LCD_DMA
         bool "LCD DMA transfer backend"
         depends on AW2_LCD && DMA

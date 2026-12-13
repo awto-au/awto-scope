@@ -15,7 +15,8 @@ LOG_MODULE_REGISTER(a2k_keypad, LOG_LEVEL_INF);
  *   ABS_Y = row-gpio index (0-3): read input  = physical COL  (PB6  PB5  PC6  PB12)
  *
  * key = phys_row * PHYS_COLS + phys_col + 1
- *     = s_col    * 4          + s_row   + 1
+ *     = s_col    * 4          + (3 - s_row) + 1
+ * Row-gpio order is mirrored vs the panel: PB12 = leftmost (bench key test, #228).
  */
 #define PHYS_COLS 4   /* keys across — row-gpio count */
 #define PHYS_ROWS 5   /* keys down   — col-gpio count */
@@ -39,7 +40,7 @@ static void keypad_cb(struct input_event *evt, void *user_data)
 		break;
 	case INPUT_BTN_TOUCH:
 		if (evt->value) {
-			uint8_t key = s_col * PHYS_COLS + s_row + 1;
+			uint8_t key = s_col * PHYS_COLS + (PHYS_COLS - 1 - s_row) + 1;
 			const char *scan = s_col < PHYS_ROWS ? SCAN_PINS[s_col] : "?";
 			const char *read = s_row < PHYS_COLS ? READ_PINS[s_row] : "?";
 			LOG_INF("key %2u  scan=%s(col-gpio low)  read=%s(row-gpio low)",
