@@ -9,6 +9,7 @@
 #include "a2k/dsp/measure.h"
 #include "a2k/dsp/scale.h"
 #include "a2k_board/fpga.h"
+#include "a2k_board/stock_dfu.h"
 
 #define RIGOL_INVALID 9.9e37f  /* Rigol's "measurement not available" value */
 #define TRIG_LEVEL_DEFAULT 128u
@@ -34,6 +35,16 @@ static scpi_result_t core_rst(scpi_t *ctx)
 	scope_acq_start();
 	return SCPI_CoreRst(ctx);
 }
+
+#if defined(CONFIG_AW2_STOCK_DFU)
+/* SYST:DFU: hand over to the stock bootloader's USB DFU; returns only on failure */
+static scpi_result_t syst_dfu(scpi_t *ctx)
+{
+	a2k_stock_dfu_enter();
+	SCPI_ErrorPush(ctx, SCPI_ERROR_EXECUTION_ERROR);
+	return SCPI_RES_ERR;
+}
+#endif
 
 /* ── acquisition ─────────────────────────────────────────────────────── */
 
@@ -454,6 +465,9 @@ const scpi_command_t scpi_cmds[] = {
 	{ .pattern = "SYSTem:ERRor[:NEXT]?", .callback = SCPI_SystemErrorNextQ },
 	{ .pattern = "SYSTem:ERRor:COUNt?", .callback = SCPI_SystemErrorCountQ },
 	{ .pattern = "SYSTem:VERSion?", .callback = SCPI_SystemVersionQ },
+#if defined(CONFIG_AW2_STOCK_DFU)
+	{ .pattern = "SYSTem:DFU", .callback = syst_dfu },
+#endif
 	{ .pattern = "STATus:QUEStionable[:EVENt]?", .callback = SCPI_StatusQuestionableEventQ },
 	{ .pattern = "STATus:QUEStionable:ENABle", .callback = SCPI_StatusQuestionableEnable },
 	{ .pattern = "STATus:QUEStionable:ENABle?", .callback = SCPI_StatusQuestionableEnableQ },

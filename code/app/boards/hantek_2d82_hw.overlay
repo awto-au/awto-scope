@@ -1,0 +1,4 @@
+/* Real 2D82: STM32F103VET6 has 64 KB SRAM (the board DTS gives Renode 1 MB). */
+&sram0 {
+	reg = <0x20000000 0x10000>;
+};

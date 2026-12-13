@@ -61,6 +61,10 @@ config AW2_KEYPAD
     bool "5×4 GPIO key matrix (gpio-kbd-matrix)"
     depends on INPUT_GPIO_KBD_MATRIX
 
+config AW2_STOCK_DFU
+    bool "Jump to the stock bootloader's USB DFU (shell: dfu, SCPI: SYST:DFU)"
+    depends on CRC && GPIO
+
 config AW2_PROBE_COMP
     bool "Probe compensation GPIO"
     depends on GPIO

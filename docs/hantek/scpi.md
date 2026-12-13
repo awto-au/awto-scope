@@ -32,6 +32,7 @@ The aw2 firmware speaks SCPI text. The commands are IEEE 488.2 common commands p
 | `*TST?` | `0` if the FPGA answered at boot, else `1` |
 | `*CLS` `*ESE[?]` `*ESR?` `*OPC[?]` `*SRE[?]` `*STB?` `*WAI` | IEEE 488.2 (library) |
 | `SYSTem:ERRor[:NEXT]?` `SYSTem:ERRor:COUNt?` `SYSTem:VERSion?` | SCPI-99 (library) |
+| `SYSTem:DFU` | Hand over to the stock bootloader's USB DFU (0483:df11); no reply. Same as the serial shell's `dfu`. Error -200 if the bootloader image is not a known one. |
 | `STATus:QUEStionable[:EVENt]?` `:ENABle[?]` `STATus:PRESet` | SCPI-99 (library) |
 | `:RUN` / `:STOP` | Start or stop acquisition. |
 | `:TRIGger:EDGe:SLOPe POSitive\|NEGative\|RFALl` `[?]` | FPGA trigger edge |

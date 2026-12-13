@@ -21,9 +21,7 @@
 
 LOG_MODULE_REGISTER(a2k_supervisor, LOG_LEVEL_INF);
 
-/* Override weak halt: reboot on fault so Renode doesn't freeze the CPU.
- * The spurious ISR fault that fires at boot in emulation triggers this;
- * on real hardware the fault doesn't occur. */
+/* Override weak halt: reboot on any fatal error (the fault dump is on USART1 first). */
 FUNC_NORETURN void arch_system_halt(unsigned int reason)
 {
     ARG_UNUSED(reason);
@@ -88,11 +86,16 @@ bool a2k_is_renode(void)
 {
     volatile uint32_t *sentinel = (volatile uint32_t *)0x50000000;
     uint32_t cfsr_before = SCB->CFSR;
+    /* BFHFNMIGN only ignores bus faults at priority -1: raise it with FAULTMASK
+     * (0x50000000 is unmapped on a real F103) */
+    __set_FAULTMASK(1);
     SCB->CCR |= SCB_CCR_BFHFNMIGN_Msk;
-    __DMB();
+    __DSB();
+    __ISB();
     uint32_t val = *sentinel;
-    __DMB();
+    __DSB();
     SCB->CCR &= ~SCB_CCR_BFHFNMIGN_Msk;
+    __set_FAULTMASK(0);
     bool fault = (SCB->CFSR != cfsr_before);
     SCB->CFSR = SCB->CFSR;
     return !fault && (val == 0x524E4F44U);
