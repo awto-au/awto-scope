@@ -3,7 +3,6 @@
 #include "screens/screen_dmm.h"
 #include "screens/screen_awg.h"
 #include "screens/screen_menu.h"
-#include "screens/screen_cal.h"
 #include "screens/screen_generic.h"
 #include "a2k/ui/screen_mgr.h"
 #include <zephyr/kernel.h>
@@ -45,34 +44,29 @@ typedef struct {
 
 static screen_generic_ctx_t s_gctx[KP_KEYS + 1];
 
-/* Key actions from fw_scope_frame_tick() decompilation, in STOCK key codes
- * (not yet mapped to matrix positions; arrows differ, #228):
- *  1=F1(step/menu)  2=F2(menu-act)  3=F3(save)     4=F4(recall)
- *  5=CH(ch-menu)    6=AWG(awg-mode) 7=DMM(probe)   8=Trig(trig-menu)
- *  9=Mode(ch-sel)   10=▲(inc)       11=▼(dec)       12=Enter/Back
- *  13=Auto(autoset) 14=►(knob-cw)   15=◄(prob/triglvl) 16=CH2/V(sel-volt)
- *  17=BW/Hold       18=Time(sel-tb) 19=TrigLvl(sel-trig) 20=Run/Pause(no scope handler) */
+/* Button labels as printed on the panel (bench, awto-2000#228).
+ * Key 17 is the power button's spot: not in the matrix, never fires. */
 static const key_nav_t s_nav[KP_KEYS + 1] = {
     [0]  = {NULL, NULL,                                        0,0,0,          KG_GREY},
-    [1]  = {NULL, "F1\nStep/Menu",                             0x20,0x20,0x20, KG_GREY},
-    [2]  = {NULL, "F2\nMenu Act",                              0x20,0x20,0x20, KG_GREY},
-    [3]  = {NULL, "F3\nSave",                                  0x20,0x20,0x20, KG_GREY},
-    [4]  = {NULL, "F4\nRecall",                                0x20,0x20,0x20, KG_GREY},
+    [1]  = {NULL, "F1",                                        0x20,0x20,0x20, KG_GREY},
+    [2]  = {NULL, "F2",                                        0x20,0x20,0x20, KG_GREY},
+    [3]  = {NULL, "F3",                                        0x20,0x20,0x20, KG_GREY},
+    [4]  = {NULL, "F4",                                        0x20,0x20,0x20, KG_GREY},
     [5]  = {&screen_waveform_ops, NULL,                        0x40,0x80,0xC0, KG_MODE},
-    [6]  = {&screen_awg_ops,      NULL,                        0x40,0x80,0xC0, KG_MODE},
-    [7]  = {&screen_dmm_ops,      NULL,                        0x40,0x80,0xC0, KG_MODE},
+    [6]  = {&screen_dmm_ops,      NULL,                        0x40,0x80,0xC0, KG_MODE},
+    [7]  = {&screen_awg_ops,      NULL,                        0x40,0x80,0xC0, KG_MODE},
     [8]  = {&screen_menu_ops,     NULL,                        0x40,0x80,0xC0, KG_MODE},
-    [9]  = {&screen_cal_ops,      NULL,                        0x40,0x80,0xC0, KG_MODE},
-    [10] = {NULL, LV_SYMBOL_LEFT,                                0x10,0x10,0x10, KG_DPAD},
-    [11] = {NULL, LV_SYMBOL_UP,                              0x10,0x10,0x10, KG_DPAD},
+    [9]  = {NULL, "Head icon",                                 0x20,0x20,0x20, KG_GREY},
+    [10] = {NULL, LV_SYMBOL_LEFT,                              0x10,0x10,0x10, KG_DPAD},
+    [11] = {NULL, LV_SYMBOL_UP,                                0x10,0x10,0x10, KG_DPAD},
     [12] = {NULL, "Enter",                                     0x10,0x10,0x10, KG_DPAD},
-    [13] = {NULL, "Auto\nAutoset",                             0x20,0x20,0x20, KG_GREY},
-    [14] = {NULL, LV_SYMBOL_DOWN,                             0x10,0x10,0x10, KG_DPAD},
-    [15] = {NULL, LV_SYMBOL_RIGHT,                              0x10,0x10,0x10, KG_DPAD},
-    [16] = {NULL, "Auto\nCH2/V",                               0x20,0x20,0x20, KG_GREY},
-    [17] = {NULL, "BW\nHold",                                  0x20,0x20,0x20, KG_GREY},
-    [18] = {NULL, "Time\nTimebase",                            0x20,0x20,0x20, KG_GREY},
-    [19] = {NULL, "TrigLvl\nTrig Sel",                         0x20,0x20,0x20, KG_GREY},
+    [13] = {NULL, "Trig",                                      0x20,0x20,0x20, KG_GREY},
+    [14] = {NULL, LV_SYMBOL_DOWN,                              0x10,0x10,0x10, KG_DPAD},
+    [15] = {NULL, LV_SYMBOL_RIGHT,                             0x10,0x10,0x10, KG_DPAD},
+    [16] = {NULL, "Auto",                                      0x20,0x20,0x20, KG_GREY},
+    [17] = {NULL, NULL,                                        0,0,0,          KG_GREY},
+    [18] = {NULL, "Channel",                                   0x20,0x20,0x20, KG_GREY},
+    [19] = {NULL, "Time",                                      0x20,0x20,0x20, KG_GREY},
     [20] = {NULL, LV_SYMBOL_PLAY " " LV_SYMBOL_PAUSE,          0x20,0x20,0x20, KG_GREY},
 };
 
@@ -114,15 +108,15 @@ void screen_boot_enter(void *ctx)
     int cell_w = LV_HOR_RES / KP_COLS;
     int cell_h = (LV_VER_RES - top - bot) / KP_ROWS;
 
-    /* Labels confirmed from fw_scope_frame_tick() decompilation */
+    /* As printed on the panel (#228); 17 = power button, outside the matrix */
     static const char * const key_labels[KP_KEYS + 1] = {
         "",
         "F1","F2","F3","F4",
-        "Scope","AWG","DMM","Trig",
-        "Mode",
+        "Scope","DMM","AWG","Menu",
+        "Head",
         LV_SYMBOL_LEFT, LV_SYMBOL_UP, "Enter",
-        "Auto", LV_SYMBOL_DOWN, LV_SYMBOL_RIGHT, "CH2/V",
-        "BW/Hold", "Time", "TrigLvl",
+        "Trig", LV_SYMBOL_DOWN, LV_SYMBOL_RIGHT, "Auto",
+        "Power", "Channel", "Time",
         LV_SYMBOL_PLAY " " LV_SYMBOL_PAUSE,
     };
 
