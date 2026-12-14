@@ -3,7 +3,10 @@
 #include <zephyr/kernel.h>
 #include <zephyr/drivers/spi.h>
 #include <a2k_board/spi1.h>
+#include <zephyr/drivers/gpio.h>
+#include <zephyr/drivers/pinctrl.h>
 #include <zephyr/sys/byteorder.h>
+#include <zephyr/sys/sys_io.h>
 #include <zephyr/sys/crc.h>
 #include <zephyr/drivers/clock_control.h>
 #include <zephyr/drivers/clock_control/stm32_clock_control.h>
@@ -436,6 +439,56 @@ static int cmd_probe_wr(const struct shell *sh, size_t argc, char **argv)
 	return rc;
 }
 
+/* Heartbeat image: PA4 low enables its MISO-pad square wave; PA6 is read as plain GPIO meanwhile. */
+#define HB_MAX_MS 1000
+
+PINCTRL_DT_DEFINE(DT_NODELABEL(spi1));
+static const struct gpio_dt_spec s_hb_cs = GPIO_DT_SPEC_GET_BY_IDX(DT_NODELABEL(spi1), cs_gpios, 0);
+
+static int cmd_probe_hb(const struct shell *sh, size_t argc, char **argv)
+{
+	const struct device *gpioa = DEVICE_DT_GET(DT_NODELABEL(gpioa));
+	uint32_t ms = argc > 1 ? strtoul(argv[1], NULL, 0) : 100;
+
+	if (ms < 1 || ms > HB_MAX_MS) {
+		shell_error(sh, "fpga probe hb: ms is 1..%d", HB_MAX_MS);
+		return -EINVAL;
+	}
+	uint32_t span = (uint32_t)((uint64_t)sys_clock_hw_cycles_per_sec() * ms / 1000);
+	uint32_t edges = 0;
+
+	k_mutex_lock(&s_lock, K_FOREVER);
+	gpio_pin_set_dt(&s_hb_cs, 1);
+	gpio_pin_configure(gpioa, 6, GPIO_INPUT);
+	k_busy_wait(100);
+	int prev = gpio_pin_get_raw(gpioa, 6);
+	int lvl0 = prev;
+	uint32_t crl = sys_read32(DT_REG_ADDR(DT_NODELABEL(gpioa)));
+	uint32_t t0 = k_cycle_get_32();
+
+	while (k_cycle_get_32() - t0 < span) {
+		int v = gpio_pin_get_raw(gpioa, 6);
+
+		edges += (v != prev);
+		prev = v;
+	}
+	uint32_t dt = k_cycle_get_32() - t0;
+
+	int lvl1 = gpio_pin_get_raw(gpioa, 6);
+
+	pinctrl_apply_state(PINCTRL_DT_DEV_CONFIG_GET(DT_NODELABEL(spi1)), PINCTRL_STATE_DEFAULT);
+	gpio_pin_set_dt(&s_hb_cs, 0);
+	k_mutex_unlock(&s_lock);
+
+	uint64_t us = (uint64_t)dt * 1000000U / sys_clock_hw_cycles_per_sec();
+
+	shell_print(sh, "fpga probe hb: %u edges in %u us = %u Hz", edges, (unsigned)us,
+		    (unsigned)((uint64_t)edges * 500000U / (us ? us : 1)));
+	shell_print(sh, "PA6 level start %d end %d, GPIOA CRL 0x%08x (PA6 nibble %x)", lvl0, lvl1,
+		    (unsigned)crl, (unsigned)((crl >> 24) & 0xf));
+	return 0;
+}
+
 SHELL_STATIC_SUBCMD_SET_CREATE(sub_fpga_load,
 	SHELL_CMD_ARG(v07-refresh, NULL, "REFRESH: reload V07 from CF", cmd_load_v07, 1, 0),
 	SHELL_CMD_ARG(sram, NULL, "sram --yes: load the linked image into config SRAM", cmd_load_sram, 1, 1),
@@ -443,10 +496,11 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sub_fpga_load,
 SHELL_STATIC_SUBCMD_SET_CREATE(sub_fpga_probe,
 	SHELL_CMD_ARG(rd, NULL, "rd <reg hex> [n]: probe image read", cmd_probe_rd, 2, 1),
 	SHELL_CMD_ARG(wr, NULL, "wr <reg hex> <byte hex>...: probe image write", cmd_probe_wr, 3, 31),
+	SHELL_CMD_ARG(hb, NULL, "hb [ms]: count heartbeat edges on PA6 with PA4 low", cmd_probe_hb, 1, 1),
 	SHELL_SUBCMD_SET_END);
 SHELL_SUBCMD_ADD((fpga), status, NULL, "SSPI: IDCODE, USERCODE, TraceID, status", cmd_status, 1, 0);
 SHELL_SUBCMD_ADD((fpga), refresh, NULL, "REFRESH (reload from CF), then IDs", cmd_refresh, 1, 0);
 SHELL_SUBCMD_ADD((fpga), load, &sub_fpga_load, "SRAM load: v07-refresh | sram --yes", NULL, 1, 0);
-SHELL_SUBCMD_ADD((fpga), probe, &sub_fpga_probe, "probe image runtime SPI: rd | wr", NULL, 1, 0);
+SHELL_SUBCMD_ADD((fpga), probe, &sub_fpga_probe, "probe image runtime SPI: rd | wr | hb", NULL, 1, 0);
 
 #endif
