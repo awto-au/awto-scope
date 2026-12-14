@@ -5,6 +5,7 @@ zephyr_library_sources(
     src/ui/tile.c
     src/ui/screen_mgr.c
     src/ui/softkey.c
+    src/dsp/fs9721.c
     src/dsp/measure.c
     src/dsp/scale.c
     src/dsp/waveform.c

@@ -13,6 +13,7 @@ from pathlib import Path
 TESTS = {
     "test_measure.c": ["src/dsp/measure.c"],
     "test_scale.c": ["src/dsp/scale.c"],
+    "test_fs9721.c": ["src/dsp/fs9721.c"],
 }
 CFLAGS = ["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-D_DEFAULT_SOURCE"]
 # Compile + run of one test: well under 1 s each; 3x a cold gcc run as the backstop.
