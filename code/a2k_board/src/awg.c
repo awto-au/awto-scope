@@ -6,6 +6,9 @@
 #include <zephyr/logging/log.h>
 #include "a2k_board/drv.h"
 #include "a2k_board/awg.h"
+#ifdef CONFIG_AW2_UFM
+#include "a2k_board/persist.h"
+#endif
 
 LOG_MODULE_REGISTER(a2k_awg, LOG_LEVEL_INF);
 
@@ -14,6 +17,7 @@ LOG_MODULE_REGISTER(a2k_awg, LOG_LEVEL_INF);
  * Separate from fpga.c so AWG commands don't need to touch capture registers. */
 
 static a2k_drv_t s_status = { .name = "awg" };
+static uint32_t  s_freq_hz;
 
 uint32_t awg_freq_word(uint32_t freq_hz)
 {
@@ -30,9 +34,16 @@ int awg_init(void)
 
 const a2k_drv_t *awg_status(void) { return &s_status; }
 
+uint32_t awg_freq_get(void) { return s_freq_hz; }
+
 void awg_set_freq(uint32_t freq_hz)
 {
 	uint32_t word = awg_freq_word(freq_hz);
+
+	s_freq_hz = freq_hz;
+#ifdef CONFIG_AW2_UFM
+	persist_settings_touch();
+#endif
 	LOG_INF("awg: set_freq %u Hz → freq_word=0x%08x (stub)", freq_hz, word);
 }
 

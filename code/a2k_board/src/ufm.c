@@ -536,6 +536,11 @@ void ufm_arm_writes(bool on)
 	s_armed = on;
 }
 
+bool ufm_writes_armed(void)
+{
+	return s_armed;
+}
+
 int ufm_store_save(uint8_t id, const uint8_t *data, size_t len)
 {
 	int rc = 0;
@@ -790,11 +795,13 @@ static int cmd_save_test(const struct shell *sh, size_t argc, char **argv)
 	for (int i = 0; i < 32; i++) {
 		w[i] = (uint8_t)(i * 7 + k_cycle_get_32());
 	}
+	bool was = ufm_writes_armed();
+
 	ufm_arm_writes(true);
 	t0 = k_cycle_get_32();
 	rc = ufm_store_save(UFM_ID_TEST, w, sizeof(w));
 	t0 = k_cyc_to_us_ceil32(k_cycle_get_32() - t0);
-	ufm_arm_writes(false);
+	ufm_arm_writes(was);
 	if (!rc) {
 		rc = ufm_store_load(UFM_ID_TEST, r, sizeof(r), &len);
 	}
@@ -822,11 +829,13 @@ static int cmd_compact_test(const struct shell *sh, size_t argc, char **argv)
 		shell_error(sh, "ufm: run save-test first (load %d)", rc);
 		return rc ? rc : -EINVAL;
 	}
+	bool was = ufm_writes_armed();
+
 	ufm_arm_writes(true);
 	t0 = k_cycle_get_32();
 	rc = ufm_store_compact(&live, 1, s_stock);
 	t0 = k_cyc_to_us_ceil32(k_cycle_get_32() - t0);
-	ufm_arm_writes(false);
+	ufm_arm_writes(was);
 	shell_print(sh, "ufm compact-test: %s (%d), erase %u us, %u us total", rc ? "FAIL" : "ok", rc,
 		    ufm_last_erase_us(), t0);
 	return rc;
@@ -839,11 +848,18 @@ static int cmd_restore_stock(const struct shell *sh, size_t argc, char **argv)
 	if (!yes(sh, argc, argv)) {
 		return -EPERM;
 	}
+	bool was = ufm_writes_armed();
+
 	ufm_arm_writes(true);
 	rc = ufm_restore_stock(s_stock);
-	ufm_arm_writes(false);
+	ufm_arm_writes(was);
 	shell_print(sh, "ufm restore-stock: %s (%d)", rc ? "FAIL" : "ok", rc);
 	return rc;
+}
+
+uint8_t *ufm_shell_scratch(void)
+{
+	return s_stock;
 }
 
 SHELL_STATIC_SUBCMD_SET_CREATE(sub_ufm,

@@ -15,6 +15,9 @@
 #include "a2k_board/usb_diag.h"
 #include "a2k_board/awg.h"
 #include "a2k_board/keypad.h"
+#if defined(CONFIG_AW2_UFM)
+#include "a2k_board/persist.h"
+#endif
 #if defined(CONFIG_AW2_LCD)
 #include "a2k/zephyr/lvgl_task.h"
 #include "a2k/ui/screen_mgr.h"
@@ -135,6 +138,9 @@ void supervisor_init(void)
 #if defined(CONFIG_AW2_CALIBRATION)
     calibration_init();
 #endif
+#if defined(CONFIG_AW2_UFM)
+    persist_init();
+#endif
 #if defined(CONFIG_AW2_PROBE_COMP)
     probe_comp_init();
 #endif
@@ -151,6 +157,9 @@ void supervisor_init(void)
 #if defined(CONFIG_AW2_KEYPAD)
     keypad_init();
 #endif
+#if defined(CONFIG_AW2_UFM)
+    persist_apply_settings();
+#endif
 }
 
 int supervisor_post(enum a2k_msg_type type, uint32_t arg)
@@ -164,6 +173,9 @@ void supervisor_run(void)
     LOG_INF("supervisor: running");
     struct a2k_msg msg;
 
+#if defined(CONFIG_AW2_UFM)
+    persist_arm();   /* boot is over: first point where UFM writes are allowed */
+#endif
     while (1) {
         while (k_msgq_get(&a2k_msgq, &msg, K_MSEC(10)) == 0) {
             switch (msg.type) {
@@ -201,6 +213,9 @@ void supervisor_run(void)
                 supervisor_post(MSG_KEYPAD, (uint8_t)key);
             }
         }
+#if defined(CONFIG_AW2_UFM)
+        persist_poll();   /* <= 10 ms cadence from the msgq timeout above */
+#endif
 #if defined(CONFIG_AW2_LCD)
         a2k_lvgl_tick(10);
         a2k_lvgl_run();

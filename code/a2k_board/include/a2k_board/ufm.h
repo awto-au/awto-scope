@@ -64,6 +64,10 @@ int ufm_store_load(uint8_t id, uint8_t *buf, size_t cap, size_t *len);
 
 /* Writes are refused (-EPERM) until armed. Never arm on boot. */
 void ufm_arm_writes(bool on);
+bool ufm_writes_armed(void);
+
+/* Shell builds: the 768 B scratch the ufm shell owns, for other shell commands that compact. */
+uint8_t *ufm_shell_scratch(void);
 
 /* Append one record, no erase. -ENOSPC when the log is full: caller decides to compact. */
 int ufm_store_save(uint8_t id, const uint8_t *data, size_t len);

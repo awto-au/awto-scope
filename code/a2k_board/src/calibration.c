@@ -128,15 +128,4 @@ int calibration_init(void)
 
 const a2k_drv_t *calibration_status(void) { return &s_status; }
 
-int calibration_save(const uint8_t *blob, size_t len)
-{
-	/* key=1 reserved for the calibration blob */
-	return nvs_write(&s_nvs, 1, blob, len);
-}
-
-int calibration_load(uint8_t *blob, size_t len)
-{
-	return nvs_read(&s_nvs, 1, blob, len);
-}
-
 #endif /* CONFIG_AW2_CALIBRATION */

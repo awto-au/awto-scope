@@ -14,6 +14,9 @@
 #include <zephyr/shell/shell.h>
 #include "a2k_board/drv.h"
 #include "a2k_board/dmm.h"
+#ifdef CONFIG_AW2_UFM
+#include "a2k_board/persist.h"
+#endif
 
 LOG_MODULE_REGISTER(a2k_dmm, LOG_LEVEL_INF);
 
@@ -310,6 +313,9 @@ int dmm_func_set(enum dmm_func f)
 	}
 	atomic_set(&s_req_func, f);
 	k_work_submit(&s_front_work);
+#ifdef CONFIG_AW2_UFM
+	persist_settings_touch();
+#endif
 	return 0;
 }
 
