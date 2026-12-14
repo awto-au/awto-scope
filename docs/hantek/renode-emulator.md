@@ -362,6 +362,18 @@ Output is also printed to stdout. Use this to verify any AFE relay theory agains
 | Flash write loop | [V] Fixed -- `flash_fix.repl` suppresses log spam |
 | `gain_map` | [!] Partial -- hook fires and captures real cfg_byte, but V/div poke doesn't trigger re-send |
 
+## aw2 hw build (USART1 / SPI1 DMA)
+
+Run: `AWTO_SCOPE_REPO=<this checkout> python3 hantek_emu.py --binary <hw zephyr.elf> --fpga aw2 start`
+(`--fpga oem` for the stock V07 protocol: `stock rd`).
+
+- Renode `STM32G0DMA` is the F1 DMA: peripheral-to-memory moves one unit per request; memory-to-peripheral copies the whole buffer on channel enable (no pacing).
+- USART1 RX ring (ch5): `STM32_UART` `DMARequest -> dma1@5`; IDLE modelled. TX DMA (ch4) needs no request line.
+- SPI1 RX (ch2): `RxDMARequest -> dma1@2`, pulsed per byte while `CR2.RXDMAEN` (`ScopeSimBridge.cs`, `FpgaSPI.cs`). Polled SPI1 unchanged.
+- `hantek_emu.py` strips the stock timer/GPIO-edge -> DMA routes for ELF builds: they fire spurious requests regardless of `DIER`.
+- Not modelled: DMA transfer-error flag/IRQ (log-only warnings), DMA pacing, TXDMAEN, `DMAT` on USART.
+- `fpga ident` sends zeros after the header; `FpgaSPI` reads them as a new command (returns 0). `stock rd 5 8` works.
+
 ## Observability toolkit (2026-07-18)
 
 All work by hooking firmware functions and/or injecting into SRAM cells the firmware already polls
