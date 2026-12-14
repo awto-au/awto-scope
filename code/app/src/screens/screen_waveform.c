@@ -56,6 +56,9 @@ static lv_obj_t *s_meas;
 static lv_obj_t *s_run;
 /* heap-allocated while the screen is open; lv_line takes lv_point_precise_t, no narrower type */
 static lv_point_precise_t *s_pts;
+/* CH2 trace: made on the first frame that carries CH2 (stock V07 backend), so builds without it pay nothing */
+static lv_obj_t *s_grat, *s_trace2;
+static lv_point_precise_t *s_pts2;
 static struct scope_frame *s_frame;
 static uint32_t s_seen;
 
@@ -128,7 +131,14 @@ static void update_scale_ui(void)
     a2k_fmt_si(t, sizeof(t), a2k_tb_ns[scope_acq_get_timebase()] * 1e-9f, "s");
     a2k_fmt_si(v, sizeof(v), ch1_mv() / 1000.0f, "V");
     lv_label_set_text_fmt(s_tb, "%s/div", t);
-    lv_label_set_text_fmt(s_vdiv, "CH1 %s", v);
+    if (s_frame && s_frame->mv_per_div2) {
+        char v2[12];
+
+        a2k_fmt_si(v2, sizeof(v2), s_frame->mv_per_div2 / 1000.0f, "V");
+        lv_label_set_text_fmt(s_vdiv, "1:%s 2:%s", v, v2);
+    } else {
+        lv_label_set_text_fmt(s_vdiv, "CH1 %s", v);
+    }
 }
 
 static void update_run_ui(void)
@@ -154,6 +164,7 @@ static void make_graticule(lv_obj_t *parent)
     lv_obj_set_style_radius(bg, 0, LV_PART_MAIN);
     lv_obj_set_style_pad_all(bg, 0, LV_PART_MAIN);
     lv_obj_set_scrollable(bg, false);   /* full-size trace must not add scrollbars */
+    s_grat = bg;
 
     /* Fluke style: centre cross only (division ticks not drawn yet) */
     int cx = GRAT_W / 2;
@@ -279,7 +290,10 @@ void screen_waveform_exit(void *ctx)
         lv_obj_delete(s_scr);
         s_scr = NULL;
         lv_free(s_pts);
+        lv_free(s_pts2);
         lv_free(s_frame);
+        s_pts2 = NULL;
+        s_trace2 = NULL;
         s_pts = NULL;
         s_frame = NULL;
     }
@@ -331,7 +345,7 @@ static void show_meas(void)
 {
     a2k_measure_t m;
     float vpc = a2k_volts_per_code(s_frame->mv_per_div);
-    float ts = a2k_sample_s(s_frame->decim);
+    float ts = s_frame->ts;
     char pp[12], rms[12], f[12] = "---";
 
     a2k_measure(s_frame->s, FPGA_CAPTURE_DEPTH, &m);
@@ -348,6 +362,35 @@ static void show_meas(void)
     }
 }
 
+/* CH2 on the CH1 time axis: s_pts x for samples i0.. i0 + n - 1 */
+static void show_ch2(int i0, int n)
+{
+    if (!s_frame->mv_per_div2) {
+        if (s_trace2) {
+            lv_obj_add_flag(s_trace2, LV_OBJ_FLAG_HIDDEN);
+        }
+        return;
+    }
+    if (!s_pts2) {
+        s_pts2 = lv_malloc(FPGA_CAPTURE_DEPTH * sizeof(*s_pts2));
+        s_trace2 = s_pts2 ? lv_line_create(s_grat) : NULL;
+        if (!s_trace2) {
+            lv_free(s_pts2);
+            s_pts2 = NULL;
+            return;
+        }
+        lv_obj_set_style_line_color(s_trace2, COL_CH2, LV_PART_MAIN);
+        lv_obj_set_style_line_width(s_trace2, 1, LV_PART_MAIN);
+        lv_obj_set_style_line_opa(s_trace2, LV_OPA_COVER, LV_PART_MAIN);
+    }
+    for (int i = 0; i < n; i++) {
+        s_pts2[i].x = s_pts[i].x;
+        s_pts2[i].y = code_to_y(s_frame->s2[i0 + i]);
+    }
+    lv_obj_remove_flag(s_trace2, LV_OBJ_FLAG_HIDDEN);
+    lv_line_set_points(s_trace2, s_pts2, n);
+}
+
 /* Draw the A2K_HDIV * time/div around the trigger: the record holds that or more. */
 void screen_waveform_render(void *ctx)
 {
@@ -355,7 +398,7 @@ void screen_waveform_render(void *ctx)
     if (!s_scr || !scope_acq_latest(s_frame, &s_seen)) {
         return;
     }
-    float w = (float)A2K_HDIV * a2k_tb_ns[s_frame->tb] * 1e-9f / a2k_sample_s(s_frame->decim);
+    float w = (float)A2K_HDIV * a2k_tb_ns[s_frame->tb] * 1e-9f / s_frame->ts;
     float first = SCOPE_ACQ_TRIG_INDEX - w / 2.0f;
     int i0 = MAX(0, (int)ceilf(first));
     int i1 = MIN(FPGA_CAPTURE_DEPTH - 1, (int)floorf(first + w));
@@ -366,6 +409,7 @@ void screen_waveform_render(void *ctx)
         s_pts[n].y = code_to_y(s_frame->s[i]);
     }
     lv_line_set_points(s_trace, s_pts, n);   /* re-set to invalidate */
+    show_ch2(i0, n);
     show_meas();
     update_trig_ui();    /* volts follow the frame's V/div */
     update_scale_ui();

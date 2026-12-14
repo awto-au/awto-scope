@@ -38,6 +38,7 @@ target_sources(app PRIVATE
     src/remote/scpi_port.c
     src/remote/scpi_cmds.c
 )
+target_sources_ifdef(CONFIG_AW2_STOCK_FPGA app PRIVATE src/scope_acq_stock.c)
 target_sources_ifdef(CONFIG_AW2_KEY_TEST app PRIVATE src/screens/screen_boot.c src/screens/screen_diagpage.c)
 
 # SCPI parser, vendored (third_party/scpi-parser/README.md). USE_FULL_ERROR_LIST: SYST:ERR? text.

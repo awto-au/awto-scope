@@ -1,4 +1,5 @@
 #include "scope_acq.h"
+#include "scope_acq_priv.h"
 
 #include <errno.h>
 #include <string.h>
@@ -9,6 +10,9 @@
 #include "a2k/dsp/scale.h"
 #if defined(CONFIG_AW2_LEDS)
 #include "a2k_board/leds.h"
+#endif
+#if defined(CONFIG_AW2_STOCK_FPGA)
+#include "a2k_board/stock_fpga.h"
 #endif
 
 LOG_MODULE_REGISTER(scope_acq, LOG_LEVEL_INF);
@@ -26,8 +30,7 @@ static struct fpga_trigger s_trig = {
 static uint8_t s_tb = SCOPE_ACQ_TB_DEFAULT;
 static atomic_t s_started;       /* captures begun */
 
-/* Armed: check STATUS once per display refresh; a result can't be shown sooner. */
-#define WAIT_POLL_MS CONFIG_LV_DEF_REFR_PERIOD
+#define WAIT_POLL_MS SCOPE_ACQ_POLL_MS
 
 /* One capture per displayed frame: start() requests the first, each consumed frame
  * requests the next. Frames the screen never draws would be wasted SPI traffic. */
@@ -36,7 +39,8 @@ static atomic_t s_trig_gen;      /* bumped by set_trigger: re-arm with the new s
 static K_SEM_DEFINE(s_go, 0, 1);
 static K_MUTEX_DEFINE(s_lock);   /* guards s_trig and s_latest */
 static struct scope_frame s_latest;
-static uint8_t s_back[FPGA_CAPTURE_DEPTH];
+static const struct acq_backend *s_be;   /* last picked; NULL until the first capture */
+static struct scope_frame s_work;   /* capture target; copied to s_latest when complete */
 
 void scope_acq_start(void)
 {
@@ -119,8 +123,8 @@ bool scope_acq_fresh(struct scope_frame *out)
 	uint32_t seen = 0;
 	uint32_t after = (uint32_t)atomic_get(&s_started);
 	int64_t t0 = k_uptime_get();
-	float rec_ms = FPGA_CAPTURE_DEPTH * a2k_sample_s(a2k_tb_decim(
-		a2k_tb_ns[scope_acq_get_timebase()], FPGA_CAPTURE_DEPTH)) * 1000.0f;
+	float rec_ms = FPGA_CAPTURE_DEPTH * (s_be ? s_be->sample_s(scope_acq_get_timebase()) :
+		a2k_sample_s(a2k_tb_decim(a2k_tb_ns[scope_acq_get_timebase()], FPGA_CAPTURE_DEPTH))) * 1000.0f;
 	int64_t limit_ms = (int64_t)(1.25f * 2.0f * (2.0f * rec_ms + WAIT_POLL_MS)) + 1;
 	bool any = scope_acq_latest(out, &seen);
 
@@ -136,6 +140,22 @@ bool scope_acq_fresh(struct scope_frame *out)
 	return any;
 }
 
+bool scope_acq_cancelled(atomic_val_t gen)
+{
+	return !atomic_get(&s_running) || atomic_get(&s_trig_gen) != gen;
+}
+
+void scope_acq_afe(unsigned int ch, struct fpga_afe *afe)
+{
+	/* volts need a known V/div: latching relays are unknown until first set */
+	if (fpga_afe_get(ch, afe)) {
+		*afe = FPGA_AFE_DEFAULT;
+		if (fpga_afe_apply(ch, afe)) {
+			LOG_WRN("scope_acq: default CH%u front end not applied", ch + 1);
+		}
+	}
+}
+
 static int arm(const struct fpga_trigger *t)
 {
 	const uint8_t tcfg[] = { t->edge, t->level, t->hyst };
@@ -147,8 +167,8 @@ static int arm(const struct fpga_trigger *t)
 	return rc ?: fpga_write(FPGA_REG_CTRL, &go, 1);
 }
 
-/* Arm, then wait for the freeze. Returns 0 with *wp set, -EAGAIN if stopped or the
- * trigger settings changed (caller re-arms), or an SPI error. */
+/* Arm, then wait for the freeze. Returns 0 with *wp set, -EAGAIN if cancelled
+ * (caller re-arms), or an SPI error. */
 static int capture(const struct fpga_trigger *t, atomic_val_t gen, uint8_t *wp)
 {
 	uint8_t st = 0;
@@ -159,12 +179,56 @@ static int capture(const struct fpga_trigger *t, atomic_val_t gen, uint8_t *wp)
 		if (rc == 0 && (st & FPGA_STATUS_FROZEN)) {
 			return fpga_read(FPGA_REG_WPTRIG, wp, 1);
 		}
-		if (!atomic_get(&s_running) || atomic_get(&s_trig_gen) != gen) {
+		if (scope_acq_cancelled(gen)) {
 			return -EAGAIN;
 		}
 		k_sleep(K_MSEC(WAIT_POLL_MS));
 	}
 	return rc;
+}
+
+static int aw2_capture(struct scope_frame *f, atomic_val_t gen)
+{
+	struct fpga_trigger trig = {
+		.edge = f->edge, .level = f->level, .hyst = SCOPE_ACQ_HYST,
+		.post = FPGA_CAPTURE_DEPTH - 2 - SCOPE_ACQ_TRIG_INDEX, .decim = f->decim,
+	};
+	struct fpga_afe afe;
+	uint8_t wp;
+
+	scope_acq_afe(0, &afe);
+	int rc = capture(&trig, gen, &wp);
+
+	if (rc == 0) {
+		uint16_t oldest = (wp + trig.post + 2) & (FPGA_CAPTURE_DEPTH - 1);
+
+		rc = fpga_read(FPGA_CAPTURE_BASE + oldest, f->s, sizeof(f->s));
+	}
+	f->mv_per_div = afe.mv_per_div;
+	f->mv_per_div2 = 0;
+	f->ts = a2k_sample_s(f->decim);
+	return rc;
+}
+
+static float aw2_sample_s(uint8_t tb)
+{
+	return a2k_sample_s(a2k_tb_decim(a2k_tb_ns[tb], FPGA_CAPTURE_DEPTH));
+}
+
+static const struct acq_backend acq_aw2 = { .capture = aw2_capture, .sample_s = aw2_sample_s };
+
+/* aw2_gateware answering wins; else the stock V07 design if built in and its ident matches. */
+static const struct acq_backend *pick(void)
+{
+	if (fpga_status()->ok) {
+		return &acq_aw2;
+	}
+#if defined(CONFIG_AW2_STOCK_FPGA)
+	if (stock_fpga_v07()) {
+		return &acq_stock;
+	}
+#endif
+	return NULL;
 }
 
 static void acq_thread(void *a, void *b, void *c)
@@ -173,35 +237,26 @@ static void acq_thread(void *a, void *b, void *c)
 
 	while (true) {
 		k_sem_take(&s_go, K_FOREVER);
-		if (!atomic_get(&s_running) || !fpga_status()->ok) {
+		const struct acq_backend *be = atomic_get(&s_running) ? pick() : NULL;
+
+		if (!be) {
 			continue;
 		}
+		s_be = be;
 		struct fpga_trigger trig;
-		struct fpga_afe afe;
 		atomic_val_t gen = atomic_get(&s_trig_gen);
-		uint8_t wp, tb;
 
-		/* volts need a known V/div: latching relays are unknown until first set */
-		if (fpga_afe_get(0, &afe)) {
-			afe = FPGA_AFE_DEFAULT;
-			if (fpga_afe_apply(0, &afe)) {
-				LOG_WRN("scope_acq: default front end not applied");
-			}
-		}
 		k_mutex_lock(&s_lock, K_FOREVER);
 		trig = s_trig;
-		tb = s_tb;
+		s_work.tb = s_tb;
 		k_mutex_unlock(&s_lock);
-		trig.decim = (uint8_t)a2k_tb_decim(a2k_tb_ns[tb], FPGA_CAPTURE_DEPTH);
-		uint32_t start = (uint32_t)atomic_inc(&s_started) + 1u;
+		s_work.level = trig.level;
+		s_work.edge = trig.edge;
+		s_work.decim = (uint8_t)a2k_tb_decim(a2k_tb_ns[s_work.tb], FPGA_CAPTURE_DEPTH);
+		s_work.start = (uint32_t)atomic_inc(&s_started) + 1u;
 
-		int rc = capture(&trig, gen, &wp);
+		int rc = be->capture(&s_work, gen);
 
-		if (rc == 0) {
-			uint16_t oldest = (wp + trig.post + 2) & (FPGA_CAPTURE_DEPTH - 1);
-
-			rc = fpga_read(FPGA_CAPTURE_BASE + oldest, s_back, sizeof(s_back));
-		}
 		if (rc) {
 			if (rc != -EAGAIN) {
 				LOG_WRN("scope_acq: capture failed rc=%d", rc);
@@ -211,14 +266,8 @@ static void acq_thread(void *a, void *b, void *c)
 			continue;
 		}
 		k_mutex_lock(&s_lock, K_FOREVER);
-		memcpy(s_latest.s, s_back, sizeof(s_back));
-		s_latest.level = trig.level;
-		s_latest.edge = trig.edge;
-		s_latest.tb = tb;
-		s_latest.decim = trig.decim;
-		s_latest.mv_per_div = afe.mv_per_div;
-		s_latest.start = start;
-		s_latest.seq++;
+		s_work.seq = s_latest.seq + 1;
+		s_latest = s_work;
 		k_mutex_unlock(&s_lock);
 	}
 }

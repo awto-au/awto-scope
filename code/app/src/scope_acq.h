@@ -19,9 +19,12 @@ struct scope_frame {
 	uint8_t  level;                        /* trigger level used */
 	uint8_t  edge;                         /* FPGA_EDGE_* used */
 	uint8_t  tb;                           /* timebase step used (a2k_tb_ns index) */
-	uint8_t  decim;                        /* log2 decimation used */
+	uint8_t  decim;                        /* log2 decimation used (aw2 gateware; 0 on V07) */
 	uint16_t mv_per_div;                   /* CH1 V/div used */
-	uint8_t  s[FPGA_CAPTURE_DEPTH];        /* oldest first, trigger at SCOPE_ACQ_TRIG_INDEX */
+	uint16_t mv_per_div2;                  /* CH2 V/div used; 0 = no CH2 data in s2 */
+	float    ts;                           /* seconds per sample */
+	uint8_t  s[FPGA_CAPTURE_DEPTH];        /* CH1, oldest first, trigger at SCOPE_ACQ_TRIG_INDEX */
+	uint8_t  s2[FPGA_CAPTURE_DEPTH];       /* CH2, same time base; valid if mv_per_div2 */
 };
 
 /* Run captures, one per consumed frame, until stopped (the scope screen owns this). */
