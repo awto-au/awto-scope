@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <zephyr/drivers/spi.h>
+#include <a2k_board/spi1.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/shell/shell.h>
 #include "a2k_board/drv.h"
@@ -66,7 +67,7 @@ static int frame(uint8_t cmd, uint16_t addr, const uint8_t *wr, uint8_t *rd, siz
 	const struct spi_buf rb = { .buf = s_rx, .len = HDR_LEN + n };
 	const struct spi_buf_set txs = { .buffers = &tb, .count = 1 };
 	const struct spi_buf_set rxs = { .buffers = &rb, .count = 1 };
-	int rc = spi_transceive_dt(&s_spi, &txs, &rxs);
+	int rc = aw2_spi1_transceive(&s_spi, &txs, &rxs);
 
 	if (rc == 0 && rd) {
 		memcpy(rd, &s_rx[HDR_LEN], n);
@@ -239,7 +240,7 @@ static int cmd_ident(const struct shell *sh, size_t argc, char **argv)
 	const struct spi_buf_set rxs = { .buffers = &rb, .count = 1 };
 
 	k_mutex_lock(&s_lock, K_FOREVER);
-	int rc = spi_transceive_dt(&s_spi, &txs, &rxs);
+	int rc = aw2_spi1_transceive(&s_spi, &txs, &rxs);
 
 	k_mutex_unlock(&s_lock);
 	if (rc) {
