@@ -40,6 +40,10 @@ config AW2_SSPI
     bool "MachXO2 SSPI config port shell (read-only IDs + flash dump); diag builds"
     depends on SPI && SHELL
 
+config AW2_STOCK_FPGA
+    bool "Shell for the Hantek V07 FPGA design (stock SPI protocol); diag builds"
+    depends on SPI && SHELL
+
 config AW2_AWG
     bool "AWG output via FPGA DDS registers"
     depends on AW2_FPGA
