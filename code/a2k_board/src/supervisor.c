@@ -186,6 +186,7 @@ void supervisor_run(void)
 #endif
                 break;
             case MSG_KEYPAD:
+                LOG_INF("key %2u", msg.arg);   /* thread context: logging in the keypad ISR overflowed the ISR stack */
 #if defined(CONFIG_AW2_LCD)
                 a2k_screen_key((uint8_t)msg.arg);
 #endif

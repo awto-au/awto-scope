@@ -18,6 +18,10 @@ LOG_OUTPUT_DEFINE(log_out, out, buf, sizeof(buf));
 static void process(const struct log_backend *const backend, union log_msg_generic *msg)
 {
 	ARG_UNUSED(backend);
+	/* Formatting needs more than the 512 B ISR stack, which borders a heap (awto-2000#264) */
+	if (k_is_in_isr() && aw2_console_log_isr_drop()) {
+		return;
+	}
 	/* IRQs off: the shared line buffer must not be re-entered from an ISR or a preempting thread */
 	unsigned int key = irq_lock();
 
