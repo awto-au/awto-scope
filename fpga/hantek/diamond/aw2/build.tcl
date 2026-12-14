@@ -1,0 +1,28 @@
+# Diamond 3.14 headless aw2 build: diamondc build.tcl  (driver: scripts/run_aw2_diamond_build.py)
+# Env: AW2_OUT (work dir; holds aw2_gateware.v + aw2_pins.lpf from the driver), AW2_BUS_FROM_PLL (0/1)
+set here   [file normalize [file dirname [info script]]]
+set outdir $::env(AW2_OUT)
+file delete -force $outdir/impl $outdir/aw2.ldf $outdir/aw2.sty
+cd $outdir
+
+prj_project new -name aw2 -impl impl -dev LCMXO2-1200HC-4TG100C -synthesis lse
+set fh [open $here/aw2_top.v r]; set text [read $fh]; close $fh
+if {[info exists ::env(AW2_BUS_FROM_PLL)]} {
+    regsub {parameter BUS_FROM_PLL = [01]} $text "parameter BUS_FROM_PLL = $::env(AW2_BUS_FROM_PLL)" text
+}
+set fh [open $outdir/aw2_top.v w]; puts -nonewline $fh $text; close $fh
+prj_src add $outdir/aw2_top.v
+prj_src add $here/spi_frontend_efb.v
+prj_src add $outdir/aw2_gateware.v
+file copy -force $outdir/aw2_pins.lpf $outdir/aw2.lpf   ;# default Logic Preference file
+prj_impl option top aw2_top
+prj_project save
+
+prj_run Synthesis -impl impl -forceAll
+prj_run Translate -impl impl -forceAll
+prj_run Map       -impl impl -forceAll
+prj_run PAR       -impl impl -forceAll
+prj_run Export    -impl impl -forceAll -task Bitgen
+prj_project close
+
+exit

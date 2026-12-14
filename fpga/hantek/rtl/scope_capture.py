@@ -26,7 +26,9 @@ EDGE_RISING, EDGE_FALLING, EDGE_ANY = 0, 1, 2
 class ScopeCapture(Elaboratable):
     LATENCY = 3   # input pair -> ring write (2 compare stages + Schmitt/edge stage)
 
-    def __init__(self, depth=256, sw=8, rd_domain="sync"):
+    def __init__(self, depth=256, sw=8, rd_domain="sync", split_mem=False):
+        # split_mem: one sw-wide memory per slot, plain write enable (Diamond LSE infers EBR from this, not from byte enables)
+        self.split_mem = split_mem
         assert depth & (depth - 1) == 0 and depth >= 4    # power of 2: fill saturates on its top bit
         self.depth = depth
         self.rd_domain = rd_domain
@@ -55,13 +57,21 @@ class ScopeCapture(Elaboratable):
     def elaborate(self, platform):
         m = Module()
         sw, pw = self.sw, self.aw - 1
-        m.submodules.mem = mem = Memory(shape=2 * sw, depth=self.depth // 2, init=[])
-        wrp = mem.write_port(granularity=sw)
-        rdp = mem.read_port(domain=self.rd_domain)
         rd_hi = Signal()
         m.d[self.rd_domain] += rd_hi.eq(self.rd_addr[0])
-        m.d.comb += [rdp.addr.eq(self.rd_addr[1:]),
-                     self.rd_data.eq(Mux(rd_hi, rdp.data[sw:], rdp.data[:sw]))]
+        if self.split_mem:
+            m.submodules.mem_lo = mem_lo = Memory(shape=sw, depth=self.depth // 2, init=[])
+            m.submodules.mem_hi = mem_hi = Memory(shape=sw, depth=self.depth // 2, init=[])
+            wlo, whi = mem_lo.write_port(), mem_hi.write_port()
+            rlo, rhi = mem_lo.read_port(domain=self.rd_domain), mem_hi.read_port(domain=self.rd_domain)
+            m.d.comb += [rlo.addr.eq(self.rd_addr[1:]), rhi.addr.eq(self.rd_addr[1:]),
+                         self.rd_data.eq(Mux(rd_hi, rhi.data, rlo.data))]
+        else:
+            m.submodules.mem = mem = Memory(shape=2 * sw, depth=self.depth // 2, init=[])
+            wrp = mem.write_port(granularity=sw)
+            rdp = mem.read_port(domain=self.rd_domain)
+            m.d.comb += [rdp.addr.eq(self.rd_addr[1:]),
+                         self.rd_data.eq(Mux(rd_hi, rdp.data[sw:], rdp.data[:sw]))]
 
         # ── trigger pipeline ───────────────────────────────────────────────
         # thresholds: registered twice (they change only on a config write), saturated to
@@ -108,8 +118,12 @@ class ScopeCapture(Elaboratable):
         # ── ring write ─────────────────────────────────────────────────────
         wr = Signal(pw)                      # pair address
         en_a = Signal(); en_b = Signal()
-        m.d.comb += [wrp.addr.eq(wr), wrp.data.eq(Cat(a2, b2)),
-                     wrp.en.eq(Cat(en_a & v2, en_b & v2))]
+        if self.split_mem:
+            m.d.comb += [wlo.addr.eq(wr), wlo.data.eq(a2), wlo.en.eq(en_a & v2),
+                         whi.addr.eq(wr), whi.data.eq(b2), whi.en.eq(en_b & v2)]
+        else:
+            m.d.comb += [wrp.addr.eq(wr), wrp.data.eq(Cat(a2, b2)),
+                         wrp.en.eq(Cat(en_a & v2, en_b & v2))]
 
         # Pre-trigger fill hold-off: a trigger counts only once this capture's samples will
         # fill the ring (fill + 1 + post + 1 >= depth). fill_ok is one pair late: conservative.
