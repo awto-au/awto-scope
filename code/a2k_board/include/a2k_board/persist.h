@@ -13,7 +13,7 @@
 #define PERSIST_VER_SCOPE  1
 #define PERSIST_VER_AWG    1
 #define PERSIST_VER_DMM    1
-#define PERSIST_VER_SET    1
+#define PERSIST_VER_SET    2
 
 #define PERSIST_STEPS   10   /* V/div steps per channel, as the stock cal */
 #define PERSIST_DMM_FN  11   /* DMM_FN_COUNT, asserted in persist.c */
@@ -42,7 +42,17 @@ struct persist_settings {
 	uint8_t  afe_flags[2];                 /* bit0 dc, bit1 bw_limit, bit2 gnd */
 	uint16_t afe_mv[2];
 	uint32_t awg_hz;
+	uint8_t  boot_to;                      /* PERSIST_BOOT_*; 0 = default */
+	uint8_t  last_mode;                    /* PERSIST_MODE_*: screen in use at the last change */
 } __packed;
+
+/* boot_to: which screen follows the splash (awto-2000#255). Zero is the default. */
+#define PERSIST_BOOT_COMBINED 0
+#define PERSIST_BOOT_LAST     1
+#define PERSIST_MODE_COMBINED 0
+#define PERSIST_MODE_SCOPE    1
+#define PERSIST_MODE_AWG      2
+#define PERSIST_MODE_DMM      3
 
 /* After calibration_init (stock backup) and fpga_init: read-only scan + load. Never writes. */
 int persist_init(void);
@@ -59,6 +69,18 @@ void persist_arm(void);
 
 /* Setting changed: save ~5 s after the last call. Ignored until armed. */
 void persist_settings_touch(void);
+
+#if defined(CONFIG_AW2_UFM)
+uint8_t persist_boot_get(void);
+void persist_boot_set(uint8_t boot_to);      /* saved ~5 s later */
+uint8_t persist_last_mode_get(void);
+void persist_last_mode_set(uint8_t mode);    /* saved ~5 s later */
+#else
+static inline uint8_t persist_boot_get(void) { return PERSIST_BOOT_COMBINED; }
+static inline void persist_boot_set(uint8_t b) { (void)b; }
+static inline uint8_t persist_last_mode_get(void) { return PERSIST_MODE_COMBINED; }
+static inline void persist_last_mode_set(uint8_t m) { (void)m; }
+#endif
 
 /* Run from a periodic loop (<= 100 ms): saves a debounced settings change. */
 void persist_poll(void);
