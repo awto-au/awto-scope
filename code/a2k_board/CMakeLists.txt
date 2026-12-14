@@ -27,7 +27,7 @@ if(CONFIG_AW2_APM32_96MHZ)
   zephyr_ld_options(-Wl,--wrap=LL_SetFlashLatency)
 endif()
 
-# Optional bitstream linked into flash: .incbin of a raw .bin given at configure time, never in git.
+# Optional bitstream linked into flash: .incbin of the whole Diamond .bit given at configure time, never in git.
 if(CONFIG_AW2_FPGA_LOAD)
   if(AW2_FPGA_IMAGE_PATH)
     set(_fpga_img ${AW2_FPGA_IMAGE_PATH})

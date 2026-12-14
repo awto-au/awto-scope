@@ -71,7 +71,7 @@ FRAMES(X_CHK)
 #define ENABLE_POLLS     8
 #define ERASE_WAIT_US    180
 #define ERASE_LIMIT_US   250
-#define BURST_DONE_LIMIT_US 250
+#define BURST_DONE_LIMIT_US 1125   /* no spec figure: 1.25 x first DONE read on the bench, awto-2000#257 */
 #define REFRESH_WAIT_US  1710
 #define REFRESH_LIMIT_US 2375
 
@@ -212,7 +212,7 @@ static const struct { uint32_t len, crc; } s_img_hdr = { AW2_FPGA_IMAGE_LEN, AW2
 static int load_sram(const struct shell *sh)
 {
 #ifndef AW2_FPGA_IMAGE_FILE
-	shell_error(sh, "fpga: no image linked; build with -DAW2_FPGA_IMAGE_PATH=<raw .bin>");
+	shell_error(sh, "fpga: no image linked; build with -DAW2_FPGA_IMAGE_PATH=<Diamond .bit>");
 	return -ENOENT;
 #else
 	const uint32_t t_all = k_cycle_get_32();
@@ -253,7 +253,7 @@ static int load_sram(const struct shell *sh)
 	if (rc) {
 		goto fail;
 	}
-	/* LSC_BITSTREAM_BURST + whole image under one SN assertion, TX straight from flash */
+	/* LSC_BITSTREAM_BURST + whole Diamond .bit (header included: stripped stream aborts, awto-2000#257) */
 	const struct spi_buf tb[2] = {
 		{ .buf = (void *)s_frames[F_BURST].b, .len = s_frames[F_BURST].len },
 		{ .buf = (void *)aw2_fpga_image, .len = s_img_hdr.len },

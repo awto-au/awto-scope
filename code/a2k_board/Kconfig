@@ -46,10 +46,10 @@ config AW2_FPGA_LOAD
     select CRC
     help
       Opcode whitelist, no flash/UFM/Feature Row writes. Image for `fpga load sram --yes`
-      is build-time input only: -DAW2_FPGA_IMAGE_PATH=<raw .bin> (never committed).
+      is build-time input only: -DAW2_FPGA_IMAGE_PATH=<Diamond .bit> (never committed).
 
 config AW2_FPGA_IMAGE_PATH
-    string "Raw MachXO2 bitstream linked into MCU flash (alternative to -DAW2_FPGA_IMAGE_PATH)"
+    string "Whole Diamond .bit (with header) linked into MCU flash (alternative to -DAW2_FPGA_IMAGE_PATH)"
     depends on AW2_FPGA_LOAD
     default ""
 
