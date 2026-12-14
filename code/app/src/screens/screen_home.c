@@ -87,7 +87,7 @@ static void styles_init(void)
 	lv_style_set_text_color(&st_on, lv_color_black());
 	lv_style_init(&st_off);
 	lv_style_set_bg_color(&st_off, lv_color_make(0x30, 0x30, 0x30));
-	lv_style_set_text_color(&st_off, lv_color_make(0xA0, 0xA0, 0xA0));
+	lv_style_set_text_color(&st_off, lv_color_white());
 	lv_style_init(&st_unk);
 	lv_style_set_bg_color(&st_unk, lv_color_make(0x60, 0x40, 0x00));
 	lv_style_set_text_color(&st_unk, lv_color_white());
@@ -124,7 +124,7 @@ static void diag_log_build(lv_obj_t *scr, int y)
 {
 	s_log = lv_label_create(scr);
 	lv_obj_set_style_text_font(s_log, &lv_font_unscii_8, LV_PART_MAIN);
-	lv_obj_set_style_text_color(s_log, lv_color_make(0xC0, 0xC0, 0xC0), LV_PART_MAIN);
+	lv_obj_set_style_text_color(s_log, lv_color_white(), LV_PART_MAIN);
 	lv_obj_set_pos(s_log, 0, y);
 	lv_obj_set_size(s_log, LV_HOR_RES, LV_VER_RES - y);
 	lv_label_set_long_mode(s_log, LV_LABEL_LONG_CLIP);
@@ -231,7 +231,7 @@ static void home_enter(void *ctx)
 
 		lv_label_set_text_static(n, s_row_name[i]);
 		lv_obj_set_style_text_font(n, ROW_FONT, LV_PART_MAIN);
-		lv_obj_set_style_text_color(n, lv_color_make(0x80, 0x80, 0x80), LV_PART_MAIN);
+		lv_obj_set_style_text_color(n, lv_color_white(), LV_PART_MAIN);
 		lv_obj_set_pos(n, 4, y);
 		s_vlbl[i] = lv_label_create(s_scr);
 		lv_obj_set_style_text_color(s_vlbl[i], lv_color_white(), LV_PART_MAIN);
