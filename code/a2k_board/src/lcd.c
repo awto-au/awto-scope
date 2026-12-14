@@ -7,6 +7,7 @@
 #include <zephyr/logging/log.h>
 #include <zephyr/shell/shell.h>
 #include <stdlib.h>
+#include <string.h>
 #include <soc.h>
 #include "a2k_board/drv.h"
 #include "a2k_board/supervisor.h"
@@ -24,6 +25,30 @@ static a2k_drv_t s_status = { .name = "lcd" };
 
 static inline void lcd_cmd(uint8_t cmd)  { *LCD_CMD_ADDR  = cmd; }
 static inline void lcd_dat(uint16_t dat) { *LCD_DATA_ADDR = dat; }
+
+/* Polled pixel pushes: 16-bit stores, 8x unrolled (the loop branch costs flash wait states).
+ * 32-bit stores lose pixels at the fast write timing (awto-2000#229). */
+static void lcd_push_fill(uint32_t n, uint16_t c)
+{
+	for (; n >= 8; n -= 8) {
+		lcd_dat(c); lcd_dat(c); lcd_dat(c); lcd_dat(c);
+		lcd_dat(c); lcd_dat(c); lcd_dat(c); lcd_dat(c);
+	}
+	while (n--) {
+		lcd_dat(c);
+	}
+}
+
+static void lcd_push_buf(const uint16_t *p, uint32_t n)
+{
+	for (; n >= 8; n -= 8, p += 8) {
+		lcd_dat(p[0]); lcd_dat(p[1]); lcd_dat(p[2]); lcd_dat(p[3]);
+		lcd_dat(p[4]); lcd_dat(p[5]); lcd_dat(p[6]); lcd_dat(p[7]);
+	}
+	while (n--) {
+		lcd_dat(*p++);
+	}
+}
 
 /* F1 CRL/CRH nibble: MODE=11 (50 MHz) with CNF=00 push-pull out, or CNF=10 AF push-pull */
 #define PIN_OUT_PP 0x3u
@@ -139,120 +164,113 @@ static void lcd_set_window(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1)
 }
 
 /* ---- Transfer path selection --------------------------------------------
- * The caller (lcd_fill_rect, lcd_blit) does NOT choose polled vs DMA.
- * The IO layer decides based on pixel count vs LCD_DMA_MINPX threshold.
- *
- * Pattern from awto-l8 lcdts_io_xpt2046_spi_hal.c:
- *   DMA_MINSIZE = 16 — below this the DMA setup cost exceeds the transfer time.
- *   Above it, DMA frees the CPU during the transfer.
- *
- * For FSMC (memory-mapped, no SPI DMA request line): DMA1 M2M mode writes from
- * a const-colour SRAM word to LCD_DATA_ADDR repeatedly. Same threshold applies.
- * Threshold is calibrated by lcd_transfer_bench() on first boot under LCD_DEBUG.
+ * FSMC has no DMA request line: DMA2 runs M2M into the LCD data window, which acts
+ * as a FIFO (the panel auto-advances its GRAM cursor). Below LCD_DMA_MINPX the
+ * setup cost exceeds the transfer; polled wins. Crossover: lcd_transfer_bench().
  */
-#define LCD_DMA_MINPX  16   /* pixels: below this, polled is faster */
+#define LCD_DMA_MINPX  16
 
-#if defined(CONFIG_AW2_LCD_DEBUG) || (defined(CONFIG_DMA) && defined(CONFIG_AW2_HW_VALIDATED))
+#if defined(CONFIG_AW2_LCD_DEBUG)
 static void lcd_fill_polled(uint32_t n, uint16_t colour)
 {
-	while (n--) { lcd_dat(colour); }
+	lcd_push_fill(n, colour);
 }
 #endif
 
-#if defined(CONFIG_DMA) && defined(CONFIG_AW2_HW_VALIDATED)
+#if defined(CONFIG_AW2_LCD_DMA)
 #include <zephyr/drivers/dma.h>
+
+/* DMA2 Ch1, as stock fw_dma_blit (DMA1 Ch1 is ADC1's request line). v2bis numbers from 1. */
+#define LCD_DMA_CH      1
+/* driver caps block_size at 0xFFFF bytes: the chunk loop splits longer runs */
+
 static K_SEM_DEFINE(s_dma_done, 0, 1);
+static volatile int s_dma_status;
 
 static void dma_cb(const struct device *dev, void *user_data, uint32_t channel, int status)
 {
 	ARG_UNUSED(dev); ARG_UNUSED(user_data); ARG_UNUSED(channel);
+	s_dma_status = status;
 	k_sem_give(&s_dma_done);
+}
+
+/* Push n units of `unit` bytes to the LCD data window; src_inc=false repeats *src.
+ * Callers use unit 2: a 4-byte unit splits into back-to-back writes that lose pixels (#229). */
+static int lcd_dma_xfer(const void *src, uint32_t n, uint8_t unit, bool src_inc)
+{
+	const struct device *dma = DEVICE_DT_GET(DT_NODELABEL(dma2));
+	struct dma_config cfg = {
+		.channel_direction    = MEMORY_TO_MEMORY,
+		.source_data_size     = unit,
+		.dest_data_size       = unit,
+		.source_burst_length  = 1,
+		.dest_burst_length    = 1,
+		.dma_callback         = dma_cb,
+		.complete_callback_en = 0,
+		.block_count          = 1,
+	};
+
+	while (n) {
+		uint32_t chunk = MIN(n, 0xFFFFu / unit);
+		struct dma_block_config blk = {
+			.source_address  = (uint32_t)src,
+			.dest_address    = (uint32_t)LCD_DATA_ADDR,
+			.block_size      = chunk * unit,
+			.source_addr_adj = src_inc ? DMA_ADDR_ADJ_INCREMENT : DMA_ADDR_ADJ_NO_CHANGE,
+			.dest_addr_adj   = DMA_ADDR_ADJ_NO_CHANGE,
+		};
+		cfg.head_block = &blk;
+		k_sem_reset(&s_dma_done);
+		int rc = dma_config(dma, LCD_DMA_CH, &cfg);
+
+		if (rc == 0) {
+			rc = dma_start(dma, LCD_DMA_CH);
+		}
+		if (rc) {
+			LOG_ERR("lcd dma: config/start rc %d", rc);
+			return rc;
+		}
+		/* worst case 158 ns/px (slowest bench FSMC timing, awto-2000#229) x1.25 = 0.2 us/px,
+		 * + 1 tick (100 us) of K_USEC rounding. Expiry: stop the channel, log, give up. */
+		uint32_t px = chunk * unit / 2U, limit_us = px / 5U + 100U;
+
+		if (k_sem_take(&s_dma_done, K_USEC(limit_us)) != 0) {
+			dma_stop(dma, LCD_DMA_CH);
+			LOG_ERR("lcd dma: %u px not done in %u us", px, limit_us);
+			return -ETIMEDOUT;
+		}
+		dma_stop(dma, LCD_DMA_CH);
+		if (s_dma_status < 0) {
+			LOG_ERR("lcd dma: transfer error %d", s_dma_status);
+			return s_dma_status;
+		}
+		if (src_inc) {
+			src = (const uint8_t *)src + chunk * unit;
+		}
+		n -= chunk;
+	}
+	return 0;
 }
 
 static void lcd_fill_dma(uint32_t n, uint16_t colour)
 {
-	/* DMA1 M2M: constant SRAM source → LCD_DATA_ADDR (FSMC data window).
-	 * Source address held fixed (circular fill), dest fixed (always same FSMC reg).
-	 * DMA1 Ch1 used for M2M on STM32F103 (no peripheral request needed). */
-	static uint16_t s_colour;
+	static uint16_t s_colour;   /* static: DMA source must outlive this frame */
+
 	s_colour = colour;
-	const struct device *dma = DEVICE_DT_GET(DT_NODELABEL(dma1));
-	struct dma_config cfg = {
-		.channel_direction   = MEMORY_TO_MEMORY,
-		.source_data_size    = 2,
-		.dest_data_size      = 2,
-		.source_burst_length = 1,
-		.dest_burst_length   = 1,
-		.dma_callback        = dma_cb,
-		.complete_callback_en = 1,
-	};
-	/* DMA NDTR max = 65535 per transfer — chunk if n > 65535 */
-	while (n) {
-		uint16_t chunk = (n > 65535) ? 65535 : (uint16_t)n;
-		struct dma_block_config blk = {
-			.source_address    = (uint32_t)&s_colour,
-			.dest_address      = (uint32_t)LCD_DATA_ADDR,
-			.block_size        = (uint32_t)chunk * 2,
-			.source_addr_adj   = DMA_ADDR_ADJ_NO_CHANGE,
-			.dest_addr_adj     = DMA_ADDR_ADJ_NO_CHANGE,
-		};
-		cfg.head_block = &blk;
-		dma_config(dma, 0, &cfg);
-		k_sem_reset(&s_dma_done);
-		dma_start(dma, 0);
-		k_sem_take(&s_dma_done, K_FOREVER);
-		n -= chunk;
-	}
+	(void)lcd_dma_xfer(&s_colour, n, 2, false);
 }
 
-/*
- * lcd_blit_dma — issue #125: DMA1 M2M flush of a real (varying-pixel) LVGL
- * partial render buffer, as opposed to lcd_fill_dma()'s constant-colour fill.
- * Source address INCREMENTS through the caller's buffer; dest stays fixed at
- * the FSMC data register (peripheral behaves like a FIFO — every 16-bit write
- * lands on the current window pixel and auto-advances the ILI9341's internal
- * GRAM cursor, so the MCU-side dest address never needs to move).
- *
- * DMA1 NDTR max = 65535 transfers; a full LV_Z_VDB_SIZE partial buffer
- * (~4600 px, see prj.conf comment) is always under that ceiling in one shot,
- * but chunk defensively anyway in case a caller ever passes a bigger blit.
- */
+/* 16-bit units only: 32-bit writes lose pixels at the fast write timing (awto-2000#229) */
 static void lcd_blit_dma(const uint16_t *src, uint32_t n)
 {
-	const struct device *dma = DEVICE_DT_GET(DT_NODELABEL(dma1));
-	struct dma_config cfg = {
-		.channel_direction   = MEMORY_TO_MEMORY,
-		.source_data_size    = 2,
-		.dest_data_size      = 2,
-		.source_burst_length = 1,
-		.dest_burst_length   = 1,
-		.dma_callback        = dma_cb,
-		.complete_callback_en = 1,
-	};
-	while (n) {
-		uint16_t chunk = (n > 65535) ? 65535 : (uint16_t)n;
-		struct dma_block_config blk = {
-			.source_address  = (uint32_t)src,
-			.dest_address    = (uint32_t)LCD_DATA_ADDR,
-			.block_size      = (uint32_t)chunk * 2,
-			.source_addr_adj = DMA_ADDR_ADJ_INCREMENT,
-			.dest_addr_adj   = DMA_ADDR_ADJ_NO_CHANGE,
-		};
-		cfg.head_block = &blk;
-		dma_config(dma, 0, &cfg);
-		k_sem_reset(&s_dma_done);
-		dma_start(dma, 0);
-		k_sem_take(&s_dma_done, K_FOREVER);
-		src += chunk;
-		n   -= chunk;
-	}
+	(void)lcd_dma_xfer(src, n, 2, true);
 }
-#endif /* CONFIG_DMA && CONFIG_AW2_HW_VALIDATED */
+#endif /* CONFIG_AW2_LCD_DMA */
 
-#if defined(CONFIG_AW2_LCD_DEBUG) || (defined(CONFIG_DMA) && defined(CONFIG_AW2_HW_VALIDATED))
+#if defined(CONFIG_AW2_LCD_DEBUG)
 static void lcd_fill_pixels(uint32_t n, uint16_t colour)
 {
-#if defined(CONFIG_DMA) && defined(CONFIG_AW2_HW_VALIDATED)
+#if defined(CONFIG_AW2_LCD_DMA)
 	if (n >= LCD_DMA_MINPX) {
 		lcd_fill_dma(n, colour);
 		return;
@@ -289,22 +307,19 @@ static int zd_write(const struct device *dev, const uint16_t x, const uint16_t y
 		 * buffer (~4600px/9KB, LV_Z_VDB_SIZE=6 in prj.conf), tightly
 		 * packed since LVGL's own draw buffer has no row padding. */
 		uint32_t n = (uint32_t)w * h;
-#if defined(CONFIG_DMA) && defined(CONFIG_AW2_HW_VALIDATED)
+#if defined(CONFIG_AW2_LCD_DMA)
 		if (n >= LCD_DMA_MINPX) {
 			lcd_blit_dma(p, n);
 		} else {
-			while (n--) { lcd_dat(*p++); }
+			lcd_push_buf(p, n);
 		}
 #else
-		/* Renode / not-yet-hardware-validated: polled path only. */
-		while (n--) { lcd_dat(*p++); }
+		lcd_push_buf(p, n);
 #endif
 	} else {
 		/* Stride-aligned rows — skip padding between rows */
 		for (uint16_t row = 0; row < h; row++) {
-			for (uint16_t col = 0; col < w; col++) {
-				lcd_dat(p[col]);
-			}
+			lcd_push_buf(p, w);
 			p += pitch;
 		}
 	}
@@ -419,6 +434,9 @@ static int lcd_hw_init(void)
 	}
 
 	s_status.ok = true;
+	/* GRAM survives an MCU reset; LVGL only paints what it draws, so clear stale pixels */
+	lcd_set_window(0, 0, LCD_W - 1, LCD_H - 1);
+	lcd_push_fill((uint32_t)LCD_W * LCD_H, 0x0000);
 
 #if defined(CONFIG_AW2_LCD_DEBUG)
 	lcd_color_test();
@@ -471,7 +489,7 @@ static void lcd_transfer_bench(void)
 		t1 = k_cycle_get_32();
 		cy_polled = (t1 - t0) / BENCH_ITERS;
 
-#if defined(CONFIG_DMA) && defined(CONFIG_AW2_HW_VALIDATED)
+#if defined(CONFIG_AW2_LCD_DMA)
 		lcd_set_window(0, LCD_H - 1, n - 1, LCD_H - 1);
 		t0 = k_cycle_get_32();
 		for (int r = 0; r < BENCH_ITERS; r++) { lcd_fill_dma(n, colour); }
@@ -498,9 +516,7 @@ const a2k_drv_t *lcd_status(void) { return &s_status; }
 static void sh_fill(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t c)
 {
 	lcd_set_window(x, y, x + w - 1, y + h - 1);
-	for (uint32_t n = (uint32_t)w * h; n; n--) {
-		lcd_dat(c);
-	}
+	lcd_push_fill((uint32_t)w * h, c);
 }
 
 static int cmd_lcd_test(const struct shell *sh, size_t argc, char **argv)
@@ -554,23 +570,41 @@ static int cmd_lcd_timing(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
-/* `lcd bench`: 8 full-screen polled fills (alternating colours), time per frame. */
+/* `lcd bench [poll|pblit|dma|blit]`: 8 full-screen writes, time per frame.
+ * poll/dma = constant-colour fills; pblit/blit = from flash (incrementing source, the LVGL path). */
 static int cmd_lcd_bench(const struct shell *sh, size_t argc, char **argv)
 {
-	ARG_UNUSED(argc); ARG_UNUSED(argv);
 	static const uint16_t cols[] = { 0xF800, 0x07E0, 0x001F, 0xFFFF };
+	const char *mode = (argc > 1) ? argv[1] : "poll";
 	const uint32_t frames = 8, px = (uint32_t)LCD_W * LCD_H;
 	uint32_t t0 = k_cycle_get_32();
 
 	for (uint32_t f = 0; f < frames; f++) {
-		sh_fill(0, 0, LCD_W, LCD_H, cols[f % ARRAY_SIZE(cols)]);
+		if (strcmp(mode, "poll") == 0) {
+			sh_fill(0, 0, LCD_W, LCD_H, cols[f % ARRAY_SIZE(cols)]);
+		} else if (strcmp(mode, "pblit") == 0) {
+			lcd_set_window(0, 0, LCD_W - 1, LCD_H - 1);
+			lcd_push_buf((const uint16_t *)DT_REG_ADDR(DT_CHOSEN(zephyr_flash)), px);
+#if defined(CONFIG_AW2_LCD_DMA)
+		} else if (strcmp(mode, "dma") == 0) {
+			lcd_set_window(0, 0, LCD_W - 1, LCD_H - 1);
+			lcd_fill_dma(px, cols[f % ARRAY_SIZE(cols)]);
+		} else if (strcmp(mode, "blit") == 0) {
+			lcd_set_window(0, 0, LCD_W - 1, LCD_H - 1);
+			lcd_blit_dma((const uint16_t *)DT_REG_ADDR(DT_CHOSEN(zephyr_flash)), px);
+#endif
+		} else {
+			shell_error(sh, "usage: lcd bench [poll|pblit|dma|blit]");
+			return -EINVAL;
+		}
 	}
 	uint32_t cy = k_cycle_get_32() - t0;
 	uint32_t us = (uint32_t)((uint64_t)cy * 1000000U / sys_clock_hw_cycles_per_sec());
 
-	shell_print(sh, "lcd bench: %u us/frame, %u ns/pixel, %u Mpx/s",
+	shell_print(sh, "lcd bench %s: %u us/frame, %u ns/pixel, %u Mpx/s", mode,
 		    us / frames, (uint32_t)((uint64_t)us * 1000U / (frames * px)),
 		    (uint32_t)((uint64_t)frames * px / us));
+	sh_fill(0, 0, LCD_W, LCD_H, 0x0000);   /* blit modes leave flash bytes on screen */
 	return 0;
 }
 
@@ -578,7 +612,7 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sub_lcd,
 	SHELL_CMD(test, NULL, "draw corner test pattern", cmd_lcd_test),
 	SHELL_CMD(madctl, NULL, "set MADCTL <hex>", cmd_lcd_madctl),
 	SHELL_CMD(timing, NULL, "FSMC write timing [<addset> <datast>]", cmd_lcd_timing),
-	SHELL_CMD(bench, NULL, "time 8 full-screen fills", cmd_lcd_bench),
+	SHELL_CMD(bench, NULL, "time 8 full-screen writes [poll|pblit|dma|blit]", cmd_lcd_bench),
 	SHELL_SUBCMD_SET_END);
 SHELL_CMD_REGISTER(lcd, &sub_lcd, "LCD bring-up", cmd_lcd_test);
 #endif /* CONFIG_AW2_LCD */
