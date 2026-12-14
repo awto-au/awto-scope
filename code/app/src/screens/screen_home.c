@@ -24,7 +24,7 @@ static const char *const s_row_name[N_ROWS] = {
 	"DMM", "CH1/CH2", "AWG", "Battery", "FPGA", "Firmware", "Cal/SN", "MCU",
 };
 #define VAL_LEN 40
-static char s_val[N_ROWS][VAL_LEN];
+static char (*s_val)[VAL_LEN];   /* heap-allocated while the screen is open */
 static lv_obj_t *s_scr, *s_vlbl[N_ROWS];
 static int64_t s_next;
 
@@ -63,7 +63,8 @@ static const struct {
 static lv_obj_t *s_tag[N_TAGS], *s_log;
 static lv_style_t st_tag, st_on, st_off, st_unk;
 static char s_fpga_tag[12];
-static char s_text[DIAG_LOG_LINES * (DIAG_LOG_COLS + 1) + 1];
+#define S_TEXT_LEN (DIAG_LOG_LINES * (DIAG_LOG_COLS + 1) + 1)
+static char *s_text;   /* heap-allocated while the screen is open */
 static uint32_t s_seq;
 static int s_log_lines;   /* lines that fit under the summary */
 static uint8_t s_ident[8];
@@ -148,7 +149,7 @@ static void diag_refresh(void)
 	tag_set(N_TAGS - 1, st < 0 ? -1 : 0);
 
 	/* newest lines at the bottom: the label clips, so show only the tail that fits */
-	uint32_t seq = diag_log_copy(s_text, sizeof(s_text));
+	uint32_t seq = diag_log_copy(s_text, S_TEXT_LEN);
 
 	if (seq != s_seq) {
 		const char *tail = s_text + strlen(s_text);
@@ -221,6 +222,10 @@ static void home_enter(void *ctx)
 	int y = 2;
 
 	ARG_UNUSED(ctx);
+	s_val = lv_malloc_zeroed(N_ROWS * VAL_LEN);
+#if defined(CONFIG_AW2_STOCK_FPGA)
+	s_text = lv_malloc_zeroed(S_TEXT_LEN);
+#endif
 	s_scr = lv_obj_create(NULL);
 	lv_obj_set_style_bg_color(s_scr, lv_color_black(), LV_PART_MAIN);
 #if defined(CONFIG_AW2_STOCK_FPGA)
@@ -253,6 +258,12 @@ static void home_exit(void *ctx)
 	if (s_scr) {
 		lv_obj_delete(s_scr);
 		s_scr = NULL;
+		lv_free(s_val);
+		s_val = NULL;
+#if defined(CONFIG_AW2_STOCK_FPGA)
+		lv_free(s_text);
+		s_text = NULL;
+#endif
 	}
 }
 

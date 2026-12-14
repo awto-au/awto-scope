@@ -11,6 +11,14 @@
 #include "a2k_board/fpga.h"
 #include "a2k_board/stock_dfu.h"
 
+#if !USE_FULL_ERROR_LIST
+/* codes the app pushes that the library's minimal list omits (values from scpi/error.h) */
+#define SCPI_ERROR_DATA_OUT_OF_RANGE         (-222)
+#define SCPI_ERROR_HEADER_SUFFIX_OUTOFRANGE  (-114)
+#define SCPI_ERROR_HARDWARE_ERROR            (-240)
+#define SCPI_ERROR_DATA_CORRUPT              (-230)
+#endif
+
 #define RIGOL_INVALID 9.9e37f  /* Rigol's "measurement not available" value */
 #define TRIG_LEVEL_DEFAULT 128u
 

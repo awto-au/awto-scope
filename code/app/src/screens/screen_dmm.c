@@ -39,7 +39,7 @@ static const struct theme {
 	/* dark: all text bright on black (Dan, 2026-12-14) */
 	{ LV_COLOR_MAKE(0x00, 0x00, 0x00), LV_COLOR_MAKE(0x18, 0x18, 0x18), LV_COLOR_MAKE(0x50, 0x50, 0x50),
 	  LV_COLOR_MAKE(0xFF, 0xFF, 0xFF), LV_COLOR_MAKE(0xFF, 0xFF, 0xFF),
-	  LV_COLOR_MAKE(0x40, 0xFF, 0x60), LV_COLOR_MAKE(0x30, 0x30, 0x30) },
+	  LV_COLOR_MAKE(0x40, 0xFF, 0x60), LV_COLOR_MAKE(0x08, 0x08, 0x08) },
 	/* light */
 	{ LV_COLOR_MAKE(0xFF, 0xFF, 0xFF), LV_COLOR_MAKE(0xD8, 0xD8, 0xD8), LV_COLOR_MAKE(0x90, 0x90, 0x90),
 	  LV_COLOR_MAKE(0x00, 0x00, 0x00), LV_COLOR_MAKE(0x00, 0x00, 0x00),
@@ -105,9 +105,20 @@ static int64_t pow10i(int e)
 	return v;
 }
 
+/* 10^e exactly (pow() would pull in ~2.7 KB of libm) */
+static double scale10(int e)
+{
+	double v = 1.0;
+
+	for (int n = e < 0 ? -e : e; n > 0; n--) {
+		v *= 10.0;
+	}
+	return e < 0 ? 1.0 / v : v;
+}
+
 /* reading -> base units, and back to a count at the reading's own resolution */
-static double to_val(const struct dmm_reading *r) { return r->count * pow(10, r->exp10); }
-static int64_t to_count(double v, const struct dmm_reading *r) { return llround(v / pow(10, r->exp10)); }
+static double to_val(const struct dmm_reading *r) { return r->count * scale10(r->exp10); }
+static int64_t to_count(double v, const struct dmm_reading *r) { return llround(v / scale10(r->exp10)); }
 
 static const char *prefix(int8_t e)
 {
@@ -176,6 +187,8 @@ void screen_dmm_enter(void *ctx)
 	lv_obj_set_style_radius(s_bar, 0, LV_PART_MAIN);
 	lv_obj_set_style_radius(s_bar, 0, LV_PART_INDICATOR);
 	lv_obj_set_style_bg_color(s_bar, T->track, LV_PART_MAIN);
+	lv_obj_set_style_bg_opa(s_bar, LV_OPA_COVER, LV_PART_MAIN);
+	lv_obj_set_style_bg_opa(s_bar, LV_OPA_COVER, LV_PART_INDICATOR);
 	lv_obj_set_style_bg_color(s_bar, T->value, LV_PART_INDICATOR);
 	s_minmax = label(s_scr, T->text, LV_ALIGN_TOP_LEFT, 10, BARG_Y + 12, "");   /* MIN, left */
 	s_maxl = label(s_scr, T->text, LV_ALIGN_TOP_RIGHT, -10, BARG_Y + 12, "");    /* MAX, right */
