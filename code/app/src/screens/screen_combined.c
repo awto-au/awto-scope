@@ -55,6 +55,7 @@
 #define C_RED_TX lv_color_make(0xFF, 0xC8, 0xC8)
 
 LV_FONT_DECLARE(font_dmm_band);
+LV_FONT_DECLARE(font_dmm_unit);   /* Noto Condensed Bold 28, unit characters only */
 extern const lv_image_dsc_t grid_cell;
 extern const char font_dmm_band_chars[];
 extern const uint8_t font_dmm_band_strips;
@@ -162,7 +163,7 @@ static lv_obj_t *line(lv_obj_t *p, lv_point_precise_t *pts, int n, lv_color_t c)
 static lv_obj_t *marker(const char *name, lv_color_t c)
 {
 	lv_obj_t *m = rect(s_scr, 0, 0, 10, 12, c);
-	lv_obj_t *l = label(m, &lv_font_montserrat_10, lv_color_black(), 2, 0);
+	lv_obj_t *l = label(m, &lv_font_montserrat_14, lv_color_black(), 2, 0);
 
 	lv_label_set_text_static(l, name);
 	lv_obj_set_hidden(m, true);
@@ -302,22 +303,22 @@ void screen_combined_enter(void *ctx)
 	/* status bar */
 	rect(s_scr, 0, 0, SCR_W, BAR_H, C_BAR);
 	rect(s_scr, 0, BAR_H, SCR_W, 2, C_SEP);
-	s_vdiv1 = label(s_scr, &lv_font_montserrat_12, C_CH1, 4, 2);
-	s_vdiv2 = label(s_scr, &lv_font_montserrat_12, C_CH2, 76, 2);
-	s_tb = label(s_scr, &lv_font_montserrat_12, lv_color_white(), 140, 2);
-	s_tinfo = label(s_scr, &lv_font_montserrat_12, C_TRIG, 218, 2);
-	s_run = label(s_scr, &lv_font_montserrat_12, C_CH2, 270, 2);
+	s_vdiv1 = label(s_scr, &lv_font_montserrat_14, C_CH1, 4, 1);
+	s_vdiv2 = label(s_scr, &lv_font_montserrat_14, C_CH2, 68, 1);
+	s_tb = label(s_scr, &lv_font_montserrat_14, lv_color_white(), 126, 1);
+	s_tinfo = label(s_scr, &lv_font_montserrat_14, C_TRIG, 196, 1);
+	s_run = label(s_scr, &lv_font_montserrat_14, C_CH2, 258, 1);
 
 	/* DMM band */
 	s_band = rect(s_scr, 0, BAND_Y, SCR_W, BAND_H, C_BG);
-	s_tag1 = label(s_scr, &lv_font_montserrat_10, C_DIM, 6, BAND_Y + 2);
-	s_tag2 = label(s_scr, &lv_font_montserrat_12, C_DIM, 6, BAND_Y + 15);
-	s_tag3 = label(s_scr, &lv_font_montserrat_10, C_DIM, 6, BAND_Y + 31);
+	s_tag1 = label(s_scr, &lv_font_montserrat_14, C_DIM, 6, BAND_Y + 2);
+	s_tag2 = label(s_scr, &lv_font_montserrat_14, C_DIM, 6, BAND_Y + 15);
+	s_tag3 = label(s_scr, &lv_font_montserrat_14, C_DIM, 6, BAND_Y + 31);
 	lv_label_set_text_static(s_tag1, "DMM");
 	for (int i = 0; i < VAL_CH; i++) {
 		s_ch[i] = label(s_scr, &font_dmm_band, lv_color_white(), 0, DIGIT_Y);
 	}
-	s_unit = label(s_scr, &lv_font_montserrat_28, lv_color_white(), UNIT_X, BAND_Y);
+	s_unit = label(s_scr, &font_dmm_unit, lv_color_white(), UNIT_X, BAND_Y - 5);
 	rect(s_scr, 0, BAND_Y + BAND_H, SCR_W, 1, C_SEP);
 
 	/* shared graticule */
@@ -348,7 +349,7 @@ void screen_combined_enter(void *ctx)
 	s_trace_awg = line(s_grat, s_apts, AWG_PTS, C_AWG);
 	lv_obj_set_hidden(s_trace_awg, true);
 #endif
-	s_trig = label(s_grat, &lv_font_montserrat_12, C_TRIG, 2, 0);
+	s_trig = label(s_grat, &lv_font_montserrat_14, C_TRIG, 2, 0);
 	lv_label_set_text_static(s_trig, "T");
 	s_mk1 = marker("1", C_CH1);
 	s_mkA = marker("A", C_AWG);
@@ -358,13 +359,13 @@ void screen_combined_enter(void *ctx)
 	rect(s_scr, 0, MEAS_Y - 2, SCR_W, 2, C_SEP);
 	rect(s_scr, 0, MEAS_Y, SCR_W, SCR_H - MEAS_Y, C_BAR);
 	for (int i = 0; i < 3; i++) {
-		s_meas[i] = label(s_scr, &lv_font_montserrat_10, i == 0 ? C_CH1 : i == 1 ? C_CH2 : C_AWG,
-				  4 + i * COL_W, MEAS_Y + 3);
+		s_meas[i] = label(s_scr, &lv_font_montserrat_14, i == 0 ? C_CH1 : i == 1 ? C_CH2 : C_AWG,
+				  4 + i * COL_W, MEAS_Y - 2);
 		lv_obj_set_width(s_meas[i], COL_W);
 		lv_label_set_long_mode(s_meas[i], LV_LABEL_LONG_CLIP);
 	}
-	lv_label_set_text(s_meas[0], "CH1 pp ---\nwaiting for trigger");
-	lv_label_set_text(s_meas[1], "CH2 --\nno capture path");
+	lv_label_set_text(s_meas[0], "CH1 pp ---\nwaiting");
+	lv_label_set_text(s_meas[1], "CH2 --\nno capture");
 	lv_label_set_text(s_meas[2], "AWG --");
 
 	s_seen = 0;
@@ -547,18 +548,17 @@ static void show_meas(void)
 	a2k_measure_t m;
 	float vpc = a2k_volts_per_code(s_frame->mv_per_div);
 	float ts = a2k_sample_s(s_frame->decim);
-	char pp[12], rms[12], f[12] = "---", b[56];
+	char pp[12], f[12] = "---", b[56];
 
 	a2k_measure(s_frame->s, FPGA_CAPTURE_DEPTH, &m);
 	a2k_fmt_si(pp, sizeof(pp), m.pp * vpc, "V");
-	a2k_fmt_si(rms, sizeof(rms), m.ac_rms * vpc, "V");
 	if (m.period_valid) {
 		a2k_fmt_si(f, sizeof(f), 1.0f / (m.period_samples * ts), "Hz");
 	}
 	if (m.level_valid) {
-		snprintf(b, sizeof(b), "CH1 pp %s\nrms %s %s", pp, rms, f);
+		snprintf(b, sizeof(b), "CH1 pp %s\nf %s", pp, f);
 	} else {
-		snprintf(b, sizeof(b), "CH1 pp %s\nrms %s flat", pp, rms);
+		snprintf(b, sizeof(b), "CH1 pp %s\nflat", pp);
 	}
 	set_text(s_meas[0], b);
 }
