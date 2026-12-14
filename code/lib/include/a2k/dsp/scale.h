@@ -1,5 +1,5 @@
 /* ADC codes -> volts, sample index -> seconds, timebase steps, SI text.
- * Vertical scale is nominal until per-range calibration exists (docs/hantek/scpi.md). */
+ * Nominal 25 codes/div; scope frames are already gain-corrected by a2k/dsp/cal.h. */
 #ifndef A2K_DSP_SCALE_H
 #define A2K_DSP_SCALE_H
 
