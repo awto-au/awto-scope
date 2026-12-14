@@ -52,7 +52,6 @@ static void keypad_scan(struct k_timer *t)
 		uint8_t key = s * PHYS_COLS + (PHYS_COLS - 1 - r) + 1;
 
 		pressed &= pressed - 1;
-		LOG_INF("key %2u  scan=%d read=%d", key, s, r);
 		supervisor_post(MSG_KEYPAD, key);
 	}
 }

@@ -10,11 +10,13 @@ The aw2 firmware speaks SCPI text. The commands are IEEE 488.2 common commands p
 
 | Transport | How | Notes |
 |---|---|---|
-| USB CDC ACM | `/dev/ttyACM*`, any baud, lines end in `\n` | The only CDC port. `usb_diag` is off because it would share `cdc_acm_uart0`. Not yet tested on hardware. |
-| UART shell | `scpi <line>` on USART1 | Same parser, separate error queue. Binary bytes print as `\xNN`. This is how Renode tests it (Renode has no USB). |
+| USB CDC ACM | `/dev/ttyACM*` (`cdc_acm_uart0`), any baud, lines end in `\n` | SCPI port. `usb_diag` is off because it would share `cdc_acm_uart0`. The second CDC port (`cdc_acm_uart1`) is the console mirror, not SCPI. Not yet tested on hardware. |
+| UART shell | `scpi <line>` on USART1 (6 Mbaud on hardware) | Same parser, separate error queue. Binary bytes print as `\xNN`. This is how Renode tests it (Renode has no USB). |
 
 - Replies end in `\r\n` (the scpi-parser default).
 - Separate commands with `;`.
+- Reply path (`scpi_port.c`): output waits for TX space and shares the TX-ready IRQ ring (a closed host DTR counts as `tx_drop_closed`); input is held back by NAK when the shell/parser is behind, not dropped (`rx_throttled`).
+- `usb stats` (shell): per-port `rx tx tx_drop_full tx_drop_closed tx_hwm rx_throttled` for `acm0(scpi)` and `acm1(console)`.
 
 ## Units
 
@@ -27,7 +29,7 @@ The aw2 firmware speaks SCPI text. The commands are IEEE 488.2 common commands p
 
 | Command | Reply / effect |
 |---|---|
-| `*IDN?` | `awto,2D82AUTO,0,aw2-<ver>` |
+| `*IDN?` | `awto,<model>,<serial>,aw2-<ver>`. Model `2D82AUTO` with AWG, `2C82AUTO` without (`unit_id_model()`); serial = Hantek serial from the MachXO2 UFM, else the MCU UID in hex (`unit_id.c`; shell `id` shows both). Same string is the USB serial. |
 | `*RST` | Trigger level 0 V (code 128), rising edge, 1 µs/div, acquisition running. Front-end relays are not changed. |
 | `*TST?` | `0` if the FPGA answered at boot, else `1` |
 | `*CLS` `*ESE[?]` `*ESR?` `*OPC[?]` `*SRE[?]` `*STB?` `*WAI` | IEEE 488.2 (library) |

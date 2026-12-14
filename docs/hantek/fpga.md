@@ -259,6 +259,18 @@ The MachXO2 has three configuration storage areas:
 
 **SRAM load (Transparent/Refresh mode):** Write bitstream to SRAM via SPI, send REFRESH — FPGA reconfigures in ~19ms with zero flash wear. Power cycle reverts to flash. Ideal for rapid iteration.
 
+**SRAM loader in aw2 firmware** (`code/a2k_board/src/machxo2_load.c`, `CONFIG_AW2_FPGA_LOAD`, diag builds, awto-2000#257): loads an image into config SRAM over SSPI (CS = PB4, TN-02155 s9.4); no CF / UFM / Feature Row writes.
+- Opcode whitelist (`OP_OK`, `BUILD_ASSERT` per frame): `0x79` REFRESH, `0xC6` ENABLE (`00` offline / `08` transparent), `0x0E 01` ERASE SRAM only, `0x3C` STATUS, `0x7A` BURST, `0xC0` USERCODE, `0xE0` IDCODE, `0x19` TRACEID, `0x26` DISABLE, `0xFF` NOOP.
+- Shell:
+  - `fpga status`: IDCODE (LCMXO2-1200 = `0x012BA043`), USERCODE, TraceID, status bits (DONE/ISC_EN/BUSY/FAIL).
+  - `fpga refresh`: REFRESH (reload from CF), then IDs.
+  - `fpga load v07-refresh`: same REFRESH, to bring V07 back from CF.
+  - `fpga load sram --yes`: reconfigure SRAM from the linked image; refused without `--yes` (V07 is lost until refresh). Checks image CRC32 and IDCODE before sending anything; optional USERCODE check (`CONFIG_AW2_FPGA_IMAGE_USERCODE`, 0 = off). Any failure sends REFRESH.
+  - `fpga probe rd <reg hex> [n]` / `fpga probe wr <reg hex> <byte hex>...`: runtime SPI (CS = PA4) frames to a probe image.
+- The image must be the WHOLE Diamond `.bit` including its header; a header-stripped stream aborts (BSE ABRT, awto-2000#257).
+- Image is embedded at build time (`-DAW2_FPGA_IMAGE_PATH=<Diamond .bit>` or `CONFIG_AW2_FPGA_IMAGE_PATH`, `.incbin` into MCU flash) and is never committed.
+- Waits are the TN-02155 / DS-02056 figures -10 %, limits 1.25x (ERASE 180/250 us, REFRESH 1710/2375 us); the burst DONE limit (1125 us) is 1.25x the first DONE read measured on the bench, no spec figure.
+
 **Flash write timing** (343,936 bits = 2688 × 128-bit pages):
 - Erase: ~500ms (bulk, poll BUSY — do NOT use fixed delays per TN1204)
 - Program: 2688 pages × 200µs/page = ~538ms

@@ -68,7 +68,7 @@ Confidence: ✓ = confirmed from code trace; ? = inferred from context; no ref =
 | PB12 | KEYMAT_COL_D | GPIO input | ✓ | `fw_keypad_scan_matrix`; also DFU entry at boot (pull LOW) |
 | PB13 | KEYMAT_ROW_5 | GPIO output | ✓ | `fw_keypad_scan_matrix` — driven LOW for row scan |
 | PB14 | KEYMAT_ROW_4 | GPIO output | ✓ | `fw_keypad_scan_matrix` |
-| PB15 | [?] | TIM1_CH3N AF | ✓ | `fw_tim1_pwm_init` configures as AF push-pull 50MHz (mask=0x8000). TIM1 OC3 CCR=651. Function unknown — probe compensation square wave or relay drive candidate. |
+| PB15 | DMM_ISO_DRIVE | TIM1_CH3N AF | ✓ | `fw_tim1_pwm_init` AF push-pull; `fw_tim1_ch3n_drive_start` runs it at 110.6 kHz, ~54 % high, on first DMM entry: powers the isolated DMM side (dmm-cs7721.md). |
 
 ---
 
