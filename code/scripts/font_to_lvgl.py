@@ -5,6 +5,9 @@
 - --tight CHARS: those glyphs get advance = ink width + 2 x --pad (e.g. a narrow ".").
 - --digits-pad N: 0-9 share advance = widest digit ink + 2N, centred (tabular, no slack).
 - Advance rounded to whole pixels. Bitmaps plain (bitmap_format 0), packed at --bpp.
+- --strips H: each char becomes horizontal strips H rows tall, codepoint 0xE000 + 16*index + strip,
+  tiled from the topmost ink row; line_height = H. LVGL decodes a whole glyph in every render band
+  it crosses, so short strips are decoded about once. Emits <name>_chars/_strips/_ink_h.
 
 Usage: font_to_lvgl.py <ttf> <out.c> --size 108 --name font_dmm_108 --chars " -.0123456789OL" [--bpp 2]
 Log: <repo>/tmp/logs/font_to_lvgl.log
@@ -53,6 +56,7 @@ def main() -> int:
     ap.add_argument("--tight", default="")
     ap.add_argument("--pad", type=int, default=2)
     ap.add_argument("--digits-pad", type=int, default=-1)
+    ap.add_argument("--strips", type=int, default=0)
     args = ap.parse_args()
 
     log_dir = repo_root() / "tmp" / "logs"
@@ -67,7 +71,7 @@ def main() -> int:
     ascent, descent = font.getmetrics()
     line_h = ascent + descent
     shift = 8 - args.bpp
-    bitmap, dscs, advs = bytearray(), [], set()
+    bitmap, dscs, advs, cells = bytearray(), [], set(), []
     cps = sorted({ord(c) for c in args.chars})
 
     def ink(ch):
@@ -95,8 +99,42 @@ def main() -> int:
             adv = dig_w + 2 * args.digits_pad
             ox = (adv - (x1 - x0)) // 2
             advs.add(adv)
+        if args.strips:
+            cells.append((ch, img, bbox, adv, ox))
+            continue
         dscs.append((len(bitmap), adv, x1 - x0, y1 - y0, ox, ascent - y1, ch))
         bitmap += pack(px, args.bpp)
+    strip_extra = ""
+    if args.strips:
+        H = args.strips
+        top = min(b[1] for _, _, b, _, _ in cells)
+        bot = max(b[3] for _, _, b, _, _ in cells)
+        n = -(-(bot - top) // H)
+        chars = "".join(chr(c) for c in cps)
+        dscs, cps = [], []
+        for ci, ch in enumerate(chars):
+            cell = next((c for c in cells if c[0] == ch), None)
+            for k in range(n):
+                cps.append(0xE000 + 16 * ci + k)
+                if cell is None:   # blank char (space)
+                    dscs.append((len(bitmap), round(font.getlength(ch)), 0, 0, 0, 0, f"{ch}{k}"))
+                    continue
+                _, img, (x0, _, _, _), adv, ox = cell
+                r0 = top + k * H
+                sl = img.crop((0, r0, img.width, r0 + H))
+                sb = sl.getbbox()
+                if not sb:
+                    dscs.append((len(bitmap), adv, 0, 0, 0, 0, f"{ch}{k}"))
+                    continue
+                sx0, sy0, sx1, sy1 = sb
+                px = [sl.getpixel((x, y)) >> shift for y in range(sy0, sy1) for x in range(sx0, sx1)]
+                dscs.append((len(bitmap), adv, sx1 - sx0, sy1 - sy0, ox + sx0 - x0, H - sy1, f"{ch}{k}"))
+                bitmap += pack(px, args.bpp)
+        line_h, descent = H, 0
+        strip_extra = (f"\nconst char {args.name}_chars[] = {chars!r};\n".replace("'", '"')
+                       + f"const uint8_t {args.name}_strips = {n};\n"
+                       + f"const uint8_t {args.name}_ink_h = {bot - top};\n")
+        logging.info("strips: %d x %d rows, ink %d rows", n, H, bot - top)
 
     rows = [", ".join(f"0x{b:02x}" for b in bitmap[i:i + 16]) for i in range(0, len(bitmap), 16)]
     glyphs = "\n".join(
@@ -127,8 +165,8 @@ def main() -> int:
         "    .subpx = LV_FONT_SUBPX_NONE,\n"
         "    .underline_position = 0,\n    .underline_thickness = 0,\n"
         "    .static_bitmap = 1,\n    .dsc = &font_dsc,\n    .fallback = NULL,\n"
-        "    .user_data = NULL,\n};\n")
-    top = min(ascent - (oy + h) for _, _, w, h, _, oy, _ in dscs if h)
+        "    .user_data = NULL,\n};\n" + strip_extra)
+    top = min(line_h - descent - (oy + h) for _, _, w, h, _, oy, _ in dscs if h)
     logging.info("wrote %s: line %d px, base %d, ink top %d px below line top, advances %s, "
                  "bitmap %d B", args.out, line_h, descent, top, sorted(advs), len(bitmap))
     adv_of = {ch: a for _, a, *_r, ch in dscs}

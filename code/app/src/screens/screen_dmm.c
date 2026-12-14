@@ -8,6 +8,7 @@
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <lvgl.h>
 #include <math.h>
 
@@ -20,14 +21,17 @@
 #define BARG_Y  138
 #define FULL    4000   /* CS7721 4000-count: bar full scale */
 
-/* Readout fonts, Noto Sans Condensed Bold, " -.0-9L" only (code/scripts/font_to_lvgl.py,
- * --tight ".-" --pad 3 --digits-pad 1): "0.000" fills 320 px at 150; "-0.000" needs 128.
- * Label y puts the ink at 24..131 (pos) and centred on it (neg). */
+/* Readout fonts, Noto Sans Condensed Bold " -.0-9L", in 16-row strips (code/scripts/font_to_lvgl.py
+ * --tight ".-" --pad 3 --digits-pad 1 --strips 16): "0.000" fills 320 px at 150; "-0.000" needs 128.
+ * A character is a label of strip lines; strips keep LVGL's per-band glyph decode short. */
 LV_FONT_DECLARE(font_dmm_pos);
 LV_FONT_DECLARE(font_dmm_neg);
 LV_FONT_DECLARE(font_dmm_small);   /* Noto Sans Bold 16, subset: montserrat_14 too thin (Dan) */
-#define POS_Y   (24 - 52)   /* ink right under the top bar; generator: ink top 52 px below label top */
-#define NEG_Y   (32 - 45)
+extern const char font_dmm_pos_chars[], font_dmm_neg_chars[];
+extern const uint8_t font_dmm_pos_strips, font_dmm_neg_strips, font_dmm_pos_ink_h, font_dmm_neg_ink_h;
+#define POS_Y   24   /* ink right under the top bar */
+#define NEG_Y   (POS_Y + (font_dmm_pos_ink_h - font_dmm_neg_ink_h) / 2)
+#define STRIP_CP(ci, k) (0xE000 + 16 * (ci) + (k))
 
 static const struct theme {
 	lv_color_t bg, bar, sep, value, text, on, track;
@@ -45,7 +49,11 @@ static uint8_t s_light;   /* kept across visits */
 static bool s_rebuild;
 #define T (&s_theme[s_light])
 
-static lv_obj_t *s_scr, *s_value;
+/* One label per character: a tall glyph is re-decoded in every render band it crosses, and a
+ * narrow invalidated area gets tall bands, so only changed characters redraw in few bands. */
+#define VAL_CH  7
+static lv_obj_t *s_scr, *s_ch[VAL_CH];
+static const lv_font_t *s_vfont;
 static lv_obj_t *s_tags, *s_unit, *s_bar, *s_minmax, *s_maxl, *s_info, *s_key[4], *s_keybg[4];
 /* softkeys match the physical buttons: black on white in both themes (Dan, 2026-12-14) */
 #define KEY_BG   lv_color_make(0xFF, 0xFF, 0xFF)
@@ -67,6 +75,13 @@ static lv_obj_t *rect(lv_obj_t *p, int x, int y, int w, int h, lv_color_t c)
 	lv_obj_set_style_bg_color(o, c, LV_PART_MAIN);
 	lv_obj_set_style_bg_opa(o, LV_OPA_COVER, LV_PART_MAIN);
 	return o;
+}
+
+static void set_text(lv_obj_t *l, const char *t)   /* LVGL redraws even an unchanged string */
+{
+	if (strcmp(lv_label_get_text(l), t) != 0) {
+		lv_label_set_text(l, t);
+	}
 }
 
 static lv_obj_t *label(lv_obj_t *p, lv_color_t c, lv_align_t a, int x, int y, const char *t)
@@ -148,8 +163,11 @@ void screen_dmm_enter(void *ctx)
 	s_unit = label(s_scr, T->text, LV_ALIGN_TOP_RIGHT, -4, 0, "");
 	sep(BAR_H);
 
-	s_value = label(s_scr, T->value, LV_ALIGN_TOP_MID, 0, POS_Y, "----");
-	lv_obj_set_style_text_font(s_value, &font_dmm_pos, LV_PART_MAIN);
+	for (int i = 0; i < VAL_CH; i++) {
+		s_ch[i] = label(s_scr, T->value, LV_ALIGN_TOP_LEFT, 0, POS_Y, "");
+		lv_obj_set_style_text_font(s_ch[i], &font_dmm_pos, LV_PART_MAIN);
+	}
+	s_vfont = &font_dmm_pos;
 
 	s_bar = lv_bar_create(s_scr);
 	lv_obj_set_pos(s_bar, 10, BARG_Y);
@@ -230,6 +248,50 @@ void screen_dmm_key(void *ctx, uint8_t key)
 	}
 }
 
+/* lay the string out centred, one character per label; touch only what changed */
+static void put_value(const char *t, bool neg)
+{
+	const lv_font_t *f = neg ? &font_dmm_neg : &font_dmm_pos;
+	const char *set = neg ? font_dmm_neg_chars : font_dmm_pos_chars;
+	int strips = neg ? font_dmm_neg_strips : font_dmm_pos_strips;
+	size_t n = MIN(strlen(t), VAL_CH);
+	int ci[VAL_CH];
+	int32_t w = 0, x;
+
+	for (size_t i = 0; i < n; i++) {
+		const char *p = strchr(set, t[i]);
+
+		ci[i] = p ? (int)(p - set) : 0;   /* unknown -> blank */
+		w += lv_font_get_glyph_width(f, STRIP_CP(ci[i], 0), 0);
+	}
+	x = (SCR_W - w) / 2;
+	for (size_t i = 0; i < VAL_CH; i++) {
+		char b[8 * 4 + 1], *o = b;
+
+		for (int k = 0; i < n && k < strips; k++) {   /* U+E000.. as UTF-8, one strip per line */
+			uint32_t cp = STRIP_CP(ci[i], k);
+
+			*o++ = (char)0xEE;
+			*o++ = (char)(0x80 | ((cp >> 6) & 0x3F));
+			*o++ = (char)(0x80 | (cp & 0x3F));
+			*o++ = '\n';
+		}
+		o[o > b ? -1 : 0] = '\0';
+		if (f != s_vfont) {
+			lv_obj_set_style_text_font(s_ch[i], f, LV_PART_MAIN);
+			lv_obj_set_y(s_ch[i], neg ? NEG_Y : POS_Y);
+		}
+		set_text(s_ch[i], b);
+		if (i < n) {
+			if (lv_obj_get_style_x(s_ch[i], LV_PART_MAIN) != x) {
+				lv_obj_set_x(s_ch[i], x);
+			}
+			x += lv_font_get_glyph_width(f, STRIP_CP(ci[i], 0), 0);
+		}
+	}
+	s_vfont = f;
+}
+
 static void show_value(int64_t c, const struct dmm_reading *r, bool ol)
 {
 	char t[24];
@@ -238,13 +300,11 @@ static void show_value(int64_t c, const struct dmm_reading *r, bool ol)
 	ol = ol || mag > 9999;
 	bool neg = !ol && c < 0;   /* "-0.000" only fits in the smaller font */
 
-	lv_obj_set_style_text_font(s_value, neg ? &font_dmm_neg : &font_dmm_pos, LV_PART_MAIN);
-	lv_obj_set_y(s_value, neg ? NEG_Y : POS_Y);
 	if (ol) {
-		lv_label_set_text(s_value, "0L");   /* as the meter LCD shows it; no "O" glyph keeps the A8 buffer small */
+		put_value("0L", false);   /* as the meter LCD shows it; no "O" glyph keeps the A8 buffer small */
 	} else {
 		fmt_count(t, sizeof(t), c, r);
-		lv_label_set_text(s_value, t);
+		put_value(t, neg);
 	}
 	lv_bar_set_value(s_bar, ol ? FULL : (int32_t)MIN(mag, FULL), LV_ANIM_OFF);
 }
@@ -261,8 +321,12 @@ static void update_minmax(double nv, const struct dmm_reading *r)
 	s_max = MAX(s_max, nv);
 	fmt_count(lo, sizeof(lo), to_count(s_min, r), r);
 	fmt_count(hi, sizeof(hi), to_count(s_max, r), r);
-	lv_label_set_text_fmt(s_minmax, "MIN %s", lo);
-	lv_label_set_text_fmt(s_maxl, "MAX %s", hi);
+	char b[32];
+
+	snprintf(b, sizeof(b), "MIN %s", lo);
+	set_text(s_minmax, b);
+	snprintf(b, sizeof(b), "MAX %s", hi);
+	set_text(s_maxl, b);
 }
 
 void screen_dmm_render(void *ctx)
@@ -316,8 +380,11 @@ void screen_dmm_render(void *ctx)
 	if (!ol) {
 		update_minmax(nv, &r);
 	}
-	lv_label_set_text_fmt(s_unit, "%s%s", prefix(r.prefix_exp10),
-			      r.unit == DMM_UNIT_OHM ? "Ohm" : dmm_unit_name(r.unit));
+	char u[16];
+
+	snprintf(u, sizeof(u), "%s%s", prefix(r.prefix_exp10),
+		 r.unit == DMM_UNIT_OHM ? "Ohm" : dmm_unit_name(r.unit));
+	set_text(s_unit, u);
 	for (int i = 0; i < ARRAY_SIZE(tag_names); i++) {
 		if (tag_names[i] && (r.flags & BIT(i))) {
 			n += snprintf(&tags[n], sizeof(tags) - n, "%s%s", n ? "  " : "", tag_names[i]);
@@ -326,8 +393,8 @@ void screen_dmm_render(void *ctx)
 	if (s_rel) {
 		n += snprintf(&tags[n], sizeof(tags) - n, "%sREL", n ? "  " : "");
 	}
-	lv_label_set_text(s_tags, tags);
-	lv_label_set_text(s_info, "");
+	set_text(s_tags, tags);
+	set_text(s_info, "");
 	s_last = r;
 }
 
