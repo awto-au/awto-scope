@@ -16,11 +16,11 @@
 	apb2-prescaler = <1>;               /* APB2 96 MHz */
 };
 
-/* console at 1 Mbaud (Dan, 2026-12-14): 115200 dropped chars under log load.
- * APB2 96 MHz / 1 M = BRR 96, exact; the PL2303 adapter supports it. */
+/* console 500 kbaud: fastest clean rate on the bench USB-serial adapter, awto-2000#250.
+ * APB2 96 MHz / 500 k = BRR 192, exact. */
 &usart1 {
-	current-speed = <1000000>;
-	/* DMA RX: interrupt-per-byte overran at 1 Mbaud (10 us/byte), awto-2000#250 */
+	current-speed = <500000>;
+	/* DMA RX: no per-byte ISR deadline, awto-2000#250 */
 	dmas = <&dma1 4 (STM32_DMA_PERIPH_TX | STM32_DMA_PRIORITY_HIGH)>,
 	       <&dma1 5 (STM32_DMA_PERIPH_RX | STM32_DMA_PRIORITY_HIGH)>;
 	dma-names = "tx", "rx";
