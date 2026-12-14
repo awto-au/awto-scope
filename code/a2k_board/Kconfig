@@ -40,6 +40,15 @@ config AW2_SSPI
     bool "MachXO2 SSPI config port shell (read-only IDs + flash dump); diag builds"
     depends on SPI && SHELL
 
+config AW2_UFM
+    bool "aw2 cal + settings storage in the MachXO2 UFM (append-only log); read on boot, write only on request"
+    depends on SPI
+    select CRC
+
+config AW2_UFM_SHELL
+    bool "ufm shell: read/info/load always; save-test / compact-test need --yes"
+    depends on AW2_UFM && SHELL
+
 config AW2_STOCK_FPGA
     bool "Shell for the Hantek V07 FPGA design (stock SPI protocol); diag builds"
     depends on SPI && SHELL
