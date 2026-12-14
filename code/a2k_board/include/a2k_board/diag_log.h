@@ -10,6 +10,8 @@
 
 /* Virtual key posted as MSG_KEYPAD: bring up the diag screen (physical keys are 1-20). */
 #define DIAG_KEY_SHOW 21
+/* Virtual key: open the relay click test (awto-2000#135). */
+#define DIAG_KEY_RELAYTEST 22
 
 void diag_logf(const char *fmt, ...);
 /* Switch the LCD to the diag screen (posted to the UI thread). */
