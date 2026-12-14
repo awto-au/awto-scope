@@ -21,6 +21,11 @@ LOG_MODULE_REGISTER(a2k_fpga, LOG_LEVEL_INF);
 #define CMD_READ  0x03u
 #define HDR_LEN   3u
 
+/* EFB runtime link (USERCODE 0x41573247, spi_frontend_efb.v): SDBRE inserts FF dummies and a 00
+ * marker before the first read byte. Read = header, then clock FF until 00, then data. Dummy bound:
+ * 12 bytes (benched marker lag 1..2 bytes, headroom for a slower WB clock). */
+#define EFB_MAX_DUMMY 12u
+
 /* STATUS polls before giving up on a freeze. The socket co-sim test freezes within this
  * bound; on hardware the wait depends on the input signal (trigger modes come later). */
 #define CAPTURE_POLLS 16
@@ -44,8 +49,14 @@ static const struct spi_dt_spec s_spi = SPI_DT_SPEC_GET(
 	DT_NODELABEL(fpga_spi), SPI_OP_MODE_CONTROLLER | SPI_WORD_SET(8) | SPI_TRANSFER_MSB);
 
 static a2k_drv_t s_status = { .name = "fpga" };
-static uint8_t s_tx[HDR_LEN + FPGA_MAX_BURST];
-static uint8_t s_rx[HDR_LEN + FPGA_MAX_BURST];
+static uint8_t s_tx[HDR_LEN + EFB_MAX_DUMMY + FPGA_MAX_BURST];
+static uint8_t s_rx[HDR_LEN + EFB_MAX_DUMMY + FPGA_MAX_BURST];
+static bool s_efb;   /* marker framing for reads, set after loading the AW2G image */
+
+void fpga_set_efb_framing(bool efb)
+{
+	s_efb = efb;
+}
 static K_MUTEX_DEFINE(s_lock);
 
 static int frame(uint8_t cmd, uint16_t addr, const uint8_t *wr, uint8_t *rd, size_t n)
@@ -62,13 +73,28 @@ static int frame(uint8_t cmd, uint16_t addr, const uint8_t *wr, uint8_t *rd, siz
 	} else {
 		memset(&s_tx[HDR_LEN], 0xFF, n);
 	}
-	const struct spi_buf tb = { .buf = s_tx, .len = HDR_LEN + n };
-	const struct spi_buf rb = { .buf = s_rx, .len = HDR_LEN + n };
+	size_t lead = (s_efb && cmd == CMD_READ) ? EFB_MAX_DUMMY : 0;
+
+	memset(&s_tx[HDR_LEN + n], 0xFF, lead);
+	const struct spi_buf tb = { .buf = s_tx, .len = HDR_LEN + lead + n };
+	const struct spi_buf rb = { .buf = s_rx, .len = HDR_LEN + lead + n };
 	const struct spi_buf_set txs = { .buffers = &tb, .count = 1 };
 	const struct spi_buf_set rxs = { .buffers = &rb, .count = 1 };
 	int rc = spi_transceive_dt(&s_spi, &txs, &rxs);
 
-	if (rc == 0 && rd) {
+	if (rc == 0 && rd && lead) {
+		size_t m = HDR_LEN;
+
+		while (m < HDR_LEN + lead && s_rx[m] != 0x00) {
+			m++;
+		}
+		if (m == HDR_LEN + lead) {
+			LOG_ERR("fpga: no 00 marker in %u bytes after the header (%u)", (unsigned)lead, HDR_LEN);
+			rc = -ENODEV;
+		} else {
+			memcpy(rd, &s_rx[m + 1], n);
+		}
+	} else if (rc == 0 && rd) {
 		memcpy(rd, &s_rx[HDR_LEN], n);
 	}
 	k_mutex_unlock(&s_lock);
@@ -266,7 +292,7 @@ static void hexdump(const struct shell *sh, uint16_t addr, const uint8_t *buf, s
 
 static int cmd_read(const struct shell *sh, size_t argc, char **argv)
 {
-	uint16_t addr = strtoul(argv[1], NULL, 0);
+	uint16_t addr = strtoul(argv[1], NULL, 16);
 	size_t n = argc > 2 ? strtoul(argv[2], NULL, 0) : 1;
 	static uint8_t buf[FPGA_MAX_BURST];
 	int rc = fpga_read(addr, buf, n);
@@ -281,12 +307,12 @@ static int cmd_read(const struct shell *sh, size_t argc, char **argv)
 
 static int cmd_write(const struct shell *sh, size_t argc, char **argv)
 {
-	uint16_t addr = strtoul(argv[1], NULL, 0);
+	uint16_t addr = strtoul(argv[1], NULL, 16);
 	uint8_t buf[16];
 	size_t n = MIN(argc - 2, sizeof(buf));
 
 	for (size_t i = 0; i < n; i++) {
-		buf[i] = strtoul(argv[2 + i], NULL, 0);
+		buf[i] = strtoul(argv[2 + i], NULL, 16);
 	}
 	int rc = fpga_write(addr, buf, n);
 
@@ -352,7 +378,7 @@ static int cmd_afe(const struct shell *sh, size_t argc, char **argv)
 SHELL_SUBCMD_SET_CREATE(sub_fpga, (fpga));
 SHELL_SUBCMD_ADD((fpga), ping, NULL, "Check aw2_gateware responds on SPI1", cmd_probe, 0, 0);
 SHELL_SUBCMD_ADD((fpga), ident, NULL, "Stock design ident register (REG 0x05)", cmd_ident, 0, 0);
-SHELL_SUBCMD_ADD((fpga), read, NULL, "read <addr> [n]", cmd_read, 2, 1);
+SHELL_SUBCMD_ADD((fpga), read, NULL, "read <addr hex> [n]", cmd_read, 2, 1);
 SHELL_SUBCMD_ADD((fpga), write, NULL, "write <addr> <byte>...", cmd_write, 3, 15);
 SHELL_SUBCMD_ADD((fpga), capture, NULL, "capture [level] [n]: arm, wait, print window", cmd_capture, 1, 2);
 SHELL_SUBCMD_ADD((fpga), afe, NULL, "afe <1|2> <mV/div> [ac|dc|gnd] [bw]: set front end", cmd_afe, 3, 2);

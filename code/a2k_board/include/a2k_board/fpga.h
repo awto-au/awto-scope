@@ -50,6 +50,8 @@ struct fpga_trigger {
 
 int              fpga_init(void);
 const a2k_drv_t *fpga_status(void);
+/* true after loading the AW2G (EFB) image: reads use the SDBRE marker framing; false = V07/fabric. */
+void             fpga_set_efb_framing(bool efb);
 int              fpga_read(uint16_t addr, uint8_t *buf, size_t n);
 int              fpga_write(uint16_t addr, const uint8_t *buf, size_t n);
 /* Set the trigger, arm, wait for the freeze; *wp_trig = ring index of the trigger sample. */
