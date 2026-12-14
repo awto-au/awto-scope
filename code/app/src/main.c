@@ -11,6 +11,8 @@
 #include "screens/screen_waveform.h"
 #include "screens/screen_dmm.h"
 #include "screens/screen_awg.h"
+#include "screens/screen_combined.h"
+#include "a2k_board/persist.h"
 #include "screens/screen_menu.h"
 #include "a2k_board/diag_log.h"
 #include "remote/scpi_port.h"
@@ -29,7 +31,7 @@ static void go(const a2k_screen_ops_t *ops)
 }
 
 /* App-wide keys, before the top screen sees them. Only one screen's objects live at a time.
- * Head = home, Scope/DMM/AWG/Menu = modes. Diag adds: home F1 -> key-test grid, home F2 -> register text page (F1/F2 there pick stock/aw2), which gets
+ * Head = combined screen (diag: home), Scope/DMM/AWG/Menu = modes. Diag adds: home F1 -> key-test grid, home F2 -> register text page (F1/F2 there pick stock/aw2), which gets
  * every key (it is testing them) and returns home by itself; bench commands post
  * DIAG_KEY_SHOW to bring home (with its log) up on the UI thread. */
 static bool app_key(uint8_t key)
@@ -52,15 +54,18 @@ static bool app_key(uint8_t key)
 	}
 #endif
 	switch (key) {
+	case KEY_DMM:   go(&screen_dmm_ops); persist_last_mode_set(PERSIST_MODE_DMM); return true;
+#if defined(CONFIG_AW2_KEY_TEST)
 	case KEY_HEAD:  go(&screen_home_ops); return true;
-	case KEY_DMM:   go(&screen_dmm_ops); return true;
-#if !defined(CONFIG_AW2_KEY_TEST)   /* scope/AWG need aw2_gateware; diag runs on the stock FPGA */
-	case KEY_SCOPE: go(&screen_waveform_ops); return true;
+#else   /* scope/AWG need aw2_gateware; diag runs on the stock FPGA and has no combined screen */
+	case KEY_HEAD:  go(&screen_combined_ops); persist_last_mode_set(PERSIST_MODE_COMBINED); return true;
+	case KEY_SCOPE: go(&screen_waveform_ops); persist_last_mode_set(PERSIST_MODE_SCOPE); return true;
 	case KEY_AWG:   /* no AWG board: key inert (-1 = unknown, allowed) */
 		if (unit_id_awg_present() == 0) {
 			return false;
 		}
 		go(&screen_awg_ops);
+		persist_last_mode_set(PERSIST_MODE_AWG);
 		return true;
 	case KEY_MENU:  go(&screen_menu_ops); return true;
 #endif

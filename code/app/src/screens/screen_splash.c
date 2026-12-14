@@ -1,6 +1,12 @@
-/* Boot splash: awto logo, then a backlight fade into the home (summary) screen. */
+/* Boot splash: awto logo, then a backlight fade into the boot screen (setting, awto-2000#255). */
 #include "screens/screen_splash.h"
 #include "screens/screen_home.h"
+#include "screens/screen_combined.h"
+#include "screens/screen_waveform.h"
+#include "screens/screen_dmm.h"
+#include "screens/screen_awg.h"
+#include "a2k_board/persist.h"
+#include "a2k_board/unit_id.h"
 #include "a2k/ui/screen_mgr.h"
 #include "a2k_board/backlight.h"
 #include <zephyr/kernel.h>
@@ -14,6 +20,29 @@ extern const lv_image_dsc_t awto_logo;
 #define BL_ON_PCT   100   /* backlight_init default */
 
 static lv_obj_t *s_scr;
+
+/* Combined screen, or the last mode used (menu setting). Diag builds have only home. */
+static const a2k_screen_ops_t *boot_screen(void)
+{
+#if defined(CONFIG_AW2_KEY_TEST)
+	return &screen_home_ops;
+#else
+	if (persist_boot_get() == PERSIST_BOOT_LAST) {
+		switch (persist_last_mode_get()) {
+		case PERSIST_MODE_SCOPE: return &screen_waveform_ops;
+		case PERSIST_MODE_DMM:   return &screen_dmm_ops;
+		case PERSIST_MODE_AWG:
+			if (unit_id_awg_present() != 0) {
+				return &screen_awg_ops;
+			}
+			break;
+		default:
+			break;
+		}
+	}
+	return &screen_combined_ops;
+#endif
+}
 
 /* Renode builds have no backlight PWM: the fade is a no-op there. */
 static void bl(int pct)
@@ -78,7 +107,7 @@ static void splash_exit(void *ctx)
 static void splash_key(void *ctx, uint8_t key)
 {
 	ARG_UNUSED(ctx); ARG_UNUSED(key);
-	a2k_screen_set_root(&screen_home_ops, NULL);
+	a2k_screen_set_root(boot_screen(), NULL);
 }
 
 static void splash_render(void *ctx)
@@ -98,7 +127,7 @@ static void splash_render(void *ctx)
 	bl(0);
 	s_pct = 0;
 	s_fading = true;
-	a2k_screen_set_root(&screen_home_ops, NULL);   /* deletes this screen */
+	a2k_screen_set_root(boot_screen(), NULL);   /* deletes this screen */
 	k_work_schedule(&s_fade_in, K_MSEC(FADE_STEP));
 }
 
