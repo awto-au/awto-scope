@@ -14,7 +14,7 @@ module probe_top (
     output wire        encb,        // pin 98
     // offset PWMs
     output reg         pwm_ch1,     // pin 3
-    output reg         pwm_ch2,     // pin 2
+    input  wire        pin2_in,     // pin 2: input only until CH2 PWM vs XTAL_FB is settled (awto-2000#27)
     // FAST selects
     output wire        fast_ch1,    // pin 4
     output wire        fast_ch2,    // pin 99
@@ -84,10 +84,12 @@ module probe_top (
     reg [7:0]  scratch [0:3];
     reg [7:0]  adc_a, adc_b;
     reg [7:0]  da_s, db_s;
+    reg [1:0]  pin2_s;
 
     always @(posedge clk) begin
         da_s <= da;  adc_a <= da_s;
         db_s <= db;  adc_b <= db_s;
+        pin2_s <= {pin2_s[0], pin2_in};
     end
 
     function [7:0] rd_byte(input [5:0] a);
@@ -106,6 +108,7 @@ module probe_top (
             6'h13: rd_byte = scratch[3];
             6'h14: rd_byte = adc_a;
             6'h15: rd_byte = adc_b;
+            6'h16: rd_byte = {7'd0, pin2_s[1]};
             6'h20: rd_byte = pwm1_w[7:0];
             6'h21: rd_byte = pwm1_w[15:8];
             6'h22: rd_byte = pwm2_w[7:0];
@@ -118,11 +121,10 @@ module probe_top (
     reg [15:0] pcnt;
     always @(posedge clk) begin
         if (rst) begin
-            pcnt <= 16'h0000; pwm_ch1 <= 1'b0; pwm_ch2 <= 1'b0;
+            pcnt <= 16'h0000; pwm_ch1 <= 1'b0;
         end else begin
             pcnt    <= pcnt + 16'd4;
             pwm_ch1 <= (pcnt >= pwm1_w);
-            pwm_ch2 <= (pcnt >= pwm2_w);
         end
     end
 
