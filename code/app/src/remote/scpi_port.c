@@ -52,11 +52,33 @@ static K_SEM_DEFINE(s_rx_sem, 0, 1);
 static K_THREAD_STACK_DEFINE(s_usb_stack, USB_STACK_SIZE);
 static struct k_thread s_usb_thread;
 
+/* Per write: ceil(len/64) frames at 64 B/ms bulk x1.25, +1 ms frame phase; on expiry drop, log. */
+#define USB_BULK_BYTES_PER_MS 64
+
 static void usb_out(void *arg, const char *data, size_t len)
 {
 	ARG_UNUSED(arg);
-	for (size_t i = 0; i < len; i++) {
-		uart_poll_out(s_cdc, (unsigned char)data[i]);
+	uint32_t dtr = 0;
+
+	if (uart_line_ctrl_get(s_cdc, UART_LINE_CTRL_DTR, &dtr) != 0 || !dtr) {
+		return;   /* no host: nothing drains the ring, never block */
+	}
+	uint32_t limit_ms = ((len + USB_BULK_BYTES_PER_MS - 1) / USB_BULK_BYTES_PER_MS) * 5 / 4 + 1;
+	int64_t t0 = k_uptime_get();
+	size_t sent = 0;
+
+	while (sent < len) {
+		int n = uart_fifo_fill(s_cdc, (const uint8_t *)data + sent, len - sent);
+
+		if (n > 0) {
+			sent += n;
+		} else if (k_uptime_get() - t0 > limit_ms) {
+			LOG_WRN("scpi: usb tx stalled %zu/%zu B, limit %u ms, took %lld ms", sent, len,
+				limit_ms, k_uptime_get() - t0);
+			return;
+		} else {
+			k_msleep(1);
+		}
 	}
 }
 

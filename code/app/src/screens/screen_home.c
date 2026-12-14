@@ -6,6 +6,7 @@
 #include "a2k_board/battery.h"
 #include "a2k_board/dmm.h"
 #include "a2k_board/fpga.h"
+#include "a2k_board/unit_id.h"
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
@@ -228,6 +229,7 @@ static void home_enter(void *ctx)
 #endif
 	for (int i = 0; i < N_ROWS; i++) {
 		lv_obj_t *n = lv_label_create(s_scr);
+		bool hide = i == R_AWG && unit_id_awg_present() == 0;   /* -1 = unknown: keep shown */
 
 		lv_label_set_text_static(n, s_row_name[i]);
 		lv_obj_set_style_text_font(n, ROW_FONT, LV_PART_MAIN);
@@ -238,6 +240,11 @@ static void home_enter(void *ctx)
 		lv_obj_set_style_text_font(s_vlbl[i], ROW_FONT, LV_PART_MAIN);
 		lv_obj_set_pos(s_vlbl[i], VAL_X, y);
 		lv_label_set_text_static(s_vlbl[i], "");
+		if (hide) {
+			lv_obj_add_flag(n, LV_OBJ_FLAG_HIDDEN);
+			lv_obj_add_flag(s_vlbl[i], LV_OBJ_FLAG_HIDDEN);
+			continue;
+		}
 		y += ROW_H;
 	}
 #if defined(CONFIG_AW2_STOCK_FPGA)
