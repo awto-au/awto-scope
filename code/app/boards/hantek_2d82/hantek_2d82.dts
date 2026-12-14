@@ -213,7 +213,7 @@
 	fpga_spi: fpga@0 {
 		compatible = "awto,aw2-gateware";
 		reg = <0>;
-		/* STM32F103 SPI rated max 18 MHz; the gateware oversamples SCK with its fabric clock */
+		/* aw2_gateware is clocked by SCK itself (fpga-spi-v2.md), not oversampled; cap = MCU SPI rating used here */
 		spi-max-frequency = <18000000>;
 	};
 
