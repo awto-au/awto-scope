@@ -31,26 +31,6 @@ static size_t set_len(const struct spi_buf_set *s)
 	return n;
 }
 
-/* Cursor over a buffer set: next byte pointer, or NULL past the end / for a NULL buf */
-struct cur {
-	const struct spi_buf_set *set;
-	size_t buf, off;
-};
-
-static uint8_t *cur_next(struct cur *c)
-{
-	while (c->set && c->buf < c->set->count) {
-		const struct spi_buf *b = &c->set->buffers[c->buf];
-
-		if (c->off < b->len) {
-			return b->buf ? (uint8_t *)b->buf + c->off++ : (c->off++, NULL);
-		}
-		c->buf++;
-		c->off = 0;
-	}
-	return NULL;
-}
-
 /* CR1 config bits (SPE excluded) the Zephyr driver would program for this spec, or 0 = not eligible */
 static uint32_t cr1_want(const struct spi_config *c, uint32_t *byte_cyc)
 {
@@ -88,110 +68,119 @@ static uint32_t cr1_want(const struct spi_config *c, uint32_t *byte_cyc)
 	       ((c->operation & SPI_TRANSFER_LSB) ? SPI_CR1_LSBFIRST : 0);
 }
 
-/* Spin count for 1.25x the byte time: cycles per poll iteration measured once (never-set flag) */
-static uint32_t spins_for(uint32_t byte_cyc)
+/* DWT cycle counter: one register load per poll, unlike k_cycle_get_32 (SysTick + tick math) */
+static bool dwt_on(void)
 {
-	static uint32_t s_cost16;
+	static bool s_on;
 
-	if (!s_cost16) {
-		unsigned int key = irq_lock();
-		uint32_t t0 = k_cycle_get_32();
+	if (!s_on) {
+		CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+		DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+		uint32_t a = DWT->CYCCNT;
 
-		for (uint32_t i = 0; i < 256; i++) {
-			if (s_regs->SR & SPI_SR_CRCERR) {
-				break;
-			}
-		}
-		s_cost16 = MAX(1U, (k_cycle_get_32() - t0) * 16U / 256U);
-		irq_unlock(key);
+		s_on = DWT->CYCCNT != a;
 	}
-	return byte_cyc * 16U / s_cost16 + 1U;
+	return s_on;
 }
 
-static bool wait_sr(uint32_t flag, uint32_t spins)
+/* Pipelined frame, two bytes in flight, IRQs off. Deadline for byte i = (i+2) x bc, bc = 1.25 x byte time. */
+static int frame(const uint8_t *tx, uint8_t *rx, size_t n, uint32_t bc, size_t *at)
 {
-	while (!(s_regs->SR & flag)) {
-		if (!spins--) {
-			return false;
+	volatile uint8_t *dr = (volatile uint8_t *)&s_regs->DR;
+	unsigned int key = irq_lock();
+	uint32_t t0 = DWT->CYCCNT;
+	size_t i = 0, j = 0;
+	int rc = 0;
+
+#define WAIT(flag, k) \
+	while (!(s_regs->SR & (flag))) { \
+		if ((int32_t)(DWT->CYCCNT - t0) > (int32_t)((k) * bc)) { \
+			rc = -ETIMEDOUT; \
+			goto out; \
+		} \
+	}
+	s_regs->CR1 |= SPI_CR1_SPE;
+	(void)s_regs->DR;
+	(void)s_regs->SR;
+	for (; j < MIN(n, 2U); j++) {
+		WAIT(SPI_SR_TXE, 2);
+		*dr = tx ? tx[j] : 0;
+	}
+	for (; i < n; i++) {
+		WAIT(SPI_SR_RXNE, i + 2);
+		uint8_t v = *dr;
+
+		if (rx) {
+			rx[i] = v;
+		}
+		if (j < n) {
+			WAIT(SPI_SR_TXE, i + 2);
+			*dr = tx ? tx[j] : 0;
+			j++;
 		}
 	}
-	return true;
+	if (s_regs->SR & SPI_SR_OVR) {
+		rc = -EIO;
+	}
+out:
+	s_regs->CR1 &= ~SPI_CR1_SPE;
+	irq_unlock(key);
+	*at = i;
+	return rc;
 }
 
-/* -ENOTSUP: peripheral not already configured for this spec; caller uses the Zephyr path */
+/* Contiguous single-buffer sets only (else the per-byte bookkeeping outruns the wire) */
+static bool flat(const struct spi_buf_set *s, size_t n, const uint8_t **p)
+{
+	if (!s || !s->count) {
+		*p = NULL;
+		return true;
+	}
+	*p = s->buffers[0].buf;
+	return s->count == 1 && *p && s->buffers[0].len == n;
+}
+
+/* -ENOTSUP: not eligible (CR1 not yet programmed for this spec by the Zephyr path, odd buffers,
+ * or the one-time self-check failed): caller uses the Zephyr path */
 static int fast_xfer(const struct spi_dt_spec *spec, const struct spi_buf_set *tx,
 		     const struct spi_buf_set *rx)
 {
+	static int s_state; /* 0 untested, 1 self-check passed, -1 failed: fast path off */
 	const struct spi_config *c = &spec->config;
-	uint32_t cyc, want = cr1_want(c, &cyc);
+	uint32_t bc, want = cr1_want(c, &bc);
+	const size_t n = MAX(set_len(tx), set_len(rx));
+	const uint8_t *t, *r;
+	size_t at;
+	int rc;
 
-	if (!want || (s_regs->CR1 & CR1_CFG_MASK) != want || s_regs->CR2 || (s_regs->CR1 & SPI_CR1_SPE)) {
+	if (s_state < 0 || !want || !n || (s_regs->CR1 & CR1_CFG_MASK) != want || s_regs->CR2 ||
+	    (s_regs->CR1 & SPI_CR1_SPE) || !flat(tx, n, &t) || !flat(rx, n, &r) || !dwt_on()) {
 		return -ENOTSUP;
 	}
-	const size_t n = MAX(set_len(tx), set_len(rx));
-	const uint32_t spins = spins_for(cyc);
-	struct cur ct = { tx }, cr = { rx };
-	volatile uint8_t *dr = (volatile uint8_t *)&s_regs->DR;
-	int rc = 0;
+	if (!s_state) {
+		/* 8 clocked bytes with CS inactive: must complete without timeout or overrun */
+		uint8_t z[8] = { 0 }, zr[8];
 
+		rc = frame(z, zr, sizeof(z), bc, &at);
+		s_state = rc ? -1 : 1;
+		if (rc) {
+			LOG_ERR("SPI1 fast self-check rc %d at byte %u: fast path disabled", rc, (unsigned)at);
+			return -ENOTSUP;
+		}
+	}
 	gpio_pin_set_dt(&c->cs.gpio, 1);
 	if (c->cs.delay) {
 		k_busy_wait(c->cs.delay);
 	}
-	/* IRQs off for the frame (<= MINBYTES x byte time) so the pipelined DR writes never gap or overrun */
-	unsigned int key = irq_lock();
-	uint32_t t0 = k_cycle_get_32();
-	size_t i = 0;
-
-	s_regs->CR1 |= SPI_CR1_SPE;
-	(void)s_regs->DR;
-	(void)s_regs->SR;
-	for (size_t sent = 0; sent < MIN(n, 2U); sent++) {
-		const uint8_t *t = cur_next(&ct);
-
-		if (!wait_sr(SPI_SR_TXE, spins)) {
-			rc = -ETIMEDOUT;
-			break;
-		}
-		*dr = t ? *t : 0;
-	}
-	for (; !rc && i < n; i++) {
-		uint8_t *r = cur_next(&cr);
-
-		if (!wait_sr(SPI_SR_RXNE, spins)) {
-			rc = -ETIMEDOUT;
-			break;
-		}
-		uint8_t v = *dr;
-
-		if (r) {
-			*r = v;
-		}
-		if (i + 2 < n) {
-			const uint8_t *t = cur_next(&ct);
-
-			if (!wait_sr(SPI_SR_TXE, spins)) {
-				rc = -ETIMEDOUT;
-				break;
-			}
-			*dr = t ? *t : 0;
-		}
-	}
-	if (!rc && (s_regs->SR & SPI_SR_OVR)) {
-		rc = -EIO;
-	}
-	s_regs->CR1 &= ~SPI_CR1_SPE;
-	uint32_t el = k_cycle_get_32() - t0;
-
-	irq_unlock(key);
-	if (rc) {
-		LOG_ERR("SPI1 fast rc %d at byte %u/%u: %u polls/byte limit, %u cyc elapsed", rc,
-			(unsigned)i, (unsigned)n, spins, el);
-	}
+	rc = frame(t, (uint8_t *)r, n, bc, &at);
 	if (c->cs.delay) {
 		k_busy_wait(c->cs.delay);
 	}
 	gpio_pin_set_dt(&c->cs.gpio, 0);
+	if (rc) {
+		LOG_ERR("SPI1 fast rc %d at byte %u/%u, bound (i+2) x %u cyc", rc, (unsigned)at,
+			(unsigned)n, bc);
+	}
 	return rc;
 }
 
