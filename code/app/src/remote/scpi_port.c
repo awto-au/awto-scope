@@ -1,5 +1,6 @@
 /* SCPI transports: USB CDC ACM (cdc_acm_uart0) and the `scpi` shell command. */
 #include "remote/scpi_port.h"
+#include "a2k_board/unit_id.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -16,8 +17,6 @@ LOG_MODULE_REGISTER(scpi, LOG_LEVEL_INF);
 BUILD_ASSERT(!IS_ENABLED(CONFIG_AW2_USB_DIAG), "usb_diag and SCPI both own cdc_acm_uart0");
 
 #define IDN_MAKER   "awto"
-#define IDN_MODEL   "2D82AUTO"
-#define IDN_SERIAL  NULL      /* reads as 0 */
 #define IDN_VERSION "aw2-0.1"
 
 static size_t port_write(scpi_t *ctx, const char *data, size_t len)
@@ -34,7 +33,8 @@ static scpi_interface_t s_iface = {
 
 void scpi_port_init(struct scpi_port *p, void (*out)(void *arg, const char *data, size_t len))
 {
-	SCPI_Init(&p->ctx, scpi_cmds, &s_iface, scpi_units_def, IDN_MAKER, IDN_MODEL, IDN_SERIAL,
+	SCPI_Init(&p->ctx, scpi_cmds, &s_iface, scpi_units_def, IDN_MAKER, unit_id_model(),
+		  unit_id_serial(),
 		  IDN_VERSION, p->in, sizeof(p->in), p->errq, ARRAY_SIZE(p->errq));
 	p->ctx.user_context = p;
 	p->out = out;

@@ -16,6 +16,7 @@
 #if defined(CONFIG_AW2_CONSOLE_USB)
 #include "a2k_board/console_usb.h"
 #endif
+#include "a2k_board/unit_id.h"
 
 LOG_MODULE_REGISTER(aw2_main, LOG_LEVEL_INF);
 
@@ -61,6 +62,7 @@ int main(void)
 {
 	LOG_INF("aw2 — booting (Hantek 2D82)");
 	supervisor_init();
+	unit_id_init();
 	scpi_usb_init();
 #if defined(CONFIG_AW2_CONSOLE_USB)
 	console_usb_init();
