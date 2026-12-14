@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""Pre-load lint for a Diamond-built MachXO2 image (aw2 on the Hantek 2D82).
+
+Fails (exit 1) unless:
+  - bitgen report: SLAVE_SPI_PORT=ENABLE, MASTER_SPI_PORT=DISABLE, CONFIGURATION=CFG
+  - .prf SYSCONFIG agrees with the report; the .bit is the one the report names
+  - stream: preamble found, VERIFY_ID = 0x012BA043, USERCODE as expected, <= 2175 pages (16 B)
+  - every used pin is in the V07 iomap, every output pin is an iomap output,
+    none of the reserved pins (11-26, sysCONFIG/power) are used
+SLAVE_SPI_PORT is read from Diamond's own bitgen report, not decoded from the bit.
+Usage: lint_probe_bitstream.py --iomap V07.iomap.tsv --impl DIR [--emit-load-bin OUT.bin]
+Log: tmp/logs/lint_probe_bitstream.log
+"""
+import argparse
+import logging
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+PAGE_BYTES = 16
+MAX_PAGES = 2175
+IDCODE = bytes.fromhex("012ba043")
+PREAMBLE = bytes.fromhex("ffffbdb3")
+RESERVED_PINS = set(range(11, 27)) | {31, 32, 44, 46, 47, 48, 49, 50}
+PLL_REF_PINS = {1}  # iomap conn=hardip, input only
+
+
+def repo_root() -> Path:
+    if os.environ.get("AWTO_SCOPE_REPO"):
+        return Path(os.environ["AWTO_SCOPE_REPO"])
+    r = subprocess.run(["git", "-C", str(HERE), "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    return Path(r.stdout.strip()) if r.returncode == 0 else HERE.parents[2]
+
+
+def load_iomap(path: Path) -> dict:
+    rows = {}
+    for line in path.read_text().splitlines()[1:]:
+        f = line.split("\t")
+        if len(f) >= 5 and f[0].isdigit():
+            rows[int(f[0])] = {"dir": f[4], "conn": f[5] if len(f) > 5 else ""}
+    return rows
+
+
+def parse_pad(path: Path) -> dict:
+    """port -> (pin, direction) from the 'Pinout by Port Name' table."""
+    pins = {}
+    sect = False
+    for line in path.read_text().splitlines():
+        if line.startswith("Pinout by Port Name"):
+            sect = True
+            continue
+        if sect and line.startswith("Vccio"):
+            break
+        m = re.match(r"\|\s*(\S+)\s*\|\s*(\d+)/\d+\s*\|\s*(\w+?)_(IN|OUT|BIDI)\w*\s*\|", line)
+        if sect and m:
+            pins[m.group(1)] = (int(m.group(2)), m.group(4))
+    return pins
+
+
+def bgn_setting(text: str, key: str):
+    m = re.search(rf"\|\s*{key}\s*\|\s*(\w+)\**\s*\|", text)
+    return m.group(1) if m else None
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--iomap", required=True, type=Path)
+    ap.add_argument("--impl", required=True, type=Path, help="Diamond implementation dir")
+    ap.add_argument("--usercode", default="AW2\0")
+    ap.add_argument("--emit-load-bin", type=Path, help="write the raw stream (from preamble) for SSPI load")
+    a = ap.parse_args()
+
+    log_path = repo_root() / "tmp" / "logs" / "lint_probe_bitstream.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    logging.basicConfig(level=logging.INFO, format="%(message)s",
+                        handlers=[logging.FileHandler(log_path, mode="w"), logging.StreamHandler()])
+    log = logging.getLogger("lint")
+    fails = []
+
+    def check(ok: bool, msg: str):
+        log.info("%s  %s", "PASS" if ok else "FAIL", msg)
+        if not ok:
+            fails.append(msg)
+
+    bits = sorted(a.impl.glob("*.bit"))
+    check(len(bits) == 1, f"exactly one .bit in {a.impl}")
+    if not bits:
+        return 1
+    bit = bits[0]
+    stem = bit.stem
+    bgn = (a.impl / f"{stem}.bgn").read_text()
+    prf = (a.impl / f"{stem}.prf").read_text()
+    pad = parse_pad(a.impl / f"{stem}.pad")
+
+    check(f'Saving bit stream in "{bit.name}"' in bgn, "bitgen report names this .bit")
+    for key, want in (("SLAVE_SPI_PORT", "ENABLE"), ("MASTER_SPI_PORT", "DISABLE"), ("CONFIGURATION", "CFG")):
+        got = bgn_setting(bgn, key)
+        check(got == want, f"bgn {key} = {got} (want {want})")
+        m = re.search(rf"{key}=(\w+)", prf)
+        check(m is not None and m.group(1) == want, f"prf SYSCONFIG {key} = {m.group(1) if m else None}")
+    check("DRC detected 0 errors" in bgn, "bitgen DRC clean")
+
+    data = bit.read_bytes()
+    i = data.find(PREAMBLE)
+    check(i > 0, "bitstream preamble FFFFBDB3 found")
+    stream = data[i:] if i > 0 else b""
+    pages = -(-len(stream) // PAGE_BYTES)
+    check(pages <= MAX_PAGES, f"stream {len(stream)} B = {pages} pages (max {MAX_PAGES})")
+    check(b"\xe2\x00\x00\x00" + IDCODE in stream, "VERIFY_ID = 0x012BA043 (LCMXO2-1200)")
+    uc = a.usercode.encode("latin-1")
+    check(b"\xc2\x80\x00\x00" + uc in stream, f"USERCODE = {uc.hex()}")
+    check(b"LCMXO2-1200HC" in data[:i], "header part is LCMXO2-1200HC")
+
+    iomap = load_iomap(a.iomap)
+    for port, (pin, d) in sorted(pad.items(), key=lambda kv: kv[1][0]):
+        ok = pin in iomap and pin not in RESERVED_PINS and (iomap[pin]["conn"] != "hardip" or (pin in PLL_REF_PINS and d == "IN"))
+        if d in ("OUT", "BIDI"):
+            ok = ok and iomap[pin]["dir"] == "out"
+        check(ok, f"pin {pin:>2} {port:<10} {d:<4} (iomap dir {iomap.get(pin, {}).get('dir', '-')})")
+    check(len(pad) > 0, f"{len(pad)} pad rows parsed")
+
+    if a.emit_load_bin and not fails:
+        a.emit_load_bin.write_bytes(stream)
+        log.info("wrote %s (%d B)", a.emit_load_bin, len(stream))
+    log.info("RESULT: %s", "FAIL (%d)" % len(fails) if fails else "PASS")
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
