@@ -92,7 +92,7 @@ config AW2_SHELL_UART_RING
     bool "Shell on USART1 via one circular RX DMA ring (replaces SHELL_BACKEND_SERIAL)"
     depends on SHELL && !SHELL_BACKEND_SERIAL && DMA && UART_INTERRUPT_DRIVEN
     help
-      Chosen zephyr,shell-uart needs a dma-names "rx" entry. awto-2000#250.
+      Chosen zephyr,shell-uart needs dma-names "rx" and "tx" entries. awto-2000#250.
 
 config AW2_SHELL_UART_RING_SIZE
     int "RX ring size in bytes (power of two)"
@@ -102,7 +102,10 @@ config AW2_SHELL_UART_RING_SIZE
 config AW2_SHELL_UART_TX_SIZE
     int "TX ring size in bytes"
     depends on AW2_SHELL_UART_RING
-    default 128
+    default 96
+    help
+      Shell flushes 30 B (SHELL_PRINTF_BUFF_SIZE) at a time: 96 B holds 3 flushes,
+      one in flight while two queue. One DMA-done IRQ per chunk of up to 96 B.
 
 config AW2_SHELL_UART_RING_INIT_PRIORITY
     int "Init priority (after the UART and DMA devices)"
