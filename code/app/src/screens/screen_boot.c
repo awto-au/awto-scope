@@ -2,6 +2,8 @@
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 #include <lvgl.h>
+#include "a2k_board/diag_log.h"
+#include "a2k_board/supervisor.h"
 
 LOG_MODULE_REGISTER(a2k_screen_boot, LOG_LEVEL_INF);
 
@@ -21,6 +23,9 @@ static const char * const PHYS_ROW_PINS[KP_ROWS] = { "PD13", "PD12", "PC3", "PB1
 static lv_obj_t *s_scr;
 static lv_obj_t *s_cells[KP_KEYS];   /* one per key, 1-based index = cell[key-1] */
 static lv_obj_t *s_info;             /* bottom status line */
+static uint32_t s_seen;              /* bit (key-1) set once pressed */
+#define KT_ALL (KP_KEYS - 1)          /* key 17 is the power button: never fires */
+#define KT_DONE_MS 1000               /* show the full grid, then go home */
 
 /* Key groups for cell colouring:
  *   MODE  : Scope DMM AWG Menu Settings  — light blue bg, white text
@@ -83,6 +88,7 @@ static lv_obj_t *label_create(lv_obj_t *parent, const char *txt, lv_style_t *col
 void screen_boot_enter(void *ctx)
 {
     ARG_UNUSED(ctx);
+    s_seen = 0;
     styles_init();
 
     s_scr = lv_obj_create(NULL);
@@ -187,12 +193,18 @@ void screen_boot_exit(void *ctx)
 
 /* Flash yellow on press, then stay green = "seen". */
 #define KT_FLASH_MS 300   /* long enough to see; not a hardware timing */
-static uint32_t s_seen;   /* bit (key-1) set once pressed */
 
 static void cell_reset_cb(lv_timer_t *t)
 {
     lv_obj_t *cell = (lv_obj_t *)lv_timer_get_user_data(t);
     lv_obj_set_style_bg_color(cell, lv_color_make(0x20, 0xA0, 0x40), LV_PART_MAIN);
+}
+
+/* Every key works: back to home via the UI thread's key path. */
+static void all_seen_cb(lv_timer_t *t)
+{
+    ARG_UNUSED(t);
+    (void)supervisor_post(MSG_KEYPAD, DIAG_KEY_SHOW);
 }
 
 static void key_test_mark(uint8_t key, int phys_row, int phys_col)
@@ -206,7 +218,11 @@ static void key_test_mark(uint8_t key, int phys_row, int phys_col)
     }
     lv_label_set_text_fmt(s_info, "key %u  %s x %s  seen %u/%u", key,
         PHYS_ROW_PINS[phys_row], PHYS_COL_PINS[phys_col],
-        (unsigned)__builtin_popcount(s_seen), KP_KEYS);
+        (unsigned)__builtin_popcount(s_seen), KT_ALL);
+    if (__builtin_popcount(s_seen) == KT_ALL) {
+        lv_timer_t *t = lv_timer_create(all_seen_cb, KT_DONE_MS, NULL);
+        lv_timer_set_repeat_count(t, 1);
+    }
 }
 
 void screen_boot_key(void *ctx, uint8_t key)

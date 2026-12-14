@@ -5,49 +5,51 @@
 #include "a2k/zephyr/lvgl_task.h"
 #include "screens/keys.h"
 #include "screens/screen_boot.h"
-#include "screens/screen_diag.h"
-#include "a2k_board/diag_log.h"
+#include "screens/screen_home.h"
+#include "screens/screen_splash.h"
 #include "screens/screen_waveform.h"
 #include "screens/screen_dmm.h"
 #include "screens/screen_awg.h"
 #include "screens/screen_menu.h"
+#include "a2k_board/diag_log.h"
 #include "remote/scpi_port.h"
 
 LOG_MODULE_REGISTER(aw2_main, LOG_LEVEL_INF);
 
-#if defined(CONFIG_AW2_STOCK_FPGA)
-/* Bench commands post DIAG_KEY_SHOW to bring up the diag screen on the UI thread. */
-static bool diag_key(uint8_t key)
+static void go(const a2k_screen_ops_t *ops)
 {
-	if (key != DIAG_KEY_SHOW) {
-		return false;
-	}
-	if (a2k_screen_top() != &screen_diag_ops) {
-		a2k_screen_set_root(&screen_diag_ops, NULL);
-	}
-	return true;
-}
-#endif
-
-#if !defined(CONFIG_AW2_KEY_TEST)
-/* Mode keys switch the root screen from anywhere; only one screen's objects live at a time. */
-static bool mode_key(uint8_t key)
-{
-	const a2k_screen_ops_t *ops;
-
-	switch (key) {
-	case KEY_SCOPE: ops = &screen_waveform_ops; break;
-	case KEY_DMM:   ops = &screen_dmm_ops; break;
-	case KEY_AWG:   ops = &screen_awg_ops; break;
-	case KEY_MENU:  ops = &screen_menu_ops; break;
-	default:        return false;
-	}
 	if (a2k_screen_top() != ops) {
 		a2k_screen_set_root(ops, NULL);
 	}
-	return true;
 }
+
+/* App-wide keys, before the top screen sees them. Only one screen's objects live at a time.
+ * Standard: Head = home, Scope/DMM/AWG/Menu = modes. Diag: home <-> F1 key-test grid; the
+ * grid gets every key (it is testing them) and returns home by itself; bench commands post
+ * DIAG_KEY_SHOW to bring home (with its log) up on the UI thread. */
+static bool app_key(uint8_t key)
+{
+#if defined(CONFIG_AW2_KEY_TEST)
+	if (key == DIAG_KEY_SHOW) {
+		go(&screen_home_ops);
+		return true;
+	}
+	if (a2k_screen_top() == &screen_home_ops && key == KEY_F1) {
+		go(&screen_boot_ops);
+		return true;
+	}
+	return false;
+#else
+	switch (key) {
+	case KEY_HEAD:  go(&screen_home_ops); return true;
+	case KEY_SCOPE: go(&screen_waveform_ops); return true;
+	case KEY_DMM:   go(&screen_dmm_ops); return true;
+	case KEY_AWG:   go(&screen_awg_ops); return true;
+	case KEY_MENU:  go(&screen_menu_ops); return true;
+	default:        return false;
+	}
 #endif
+}
 
 int main(void)
 {
@@ -56,15 +58,8 @@ int main(void)
 	scpi_usb_init();
 	a2k_lvgl_task_init();
 	a2k_screen_mgr_init();
-#if defined(CONFIG_AW2_KEY_TEST)
-	a2k_screen_push(&screen_boot_ops, NULL);   /* diag load: key-test grid */
-#if defined(CONFIG_AW2_STOCK_FPGA)
-	a2k_screen_set_key_filter(diag_key);
-#endif
-#else
-	a2k_screen_set_key_filter(mode_key);
-	a2k_screen_push(&screen_waveform_ops, NULL);
-#endif
+	a2k_screen_set_key_filter(app_key);
+	a2k_screen_push(&screen_splash_ops, NULL);
 	LOG_INF("init complete — entering supervisor");
 	supervisor_run();
 	return 0;

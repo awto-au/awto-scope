@@ -9,6 +9,7 @@
 #include <zephyr/kernel.h>
 #include <zephyr/shell/shell.h>
 #include "a2k_board/diag_log.h"
+#include "a2k_board/stock_fpga.h"
 
 /* Shell output, mirrored to the LCD diag screen */
 #define OUT(sh, ...)  do { shell_print(sh, __VA_ARGS__); diag_logf(__VA_ARGS__); } while (0)
@@ -350,3 +351,13 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sub_stock,
 	SHELL_CMD_ARG(dummy, NULL, "dummy <ff|00>: read dummy byte", cmd_dummy, 2, 0),
 	SHELL_SUBCMD_SET_END);
 SHELL_CMD_REGISTER(stock, &sub_stock, "Hantek V07 FPGA design, stock SPI protocol (awto-2000#237)", NULL);
+
+int stock_fpga_ident(uint8_t id[8])
+{
+	k_mutex_lock(&s_lock, K_FOREVER);
+	int rc = st_read(0x05, 8);
+
+	memcpy(id, s_rx, 8);
+	k_mutex_unlock(&s_lock);
+	return rc;
+}
