@@ -22,6 +22,8 @@ struct scope_frame {
 	uint8_t  decim;                        /* log2 decimation used (aw2 gateware; 0 on V07) */
 	uint16_t mv_per_div;                   /* CH1 V/div used */
 	uint16_t mv_per_div2;                  /* CH2 V/div used; 0 = no CH2 data in s2 */
+	uint16_t gain;                         /* Q15 stock gain already applied to s[] */
+	uint16_t gain2;                        /* same for s2[] */
 	float    ts;                           /* seconds per sample */
 	uint8_t  s[FPGA_CAPTURE_DEPTH];        /* CH1, oldest first, trigger at SCOPE_ACQ_TRIG_INDEX */
 	uint8_t  s2[FPGA_CAPTURE_DEPTH];       /* CH2, same time base; valid if mv_per_div2 */
@@ -38,6 +40,9 @@ void scope_acq_get_trigger(uint8_t *level, uint8_t *edge);
 /* Timebase step (a2k_tb_ns index); applies from the next capture, clamped to the table. */
 void scope_acq_set_timebase(uint8_t tb);
 uint8_t scope_acq_get_timebase(void);
+/* Q15 gain (stock volt-cal) for CH1 at the current V/div; A2K_CAL_UNITY if none.
+ * Frame samples are already corrected; trigger codes are raw: a2k_cal_fwd/inv with this. */
+uint16_t scope_acq_gain(void);
 /* Copy the newest frame if it is newer than *seen; returns true and updates *seen. */
 bool scope_acq_latest(struct scope_frame *out, uint32_t *seen);
 /* A frame whose capture started after this call (current settings); stopped: the newest.

@@ -7,7 +7,11 @@
 #include <zephyr/logging/log.h>
 #include <zephyr/sys/atomic.h>
 #include <zephyr/sys/util.h>
+#include "a2k/dsp/cal.h"
 #include "a2k/dsp/scale.h"
+#if defined(CONFIG_AW2_UFM)
+#include "a2k_board/persist.h"
+#endif
 #if defined(CONFIG_AW2_LEDS)
 #include "a2k_board/leds.h"
 #endif
@@ -96,6 +100,30 @@ uint8_t scope_acq_get_timebase(void)
 
 	k_mutex_unlock(&s_lock);
 	return tb;
+}
+
+/* Gain for acquisition mode (0 single, 1 dual), channel and V/div; unity without stock cal. */
+uint16_t scope_acq_cal_gain(unsigned int mode, unsigned int ch, uint16_t mv_per_div)
+{
+#if defined(CONFIG_AW2_UFM)
+	return a2k_cal_gain(persist_stock_cal(), mode, ch, a2k_cal_step(mv_per_div));
+#else
+	ARG_UNUSED(mode); ARG_UNUSED(ch); ARG_UNUSED(mv_per_div);
+	return A2K_CAL_UNITY;
+#endif
+}
+
+/* aw2 gateware: CH1 on both interleaved slices = stock single-channel mode 0, channel 0.
+ * V07 stock capture: dual mode 1. */
+uint16_t scope_acq_gain(void)
+{
+	struct fpga_afe a;
+	bool dual = false;
+
+#if defined(CONFIG_AW2_STOCK_FPGA)
+	dual = s_be == &acq_stock;
+#endif
+	return scope_acq_cal_gain(dual, 0, fpga_afe_get(0, &a) ? FPGA_AFE_DEFAULT.mv_per_div : a.mv_per_div);
 }
 
 bool scope_acq_latest(struct scope_frame *out, uint32_t *seen)
@@ -206,6 +234,8 @@ static int aw2_capture(struct scope_frame *f, atomic_val_t gen)
 	}
 	f->mv_per_div = afe.mv_per_div;
 	f->mv_per_div2 = 0;
+	f->gain = scope_acq_cal_gain(0, 0, afe.mv_per_div);
+	a2k_cal_apply(f->gain, f->s, sizeof(f->s));
 	f->ts = a2k_sample_s(f->decim);
 	return rc;
 }

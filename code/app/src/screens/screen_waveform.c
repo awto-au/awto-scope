@@ -2,9 +2,11 @@
 #include "screens/keys.h"
 #include "a2k/ui/screen_mgr.h"
 #include "scope_acq.h"
+#include "a2k/dsp/cal.h"
 #include "a2k/dsp/measure.h"
 #include "a2k/dsp/scale.h"
 #include <zephyr/logging/log.h>
+#include <zephyr/sys/util.h>
 #include <lvgl.h>
 #include <math.h>
 
@@ -116,12 +118,14 @@ static void update_trig_ui(void)
     char v[12];
 
     scope_acq_get_trigger(&level, &edge);
-    a2k_fmt_si(v, sizeof(v), ((int)level - A2K_ZERO_CODE) * a2k_volts_per_code(ch1_mv()), "V");
+    int cal = a2k_cal_fwd(scope_acq_gain(), level);   /* sample codes are gain-corrected */
+
+    a2k_fmt_si(v, sizeof(v), (cal - A2K_ZERO_CODE) * a2k_volts_per_code(ch1_mv()), "V");
     lv_label_set_text_fmt(s_tinfo, "T %s %s", edge_sym[edge], v);
     /* font height, not object height: the label may not be laid out yet on first call */
     int32_t h = lv_font_get_line_height(lv_obj_get_style_text_font(s_trig, LV_PART_MAIN));
 
-    lv_obj_set_y(s_trig, (int32_t)code_to_y(level) - h / 2);
+    lv_obj_set_y(s_trig, (int32_t)code_to_y((uint8_t)CLAMP(cal, 0, 255)) - h / 2);
 }
 
 static void update_scale_ui(void)

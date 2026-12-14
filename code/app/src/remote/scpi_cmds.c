@@ -6,6 +6,7 @@
 #include <string.h>
 #include <strings.h>
 #include <zephyr/kernel.h>
+#include "a2k/dsp/cal.h"
 #include "a2k/dsp/measure.h"
 #include "a2k/dsp/scale.h"
 #include "a2k_board/fpga.h"
@@ -110,7 +111,11 @@ static scpi_result_t trig_level(scpi_t *ctx)
 	if (!SCPI_ParamDouble(ctx, &v, TRUE)) {
 		return SCPI_RES_ERR;
 	}
-	double code = round(A2K_ZERO_CODE + v / (double)trig_v_per_code());
+	double code = round(A2K_ZERO_CODE + v / (double)trig_v_per_code());   /* corrected code */
+
+	if (code >= 0 && code <= 255) {
+		code = a2k_cal_inv(scope_acq_gain(), (int)code);
+	}
 
 	if (code < SCOPE_ACQ_LEVEL_MIN || code > SCOPE_ACQ_LEVEL_MAX) {
 		SCPI_ErrorPush(ctx, SCPI_ERROR_DATA_OUT_OF_RANGE);
@@ -126,7 +131,7 @@ static scpi_result_t trig_level_q(scpi_t *ctx)
 	uint8_t level, edge;
 
 	scope_acq_get_trigger(&level, &edge);
-	SCPI_ResultFloat(ctx, ((int)level - A2K_ZERO_CODE) * trig_v_per_code());
+	SCPI_ResultFloat(ctx, (a2k_cal_fwd(scope_acq_gain(), level) - A2K_ZERO_CODE) * trig_v_per_code());
 	return SCPI_RES_OK;
 }
 
