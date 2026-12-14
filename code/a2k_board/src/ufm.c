@@ -70,6 +70,12 @@ static uint16_t s_records;
 static uint32_t s_next_seq = 1;
 static bool s_ready;
 static bool s_armed;
+static const struct ufm_backup_ops *s_bk;
+
+void ufm_set_backup(const struct ufm_backup_ops *ops)
+{
+	s_bk = ops;
+}
 
 /* One CS-framed transaction: 4-byte command, optional write payload, optional read. */
 static int xfer(uint8_t op, const uint8_t arg[3], const uint8_t *wr, size_t nw, uint8_t *rd, size_t nr)
@@ -373,10 +379,43 @@ static void scan_page(struct scan *s, unsigned int page, const uint8_t *pg)
 	}
 }
 
+static bool s_stock_blank;
+
+/* Session open. Boot-time check only: reports, never restores. */
+static int stock_blank_locked(void)
+{
+	uint8_t pg[SCAN_CHUNK * UFM_PAGE_BYTES];
+
+	s_stock_blank = true;
+	for (unsigned int p = 0; p < UFM_STOCK_PAGES; p += SCAN_CHUNK) {
+		int rc = rd_locked(p, SCAN_CHUNK, pg);
+
+		for (unsigned int i = 0; !rc && i < SCAN_CHUNK; i++) {
+			if (!zero16(&pg[i * UFM_PAGE_BYTES])) {
+				s_stock_blank = false;
+			}
+		}
+		if (rc) {
+			return rc;
+		}
+	}
+	if (s_stock_blank && s_bk && s_bk->valid && s_bk->valid()) {
+		LOG_WRN("stock cal pages are blank, MCU backup is valid: ufm restore-stock --yes");
+	} else if (s_stock_blank) {
+		LOG_WRN("stock cal pages are blank, no valid MCU backup");
+	}
+	return 0;
+}
+
 static int scan_locked(void)
 {
 	struct scan s = { .last_end = UFM_AW2_FIRST };
 	uint8_t pg[SCAN_CHUNK * UFM_PAGE_BYTES];   /* shell stack is small */
+	int src = stock_blank_locked();
+
+	if (src) {
+		return src;
+	}
 
 	memset(s_idx, 0, sizeof(s_idx));
 	s_records = 0;
@@ -418,6 +457,8 @@ int ufm_store_init(struct ufm_stats *st)
 		st->free_page = s_free;
 		st->records = s_records;
 		st->next_seq = s_next_seq;
+		st->stock_blank = s_stock_blank;
+		st->backup_valid = s_bk && s_bk->valid && s_bk->valid();
 	}
 	k_mutex_unlock(&s_lock);
 	return rc;
@@ -517,6 +558,9 @@ int ufm_store_compact(const struct ufm_blob *live, size_t n, uint8_t *scratch)
 	if (!s_armed) {
 		return -EPERM;
 	}
+	if (!s_bk || !s_bk->save) {
+		return -ENODEV;
+	}
 	for (i = 0; i < n; i++) {
 		if (live[i].id < 1 || live[i].id >= UFM_ID_COUNT || !live[i].len || live[i].len > UFM_MAX_BLOB) {
 			return -EINVAL;
@@ -535,6 +579,15 @@ int ufm_store_compact(const struct ufm_blob *live, size_t n, uint8_t *scratch)
 		goto out;
 	}
 	rc = rd_locked(0, UFM_STOCK_PAGES, scratch);
+	/* A blank image must not overwrite a good backup. */
+	for (i = 0; !rc && i < UFM_STOCK_PAGES && zero16(&scratch[i * UFM_PAGE_BYTES]); i++) {
+	}
+	if (!rc && i < UFM_STOCK_PAGES) {
+		rc = s_bk->save(scratch);
+		if (rc) {
+			LOG_ERR("stock backup to MCU flash failed (%d): UFM not erased", rc);
+		}
+	}
 	if (!rc) {
 		rc = erase_locked();
 	}
@@ -567,6 +620,45 @@ int ufm_store_compact(const struct ufm_blob *live, size_t n, uint8_t *scratch)
 		rc = rescan();
 	}
 out:
+	k_mutex_unlock(&s_lock);
+	return rc;
+}
+
+int ufm_restore_stock(uint8_t *scratch)
+{
+	int rc;
+
+	if (!s_armed) {
+		return -EPERM;
+	}
+	if (!s_bk || !s_bk->load) {
+		return -ENODEV;
+	}
+	rc = s_bk->load(scratch);
+	if (rc) {
+		return rc;
+	}
+	k_mutex_lock(&s_lock, K_FOREVER);
+	rc = begin();
+	if (!rc) {
+		rc = stock_blank_locked();
+		if (!rc && !s_stock_blank) {
+			rc = -EEXIST;
+		}
+		for (unsigned int i = 0; !rc && i < UFM_STOCK_PAGES; i++) {
+			rc = prog_locked(i, &scratch[i * UFM_PAGE_BYTES]);
+		}
+		for (unsigned int i = 0; !rc && i < UFM_STOCK_PAGES; i++) {
+			uint8_t got[UFM_PAGE_BYTES];
+
+			rc = rd_locked(i, 1, got);
+			if (!rc && memcmp(got, &scratch[i * UFM_PAGE_BYTES], UFM_PAGE_BYTES)) {
+				LOG_ERR("verify: stock page %u mismatch", i);
+				rc = -EIO;
+			}
+		}
+		end();
+	}
 	k_mutex_unlock(&s_lock);
 	return rc;
 }
@@ -626,6 +718,8 @@ static int cmd_info(const struct shell *sh, size_t argc, char **argv)
 		shell_error(sh, "ufm: scan error %d", rc);
 		return rc;
 	}
+	shell_print(sh, "stock pages 0..47: %s, MCU backup: %s", st.stock_blank ? "BLANK" : "present",
+		    st.backup_valid ? "valid" : "none/invalid");
 	shell_print(sh, "region p%d..p%d, free from p%u (%u pages left), %u records, next seq %u",
 		    UFM_AW2_FIRST, UFM_PAGES - 1, st.free_page, UFM_PAGES - st.free_page,
 		    st.records, st.next_seq);
@@ -710,6 +804,20 @@ static int cmd_compact_test(const struct shell *sh, size_t argc, char **argv)
 	return rc;
 }
 
+static int cmd_restore_stock(const struct shell *sh, size_t argc, char **argv)
+{
+	int rc;
+
+	if (!yes(sh, argc, argv)) {
+		return -EPERM;
+	}
+	ufm_arm_writes(true);
+	rc = ufm_restore_stock(s_stock);
+	ufm_arm_writes(false);
+	shell_print(sh, "ufm restore-stock: %s (%d)", rc ? "FAIL" : "ok", rc);
+	return rc;
+}
+
 SHELL_STATIC_SUBCMD_SET_CREATE(sub_ufm,
 	SHELL_CMD_ARG(read, NULL, "read <page> [n]: hex pages (read-only)", cmd_read, 2, 1),
 	SHELL_CMD(info, NULL, "scan the aw2 region (read-only)", cmd_info),
@@ -718,6 +826,9 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sub_ufm,
 		      cmd_save_test, 2, 0),
 	SHELL_CMD_ARG(compact-test, NULL, "compact-test --yes: ERASE whole UFM, restore stock + test",
 		      cmd_compact_test, 2, 0),
+	SHELL_CMD_ARG(restore-stock, NULL,
+		      "restore-stock --yes: MCU backup -> blank UFM stock pages (programs UFM)",
+		      cmd_restore_stock, 2, 0),
 	SHELL_SUBCMD_SET_END);
 SHELL_CMD_REGISTER(ufm, &sub_ufm, "MachXO2 UFM storage (aw2 region p64..)", NULL);
 #endif /* CONFIG_AW2_UFM_SHELL */
