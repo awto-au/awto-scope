@@ -27,9 +27,11 @@
 #define COL_TAG    lv_color_make(0x40, 0xC0, 0xFF)
 #define COL_ON     lv_color_make(0x20, 0xC0, 0x40)
 
-#define VAL_Y   60
+#define VAL_Y   18    /* label top; font_dmm_108 ink starts 38 px lower */
+#define BARG_Y  142
 #define FULL    4000   /* CS7721 4000-count: bar full scale */
 
+LV_FONT_DECLARE(font_dmm_108);   /* Noto Sans Bold 108 px, " -.0-9OL" only: code/scripts/font_to_lvgl.py */
 static lv_obj_t *s_scr, *s_value;
 static lv_obj_t *s_func, *s_auto, *s_tags, *s_unit, *s_bar, *s_minmax, *s_info, *s_key[4];
 static uint32_t s_seen;
@@ -128,21 +130,21 @@ void screen_dmm_enter(void *ctx)
 	sep(BAR_H);
 
 	s_tags = label(s_scr, COL_TAG, LV_ALIGN_TOP_LEFT, 6, BAR_H + 5, "");
-	s_value = label(s_scr, COL_VALUE, LV_ALIGN_TOP_LEFT, 20, VAL_Y, "----");
-	lv_obj_set_style_text_font(s_value, &lv_font_montserrat_28, LV_PART_MAIN);
-	s_unit = label(s_scr, COL_VALUE, LV_ALIGN_TOP_RIGHT, -20, VAL_Y, "");
+	s_value = label(s_scr, COL_VALUE, LV_ALIGN_TOP_MID, 0, VAL_Y, "----");
+	lv_obj_set_style_text_font(s_value, &font_dmm_108, LV_PART_MAIN);
+	s_unit = label(s_scr, COL_VALUE, LV_ALIGN_TOP_RIGHT, -6, BAR_H + 2, "");
 	lv_obj_set_style_text_font(s_unit, &lv_font_montserrat_28, LV_PART_MAIN);
 
 	s_bar = lv_bar_create(s_scr);
-	lv_obj_set_pos(s_bar, 10, VAL_Y + 50);
+	lv_obj_set_pos(s_bar, 10, BARG_Y);
 	lv_obj_set_size(s_bar, SCR_W - 20, 10);
 	lv_bar_set_range(s_bar, 0, FULL);
 	lv_obj_set_style_radius(s_bar, 0, LV_PART_MAIN);
 	lv_obj_set_style_radius(s_bar, 0, LV_PART_INDICATOR);
 	lv_obj_set_style_bg_color(s_bar, COL_TRACK, LV_PART_MAIN);
 	lv_obj_set_style_bg_color(s_bar, COL_VALUE, LV_PART_INDICATOR);
-	s_minmax = label(s_scr, COL_DIM, LV_ALIGN_TOP_LEFT, 10, VAL_Y + 68, "");
-	s_info = label(s_scr, COL_DIM, LV_ALIGN_TOP_RIGHT, -10, VAL_Y + 68, "waiting for meter");
+	s_minmax = label(s_scr, COL_DIM, LV_ALIGN_TOP_LEFT, 10, BARG_Y + 18, "");
+	s_info = label(s_scr, COL_DIM, LV_ALIGN_TOP_RIGHT, -10, BARG_Y + 36, "waiting for meter");
 
 	sep(KEYS_Y - SEP_H);
 	rect(s_scr, 0, KEYS_Y, SCR_W, KEYS_H, COL_BAR);
