@@ -241,12 +241,9 @@ static int cmd_ctl(const struct shell *sh, size_t argc, char **argv)
 	return rc;
 }
 
-/* stock afe <1|2> <cfg>: stock relay double-write */
-static int cmd_afe(const struct shell *sh, size_t argc, char **argv)
+/* Coil write cfg, RELAY_MS, held write cfg & 0xf6, RELAY_MS (stock relay double-write). */
+int stock_fpga_afe_write(unsigned int ch, uint8_t cfg)
 {
-	diag_log_show();
-	unsigned int ch = strtoul(argv[1], NULL, 0);
-	uint8_t cfg = strtoul(argv[2], NULL, 0);
 	uint8_t held = cfg & 0xf6;
 
 	if (ch < 1 || ch > 2) {
@@ -259,7 +256,18 @@ static int cmd_afe(const struct shell *sh, size_t argc, char **argv)
 	rc = rc ?: st_write(ch - 1, &held, 1);
 	k_msleep(RELAY_MS);
 	k_mutex_unlock(&s_lock);
-	OUT(sh, "CH%u cfg 0x%02x then 0x%02x rc=%d", ch, cfg, held, rc);
+	return rc;
+}
+
+/* stock afe <1|2> <cfg>: stock relay double-write */
+static int cmd_afe(const struct shell *sh, size_t argc, char **argv)
+{
+	diag_log_show();
+	unsigned int ch = strtoul(argv[1], NULL, 0);
+	uint8_t cfg = strtoul(argv[2], NULL, 0);
+	int rc = stock_fpga_afe_write(ch, cfg);
+
+	OUT(sh, "CH%u cfg 0x%02x then 0x%02x rc=%d", ch, cfg, cfg & 0xf6, rc);
 	return rc;
 }
 

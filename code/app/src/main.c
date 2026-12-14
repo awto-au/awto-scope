@@ -12,6 +12,9 @@
 #include "screens/screen_dmm.h"
 #include "screens/screen_awg.h"
 #include "screens/screen_menu.h"
+#if defined(CONFIG_AW2_STOCK_FPGA)
+#include "screens/screen_relaytest.h"
+#endif
 #include "a2k_board/diag_log.h"
 #include "remote/scpi_port.h"
 #if defined(CONFIG_AW2_CONSOLE_USB)
@@ -29,7 +32,7 @@ static void go(const a2k_screen_ops_t *ops)
 }
 
 /* App-wide keys, before the top screen sees them. Only one screen's objects live at a time.
- * Head = home, Scope/DMM/AWG/Menu = modes. Diag adds: home F1 -> key-test grid, home F2 -> register text page (F1/F2 there pick stock/aw2), which gets
+ * Head = home, Scope/DMM/AWG/Menu = modes. Diag adds: home F1 -> key-test grid, home F2 -> register text page, home F3 / Menu / `relaytest` -> relay click test (F1/F2 there pick stock/aw2), which gets
  * every key (it is testing them) and returns home by itself; bench commands post
  * DIAG_KEY_SHOW to bring home (with its log) up on the UI thread. */
 static bool app_key(uint8_t key)
@@ -50,6 +53,13 @@ static bool app_key(uint8_t key)
 		go(&screen_diagpage_ops);
 		return true;
 	}
+#if defined(CONFIG_AW2_STOCK_FPGA)
+	if (key == DIAG_KEY_RELAYTEST ||
+	    (a2k_screen_top() == &screen_home_ops && (key == KEY_F3 || key == KEY_MENU))) {
+		go(&screen_relaytest_ops);
+		return true;
+	}
+#endif
 #endif
 	switch (key) {
 	case KEY_HEAD:  go(&screen_home_ops); return true;
