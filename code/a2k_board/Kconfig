@@ -40,6 +40,9 @@ config AW2_LCD_DMA_MINPX
         help
             Crossover of DMA setup + IRQ CPU cost vs polled store loop (awto-2000#235).
 
+config AW2_BENCH_LOAD
+    bool "Counter-thread CPU-free benches (lcd bench load, fpga bench spi); bench builds only"
+
 config AW2_FPGA
     bool "MachXO2 FPGA runtime SPI driver"
     depends on SPI

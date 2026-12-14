@@ -569,13 +569,12 @@ static int cmd_lcd_timing(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
-/* `lcd bench [poll|pblit|dma|blit]`: 8 full-screen writes, time per frame.
+/* Frames of one transfer mode; returns elapsed us, or 0 on a bad mode.
  * poll/dma = constant-colour fills; pblit/blit = from flash (incrementing source, the LVGL path). */
-static int cmd_lcd_bench(const struct shell *sh, size_t argc, char **argv)
+static uint32_t bench_frames(const char *mode, uint32_t frames)
 {
 	static const uint16_t cols[] = { 0xF800, 0x07E0, 0x001F, 0xFFFF };
-	const char *mode = (argc > 1) ? argv[1] : "poll";
-	const uint32_t frames = 8, px = (uint32_t)LCD_W * LCD_H;
+	const uint32_t px = (uint32_t)LCD_W * LCD_H;
 	uint32_t t0 = k_cycle_get_32();
 
 	for (uint32_t f = 0; f < frames; f++) {
@@ -593,13 +592,82 @@ static int cmd_lcd_bench(const struct shell *sh, size_t argc, char **argv)
 			lcd_blit_dma((const uint16_t *)DT_REG_ADDR(DT_CHOSEN(zephyr_flash)), px);
 #endif
 		} else {
-			shell_error(sh, "usage: lcd bench [poll|pblit|dma|blit]");
-			return -EINVAL;
+			return 0;
 		}
 	}
-	uint32_t cy = k_cycle_get_32() - t0;
-	uint32_t us = (uint32_t)((uint64_t)cy * 1000000U / sys_clock_hw_cycles_per_sec());
+	return k_cyc_to_us_floor32(k_cycle_get_32() - t0);
+}
 
+#if defined(CONFIG_AW2_BENCH_LOAD)
+/* Lowest-priority counter thread: its count rate is the CPU left over. The shell thread is
+ * raised above it for the run so polled stores starve it, DMA waits let it run. */
+static K_THREAD_STACK_DEFINE(s_cnt_stack, 256);
+static struct k_thread s_cnt_thr;
+static volatile uint32_t s_cnt;
+
+static void cnt_entry(void *a, void *b, void *c)
+{
+	ARG_UNUSED(a); ARG_UNUSED(b); ARG_UNUSED(c);
+	for (;;) {
+		s_cnt++;
+	}
+}
+
+/* `lcd bench load <mode> [frames]`: counts per ms with the shell idle vs during the blits */
+static int cmd_lcd_bench_load(const struct shell *sh, size_t argc, char **argv)
+{
+	const uint32_t frames = (argc > 2) ? strtoul(argv[2], NULL, 0) : 8;
+	const int prio = k_thread_priority_get(k_current_get());
+	const uint32_t idle_ms = 100;
+
+	k_thread_create(&s_cnt_thr, s_cnt_stack, K_THREAD_STACK_SIZEOF(s_cnt_stack), cnt_entry,
+			NULL, NULL, NULL, K_LOWEST_APPLICATION_THREAD_PRIO, 0, K_NO_WAIT);
+	if (prio >= K_LOWEST_APPLICATION_THREAD_PRIO) {
+		k_thread_priority_set(k_current_get(), K_LOWEST_APPLICATION_THREAD_PRIO - 1);
+	}
+
+	uint32_t c0 = s_cnt;
+
+	k_msleep(idle_ms);
+	uint32_t idle = s_cnt - c0;
+
+	c0 = s_cnt;
+	uint32_t us = bench_frames(argv[1], frames);
+	uint32_t busy = s_cnt - c0;
+
+	k_thread_priority_set(k_current_get(), prio);
+	k_thread_abort(&s_cnt_thr);
+	if (!us) {
+		shell_error(sh, "usage: lcd bench load <poll|pblit|dma|blit> [frames]");
+		return -EINVAL;
+	}
+	/* free % = busy rate / idle rate; idle rate = idle / (idle_ms * 1000 us) */
+	uint32_t free_pm = (uint32_t)((uint64_t)busy * idle_ms * 1000U * 1000U / ((uint64_t)idle * us));
+
+	shell_print(sh, "lcd bench load %s: %u us/frame, counter idle %u / %u ms, busy %u / %u us, "
+		    "CPU free %u.%u %%", argv[1], us / frames, idle, idle_ms, busy, us,
+		    free_pm / 10, free_pm % 10);
+	return 0;
+}
+#endif
+
+/* `lcd bench [poll|pblit|dma|blit]`, or `lcd bench load <mode> [frames]` */
+static int cmd_lcd_bench(const struct shell *sh, size_t argc, char **argv)
+{
+	const char *mode = (argc > 1) ? argv[1] : "poll";
+	const uint32_t frames = 8, px = (uint32_t)LCD_W * LCD_H;
+
+#if defined(CONFIG_AW2_BENCH_LOAD)
+	if (argc > 2 && strcmp(mode, "load") == 0) {
+		return cmd_lcd_bench_load(sh, argc - 1, argv + 1);
+	}
+#endif
+	uint32_t us = bench_frames(mode, frames);
+
+	if (!us) {
+		shell_error(sh, "usage: lcd bench [poll|pblit|dma|blit]");
+		return -EINVAL;
+	}
 	shell_print(sh, "lcd bench %s: %u us/frame, %u ns/pixel, %u Mpx/s", mode,
 		    us / frames, (uint32_t)((uint64_t)us * 1000U / (frames * px)),
 		    (uint32_t)((uint64_t)frames * px / us));
@@ -611,7 +679,7 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sub_lcd,
 	SHELL_CMD(test, NULL, "draw corner test pattern", cmd_lcd_test),
 	SHELL_CMD(madctl, NULL, "set MADCTL <hex>", cmd_lcd_madctl),
 	SHELL_CMD(timing, NULL, "FSMC write timing [<addset> <datast>]", cmd_lcd_timing),
-	SHELL_CMD(bench, NULL, "time 8 full-screen writes [poll|pblit|dma|blit]", cmd_lcd_bench),
+	SHELL_CMD(bench, NULL, "time 8 full-screen writes [poll|pblit|dma|blit]; load <mode> [n]: CPU free", cmd_lcd_bench),
 	SHELL_SUBCMD_SET_END);
 SHELL_CMD_REGISTER(lcd, &sub_lcd, "LCD bring-up", cmd_lcd_test);
 #endif /* CONFIG_AW2_LCD */
