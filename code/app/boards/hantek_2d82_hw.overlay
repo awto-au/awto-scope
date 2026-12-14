@@ -21,6 +21,8 @@
 &usart1 {
 	current-speed = <1000000>;
 	/* circular RX ring: very high priority so the bus never starves it, awto-2000#250 */
-	dmas = <&dma1 5 (STM32_DMA_PERIPH_RX | STM32_DMA_PRIORITY_VERY_HIGH)>;
-	dma-names = "rx";
+	/* TX normal-mode DMA, one priority below RX so a TX burst cannot starve it */
+	dmas = <&dma1 5 (STM32_DMA_PERIPH_RX | STM32_DMA_PRIORITY_VERY_HIGH)>,
+	       <&dma1 4 (STM32_DMA_PERIPH_TX | STM32_DMA_PRIORITY_HIGH)>;
+	dma-names = "rx", "tx";
 };

@@ -1,5 +1,5 @@
 /* Shell transport on USART1: circular RX DMA ring (IDLE/HT/TC advance the write index),
- * interrupt-driven TX. Replaces the stock shell_uart backend (awto-2000#250). */
+ * normal-mode TX DMA fed from a ring_buf. Replaces the stock shell_uart backend (awto-2000#250). */
 #include <string.h>
 #include <zephyr/device.h>
 #include <zephyr/devicetree.h>
@@ -18,7 +18,13 @@
 #define DMA_DEV DEVICE_DT_GET(DT_DMAS_CTLR_BY_NAME(SH_NODE, rx))
 #define DMA_CH  DT_DMAS_CELL_BY_NAME(SH_NODE, rx, channel)
 #define DMA_CFG DT_DMAS_CELL_BY_NAME(SH_NODE, rx, channel_config)
+#define TX_CH   DT_DMAS_CELL_BY_NAME(SH_NODE, tx, channel)
+#define TX_CFG  DT_DMAS_CELL_BY_NAME(SH_NODE, tx, channel_config)
 #define USART   ((USART_TypeDef *)DT_REG_ADDR(SH_NODE))
+
+/* Blocking-path wait for a full ring plus the DR and shifter bytes: (size + 1) * 10 bit times * 1.25 */
+#define TX_LIMIT_US ((uint32_t)(((uint64_t)(CONFIG_AW2_SHELL_UART_TX_SIZE + 1) * 10 * 5 * 1000000ULL) / \
+				(4ULL * DT_PROP(SH_NODE, current_speed)) + 1))
 
 #define RING_SIZE CONFIG_AW2_SHELL_UART_RING_SIZE
 #define RING_MASK (RING_SIZE - 1)
@@ -27,7 +33,9 @@ BUILD_ASSERT(IS_POWER_OF_TWO(RING_SIZE), "ring size must be a power of two");
 static struct {
 	struct shell_uart_common common; /* first: console_usb.c casts ctx to this */
 	struct ring_buf tx_rb;
-	atomic_t tx_busy;
+	uint32_t tx_len;   /* bytes claimed by the DMA transfer in flight */
+	uint32_t tx_total; /* bytes the TX DMA has sent */
+	bool tx_busy;
 	uint8_t tx_buf[CONFIG_AW2_SHELL_UART_TX_SIZE];
 	uint8_t rx[RING_SIZE] __aligned(4);
 	uint32_t last_idx; /* DMA write index at the last sync */
@@ -71,10 +79,83 @@ static void dma_cb(const struct device *dev, void *user, uint32_t ch, int status
 	rx_signal();
 }
 
+static void tx_done(bool ok)
+{
+	ring_buf_get_finish(&s.tx_rb, s.tx_len);
+	if (ok) {
+		s.tx_total += s.tx_len;
+	} else {
+		s.st.tx_dma_err++;
+	}
+	s.tx_len = 0;
+	s.tx_busy = false;
+}
+
+/* Starts the largest contiguous chunk if the channel is idle; any context. */
+static void tx_kick(void)
+{
+	unsigned int key = irq_lock();
+	uint8_t *p;
+	uint32_t len;
+
+	while (!s.tx_busy && !ring_buf_is_empty(&s.tx_rb)) {
+		len = ring_buf_get_claim(&s.tx_rb, &p, UINT32_MAX);
+		s.tx_len = len;
+		s.tx_busy = true;
+		if (dma_reload(DMA_DEV, TX_CH, (uint32_t)p, (uint32_t)&USART->DR, len) == 0) {
+			break;
+		}
+		tx_done(false);
+	}
+	irq_unlock(key);
+}
+
+static void tx_dma_cb(const struct device *dev, void *user, uint32_t ch, int status)
+{
+	ARG_UNUSED(dev);
+	ARG_UNUSED(user);
+	ARG_UNUSED(ch);
+	if (status > 0 || !s.tx_busy) {
+		return;
+	}
+	tx_done(status == 0);
+	tx_kick();
+	s.common.handler(SHELL_TRANSPORT_EVT_TX_RDY, s.common.context);
+}
+
+/* Panic/blocking path: finish the in-flight DMA with IRQs off, then flush the ring byte-wise. */
+static void tx_drain_blocking(void)
+{
+	unsigned int key = irq_lock();
+	struct dma_status ds;
+	uint32_t waited = 0;
+	uint8_t *p;
+	uint32_t len;
+
+	if (s.tx_busy) {
+		while (waited < TX_LIMIT_US && dma_get_status(DMA_DEV, TX_CH, &ds) == 0 &&
+		       ds.pending_length != 0) {
+			k_busy_wait(1);
+			waited++;
+		}
+		(void)dma_stop(DMA_DEV, TX_CH);
+		tx_done(waited < TX_LIMIT_US);
+	}
+	while ((len = ring_buf_get_claim(&s.tx_rb, &p, UINT32_MAX)) != 0) {
+		for (uint32_t i = 0; i < len; i++) {
+			uart_poll_out(s.common.dev, p[i]);
+		}
+		s.tx_total += len;
+		ring_buf_get_finish(&s.tx_rb, len);
+	}
+	irq_unlock(key);
+}
+
 static void uart_isr(const struct device *dev, void *user)
 {
 	uint32_t sr = USART->SR;
 
+	ARG_UNUSED(dev);
 	ARG_UNUSED(user);
 	s.st.ore += !!(sr & USART_SR_ORE);
 	s.st.fe += !!(sr & USART_SR_FE);
@@ -85,20 +166,6 @@ static void uart_isr(const struct device *dev, void *user)
 			(void)USART->DR;
 		}
 		rx_signal();
-	}
-	if (uart_irq_tx_ready(dev)) {
-		uint8_t *p;
-		uint32_t len = ring_buf_get_ptr(&s.tx_rb, &p, 0);
-
-		if (len > 0) {
-			int n = uart_fifo_fill(dev, p, len);
-
-			ring_buf_consume(&s.tx_rb, n > 0 ? n : 0);
-		} else {
-			uart_irq_tx_disable(dev);
-			atomic_set(&s.tx_busy, 0);
-		}
-		s.common.handler(SHELL_TRANSPORT_EVT_TX_RDY, s.common.context);
 	}
 }
 
@@ -141,6 +208,34 @@ static int rx_start(void)
 	return rc;
 }
 
+static int tx_start(void)
+{
+	struct dma_block_config blk = {
+		.source_address = (uint32_t)s.tx_buf,
+		.dest_address = (uint32_t)&USART->DR,
+		.block_size = 1,
+		.source_addr_adj = DMA_ADDR_ADJ_INCREMENT,
+		.dest_addr_adj = DMA_ADDR_ADJ_NO_CHANGE,
+	};
+	struct dma_config cfg = {
+		.channel_direction = MEMORY_TO_PERIPHERAL,
+		.source_data_size = 1,
+		.dest_data_size = 1,
+		.source_burst_length = 1,
+		.dest_burst_length = 1,
+		.block_count = 1,
+		.head_block = &blk,
+		.dma_callback = tx_dma_cb,
+		.channel_priority = STM32_DMA_CONFIG_PRIORITY(TX_CFG),
+	};
+	int rc = dma_config(DMA_DEV, TX_CH, &cfg);
+
+	if (rc == 0) {
+		LL_USART_EnableDMAReq_TX(USART);
+	}
+	return rc;
+}
+
 static int sh_init(const struct shell_transport *t, const void *config,
 		   shell_transport_handler_t handler, void *context)
 {
@@ -150,12 +245,22 @@ static int sh_init(const struct shell_transport *t, const void *config,
 	s.common.handler = handler;
 	s.common.context = context;
 	ring_buf_init(&s.tx_rb, sizeof(s.tx_buf), s.tx_buf);
+	s.tx_busy = false;
+	s.tx_len = 0;
 	uart_irq_callback_user_data_set(dev, uart_isr, NULL);
-	return rx_start();
+	int rc = tx_start();
+
+	return rc != 0 ? rc : rx_start();
 }
 
 static int sh_uninit(const struct shell_transport *t)
 {
+	tx_drain_blocking();
+	/* shifter empty before the caller changes baud or power; bounded by one byte time x1.25 */
+	for (uint32_t us = 0; !(USART->SR & USART_SR_TC) && us < TX_LIMIT_US; us++) {
+		k_busy_wait(1);
+	}
+	LL_USART_DisableDMAReq_TX(USART);
 	LL_USART_DisableIT_IDLE(USART);
 	LL_USART_DisableIT_ERROR(USART);
 	LL_USART_DisableDMAReq_RX(USART);
@@ -170,18 +275,27 @@ static int sh_enable(const struct shell_transport *t, bool blocking)
 
 static int sh_write(const struct shell_transport *t, const void *data, size_t len, size_t *cnt)
 {
+	uint32_t used;
+
 	if (s.common.blocking_tx) {
+		tx_drain_blocking();
 		for (size_t i = 0; i < len; i++) {
 			uart_poll_out(s.common.dev, ((const uint8_t *)data)[i]);
 		}
+		s.tx_total += len;
 		*cnt = len;
 		s.common.handler(SHELL_TRANSPORT_EVT_TX_RDY, s.common.context);
 		return 0;
 	}
 	*cnt = ring_buf_put(&s.tx_rb, data, len);
-	if (atomic_set(&s.tx_busy, 1) == 0) {
-		uart_irq_tx_enable(s.common.dev);
+	if (*cnt < len) {
+		s.st.tx_short++;
 	}
+	used = ring_buf_size_get(&s.tx_rb);
+	if (used > s.st.tx_hwm) {
+		s.st.tx_hwm = used;
+	}
+	tx_kick();
 	return 0;
 }
 
@@ -259,6 +373,7 @@ void aw2_uart_stats_get(struct aw2_uart_stats *out)
 	ring_sync();
 	*out = s.st;
 	out->rx_total = s.wr_total;
+	out->tx_total = s.tx_total;
 }
 
 static int cmd_stats(const struct shell *sh, size_t argc, char **argv)
@@ -269,6 +384,8 @@ static int cmd_stats(const struct shell *sh, size_t argc, char **argv)
 	shell_print(sh, "ring %u B, rx_total %u, ring hwm %u", RING_SIZE, a.rx_total, a.hwm);
 	shell_print(sh, "ovf_events %u, ovf_bytes %u", a.ovf_events, a.ovf_bytes);
 	shell_print(sh, "ORE %u, FE %u, NE %u, dma_err %u", a.ore, a.fe, a.ne, a.dma_err);
+	shell_print(sh, "tx_total %u, tx_dma_err %u, tx ring %u B hwm %u, tx_short %u", a.tx_total,
+		    a.tx_dma_err, ring_buf_capacity_get(&s.tx_rb), a.tx_hwm, a.tx_short);
 	return 0;
 }
 
@@ -282,7 +399,7 @@ static int cmd_clear(const struct shell *sh, size_t argc, char **argv)
 }
 
 SHELL_STATIC_SUBCMD_SET_CREATE(uart_cmds,
-	SHELL_CMD(stats, NULL, "RX ring and USART error counters", cmd_stats),
+	SHELL_CMD(stats, NULL, "RX/TX ring and USART error counters", cmd_stats),
 	SHELL_CMD(clear, NULL, "zero the counters", cmd_clear),
 	SHELL_SUBCMD_SET_END);
 SHELL_CMD_REGISTER(uart, &uart_cmds, "console UART", NULL);
