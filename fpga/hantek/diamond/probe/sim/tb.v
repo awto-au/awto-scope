@@ -6,7 +6,7 @@ module tb;
   wire pwm1, pwm2, enca, encb, f1, f2, a1d, a1s, a1t, a2d, a2s, a2t, mute, pd, dclk;
   wire [11:0] dd;
   probe_top dut (.clk_in(clk_in), .spi_cs_n(cs_n), .da(8'h5A), .db(8'hA5), .enca(enca), .encb(encb),
-    .pwm_ch1(pwm1), .pwm_ch2(pwm2), .fast_ch1(f1), .fast_ch2(f2),
+    .spi_sck(), .spi_miso(), .spi_mosi(), .pin2_in(1'b0), .pwm_ch1(pwm1), .fast_ch1(f1), .fast_ch2(f2),
     .afe1_ds(a1d), .afe1_shcp(a1s), .afe1_stcp(a1t), .afe2_ds(a2d), .afe2_shcp(a2s), .afe2_stcp(a2t),
     .awg_mute(mute), .dac_pd(pd), .dac_clk(dclk), .dac_d(dd));
   reg [7:0] m;

@@ -6,9 +6,9 @@ Fails (exit 1) unless:
   - .prf SYSCONFIG agrees with the report; the .bit is the one the report names
   - stream: preamble found, VERIFY_ID = 0x012BA043, USERCODE as expected, <= 2175 pages (16 B)
   - every used pin is in the V07 iomap, every output pin is an iomap output,
-    none of the reserved pins (11-26, sysCONFIG/power) are used
+    none of the reserved pins (11-26, power) are used; SPI pads 31/32/49 required (EFB user SPI)
 SLAVE_SPI_PORT is read from Diamond's own bitgen report, not decoded from the bit.
-Usage: lint_probe_bitstream.py --iomap V07.iomap.tsv --impl DIR [--emit-load-bin OUT.bin]
+Usage: lint_probe_bitstream.py --iomap V07.iomap.tsv --impl DIR [--emit-load-bin OUT.bit]  (OUT = whole .bit, header included)
 Log: tmp/logs/lint_probe_bitstream.log
 """
 import argparse
@@ -24,7 +24,8 @@ PAGE_BYTES = 16
 MAX_PAGES = 2175
 IDCODE = bytes.fromhex("012ba043")
 PREAMBLE = bytes.fromhex("ffffbdb3")
-RESERVED_PINS = set(range(11, 27)) | {31, 32, 44, 46, 47, 48, 49, 50}
+RESERVED_PINS = set(range(11, 27)) | {44, 46, 47, 48, 50}
+SPI_PADS = {"spi_sck": 31, "spi_miso": 32, "spi_mosi": 49}  # EFB user SPI, hard-wired to the sysCONFIG SPI pins
 PLL_REF_PINS = {1}  # iomap conn=hardip, input only
 
 
@@ -70,7 +71,7 @@ def main() -> int:
     ap.add_argument("--iomap", required=True, type=Path)
     ap.add_argument("--impl", required=True, type=Path, help="Diamond implementation dir")
     ap.add_argument("--usercode", default="AW2\0")
-    ap.add_argument("--emit-load-bin", type=Path, help="write the raw stream (from preamble) for SSPI load")
+    ap.add_argument("--emit-load-bin", type=Path, help="write the WHOLE Diamond .bit (header included) for SSPI load")
     a = ap.parse_args()
 
     log_path = repo_root() / "tmp" / "logs" / "lint_probe_bitstream.log"
@@ -116,15 +117,20 @@ def main() -> int:
 
     iomap = load_iomap(a.iomap)
     for port, (pin, d) in sorted(pad.items(), key=lambda kv: kv[1][0]):
+        if port in SPI_PADS:
+            check(SPI_PADS[port] == pin and d == "BIDI" and pin in iomap and iomap[pin]["conn"] == "hardip",
+                  f"pin {pin:>2} {port:<10} {d:<4} EFB user SPI pad (iomap hardip)")
+            continue
         ok = pin in iomap and pin not in RESERVED_PINS and (iomap[pin]["conn"] != "hardip" or (pin in PLL_REF_PINS and d == "IN"))
         if d in ("OUT", "BIDI"):
             ok = ok and iomap[pin]["dir"] == "out"
         check(ok, f"pin {pin:>2} {port:<10} {d:<4} (iomap dir {iomap.get(pin, {}).get('dir', '-')})")
     check(len(pad) > 0, f"{len(pad)} pad rows parsed")
+    check(set(SPI_PADS) <= set(pad), "EFB SPI SCK/MISO/MOSI pads present (SPISCKI/MISOI/MOSII must not be tied off)")
 
     if a.emit_load_bin and not fails:
-        a.emit_load_bin.write_bytes(stream)
-        log.info("wrote %s (%d B)", a.emit_load_bin, len(stream))
+        a.emit_load_bin.write_bytes(data)  # a stream cut to the preamble aborts with BSE ABRT
+        log.info("wrote %s (%d B, whole .bit)", a.emit_load_bin, len(data))
     log.info("RESULT: %s", "FAIL (%d)" % len(fails) if fails else "PASS")
     return 1 if fails else 0
 

@@ -1,5 +1,5 @@
 # B3 probe pin map, LCMXO2-1200HC-4TG100C. Directions/IO types follow the V07 iomap.
-# Pins 11-26, 44, 46-50, 31/32/49 (sysCONFIG / SPI hard IP) and 61 (untraced) stay unassigned.
+# Pins 11-26, 44, 46-48, 50 and 61 (untraced) stay unassigned. 31/32/49 carry the EFB user SPI (hard-wired).
 FREQUENCY PORT "clk_in" 25 MHz;
 FREQUENCY NET "clkos2" 62.5 MHz;
 SYSCONFIG SLAVE_SPI_PORT=ENABLE MASTER_SPI_PORT=DISABLE CONFIGURATION=CFG JTAG_PORT=ENABLE;
@@ -7,6 +7,10 @@ USERCODE HEX "41573200";
 
 LOCATE COMP "clk_in"   SITE "1";
 LOCATE COMP "spi_cs_n" SITE "27";
+# spi_sck/miso/mosi: EFB SPI ports are hard-wired to pins 31/32/49; LOCATE is refused under SLAVE_SPI_PORT
+IOBUF PORT "spi_sck"  IO_TYPE=LVCMOS33 PULLMODE=UP;
+IOBUF PORT "spi_miso" IO_TYPE=LVCMOS33 PULLMODE=NONE;
+IOBUF PORT "spi_mosi" IO_TYPE=LVCMOS33 PULLMODE=NONE;
 IOBUF PORT "clk_in"   IO_TYPE=LVTTL33 PULLMODE=NONE;
 IOBUF PORT "spi_cs_n" IO_TYPE=LVTTL33 PULLMODE=UP;
 

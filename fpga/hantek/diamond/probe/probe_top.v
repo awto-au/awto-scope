@@ -7,6 +7,9 @@
 module probe_top (
     input  wire        clk_in,      // pin 1, 25 MHz
     input  wire        spi_cs_n,    // pin 27 (MCU PA4)
+    inout  wire        spi_sck,     // pin 31 MCLK/CCLK, shared with sysCONFIG SSPI
+    inout  wire        spi_miso,    // pin 32 SO/SPISO
+    inout  wire        spi_mosi,    // pin 49 SI/SISPI
     // ADC data
     input  wire [7:0]  da,
     input  wire [7:0]  db,
@@ -241,6 +244,12 @@ module probe_top (
         end
     end
 
+    // ---- user SPI pads: EFB SCK/MISO/MOSI ports must reach the shared SPI pins (TN-02163 s9, ds s2.15.2) ----
+    wire sck_i, sck_o, sck_en, miso_i, miso_o, miso_en, mosi_i, mosi_o, mosi_en;
+    BB bb_sck  (.I(sck_o),  .T(~sck_en),  .O(sck_i),  .B(spi_sck));
+    BB bb_miso (.I(miso_o), .T(~miso_en), .O(miso_i), .B(spi_miso));
+    BB bb_mosi (.I(mosi_o), .T(~mosi_en), .O(mosi_i), .B(spi_mosi));
+
     // ---- EFB: hardened user SPI slave, WISHBONE into fabric ----
     EFB #(
         .EFB_I2C1("DISABLED"), .EFB_I2C2("DISABLED"), .EFB_SPI("ENABLED"),
@@ -261,7 +270,9 @@ module probe_top (
         .PLL0DATI3(1'b0), .PLL0DATI2(1'b0), .PLL0DATI1(1'b0), .PLL0DATI0(1'b0), .PLL0ACKI(1'b0),
         .PLL1DATI7(1'b0), .PLL1DATI6(1'b0), .PLL1DATI5(1'b0), .PLL1DATI4(1'b0),
         .PLL1DATI3(1'b0), .PLL1DATI2(1'b0), .PLL1DATI1(1'b0), .PLL1DATI0(1'b0), .PLL1ACKI(1'b0),
-        .SPISCKI(1'b0), .SPIMISOI(1'b0), .SPIMOSII(1'b0), .SPISCSN(spi_cs_n),
+        .SPISCKI(sck_i), .SPIMISOI(miso_i), .SPIMOSII(mosi_i), .SPISCSN(spi_cs_n),
+        .SPISCKO(sck_o), .SPISCKEN(sck_en), .SPIMISOO(miso_o), .SPIMISOEN(miso_en),
+        .SPIMOSIO(mosi_o), .SPIMOSIEN(mosi_en),
         .TCCLKI(1'b0), .TCRSTN(1'b1), .TCIC(1'b0), .UFMSN(1'b1)
     );
 endmodule
