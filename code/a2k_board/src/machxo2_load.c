@@ -8,6 +8,8 @@
 #include <zephyr/shell/shell.h>
 #include <stdlib.h>
 #include <string.h>
+#include "a2k_board/fpga.h"
+#include "a2k_board/stock_fpga.h"
 
 #define SSPI_NODE  DT_NODELABEL(machxo2_sspi)
 #define PROBE_NODE DT_NODELABEL(fpga_spi)
@@ -165,6 +167,36 @@ static void recover(const struct shell *sh)
 	report_ids(sh);
 }
 
+/* Pads tri-state during config, so the 595s hold unknown bits: re-send the relay bytes (awto-2000#257).
+ * USERCODE 0 = V07 (stock double-write), 0x41573200 = probe image (none), else aw2 gateware. */
+#define UC_PROBE 0x41573200u
+
+static void afe_resend(const struct shell *sh)
+{
+	uint32_t uc = 0;
+
+	if (read32(F_USERCODE, &uc) || uc == UC_PROBE || (uc == 0 && !IS_ENABLED(CONFIG_AW2_STOCK_FPGA))) {
+		return;
+	}
+	for (unsigned int ch = 0; ch < 2; ch++) {
+		struct fpga_afe a;
+		uint8_t cfg = 0;
+		int rc;
+
+		if (fpga_afe_get(ch, &a)) {
+			a = FPGA_AFE_DEFAULT;
+		}
+		if (uc == 0) {
+			cfg = stock_fpga_afe_coil(ch);
+			rc = cfg ? 0 : fpga_afe_cfg(&a, &cfg);
+			rc = rc ?: stock_fpga_afe_write(ch + 1, cfg);
+		} else {
+			rc = fpga_afe_apply(ch, &a);
+		}
+		shell_print(sh, "fpga: AFE CH%u resend rc=%d", ch + 1, rc);
+	}
+}
+
 static int cmd_status(const struct shell *sh, size_t argc, char **argv)
 {
 	ARG_UNUSED(argc); ARG_UNUSED(argv);
@@ -196,6 +228,8 @@ static int cmd_refresh(const struct shell *sh, size_t argc, char **argv)
 
 	if (rc) {
 		shell_error(sh, "fpga: refresh failed (%d)", rc);
+	} else {
+		afe_resend(sh);
 	}
 	report_ids(sh);
 	k_mutex_unlock(&s_lock);
@@ -286,7 +320,7 @@ static int load_sram(const struct shell *sh)
 	xfer(F_NOOP, NULL, 0);
 	shell_print(sh, "fpga: loaded %u B, burst %u us, total %u us, USERCODE 0x%08x status 0x%08x",
 		    s_img_hdr.len, burst_us, us_since(t_all), uc, st);
-	/* TODO #257: re-send the safe AFE front-end bytes (pads tri-state during config) */
+	afe_resend(sh);
 	return 0;
 fail:
 	recover(sh);
