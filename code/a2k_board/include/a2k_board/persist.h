@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "a2k_board/ufm.h"
+#include "a2k/dsp/cal.h"
 
 /*
  * aw2-owned cal + settings in the UFM log (awto-2000#248). Stock's pages 0..47 are never touched.
@@ -45,6 +46,10 @@ struct persist_settings {
 
 /* After calibration_init (stock backup) and fpga_init: read-only scan + load. Never writes. */
 int persist_init(void);
+
+/* Stock volt-cal gains read from UFM pages 31..41 (read-only); NULL if the stock image has
+ * no valid volt block (flags at 0x1f8 / 0x2f4 != 1): callers use unity. */
+const struct a2k_cal *persist_stock_cal(void);
 
 /* Apply loaded settings to the drivers. Call once, after all drivers are up and before arming. */
 void persist_apply_settings(void);

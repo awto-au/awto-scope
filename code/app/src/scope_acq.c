@@ -6,7 +6,11 @@
 #include <zephyr/logging/log.h>
 #include <zephyr/sys/atomic.h>
 #include <zephyr/sys/util.h>
+#include "a2k/dsp/cal.h"
 #include "a2k/dsp/scale.h"
+#if defined(CONFIG_AW2_UFM)
+#include "a2k_board/persist.h"
+#endif
 #if defined(CONFIG_AW2_LEDS)
 #include "a2k_board/leds.h"
 #endif
@@ -92,6 +96,24 @@ uint8_t scope_acq_get_timebase(void)
 
 	k_mutex_unlock(&s_lock);
 	return tb;
+}
+
+/* Capture is CH1 on both interleaved slices = stock single-channel mode 0, channel 0. */
+static uint16_t cal_gain(uint16_t mv_per_div)
+{
+#if defined(CONFIG_AW2_UFM)
+	return a2k_cal_gain(persist_stock_cal(), 0, 0, a2k_cal_step(mv_per_div));
+#else
+	ARG_UNUSED(mv_per_div);
+	return A2K_CAL_UNITY;
+#endif
+}
+
+uint16_t scope_acq_gain(void)
+{
+	struct fpga_afe a;
+
+	return cal_gain(fpga_afe_get(0, &a) ? FPGA_AFE_DEFAULT.mv_per_div : a.mv_per_div);
 }
 
 bool scope_acq_latest(struct scope_frame *out, uint32_t *seen)
@@ -210,8 +232,12 @@ static void acq_thread(void *a, void *b, void *c)
 			k_sem_give(&s_go);        /* re-arm: new settings, or retry after an error */
 			continue;
 		}
+		uint16_t gain = cal_gain(afe.mv_per_div);
+
+		a2k_cal_apply(gain, s_back, sizeof(s_back));
 		k_mutex_lock(&s_lock, K_FOREVER);
 		memcpy(s_latest.s, s_back, sizeof(s_back));
+		s_latest.gain = gain;
 		s_latest.level = trig.level;
 		s_latest.edge = trig.edge;
 		s_latest.tb = tb;
