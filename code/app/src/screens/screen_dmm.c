@@ -39,7 +39,7 @@ static const struct theme {
 	/* dark: all text bright on black (Dan, 2026-12-14) */
 	{ LV_COLOR_MAKE(0x00, 0x00, 0x00), LV_COLOR_MAKE(0x18, 0x18, 0x18), LV_COLOR_MAKE(0x50, 0x50, 0x50),
 	  LV_COLOR_MAKE(0xFF, 0xFF, 0xFF), LV_COLOR_MAKE(0xFF, 0xFF, 0xFF),
-	  LV_COLOR_MAKE(0x40, 0xFF, 0x60), LV_COLOR_MAKE(0x30, 0x30, 0x30) },
+	  LV_COLOR_MAKE(0x40, 0xFF, 0x60), LV_COLOR_MAKE(0x08, 0x08, 0x08) },
 	/* light */
 	{ LV_COLOR_MAKE(0xFF, 0xFF, 0xFF), LV_COLOR_MAKE(0xD8, 0xD8, 0xD8), LV_COLOR_MAKE(0x90, 0x90, 0x90),
 	  LV_COLOR_MAKE(0x00, 0x00, 0x00), LV_COLOR_MAKE(0x00, 0x00, 0x00),
@@ -187,7 +187,7 @@ void screen_dmm_enter(void *ctx)
 	lv_obj_set_style_radius(s_bar, 0, LV_PART_MAIN);
 	lv_obj_set_style_radius(s_bar, 0, LV_PART_INDICATOR);
 	lv_obj_set_style_bg_color(s_bar, T->track, LV_PART_MAIN);
-	lv_obj_set_style_bg_opa(s_bar, 42, LV_PART_MAIN);   /* faint track, as the old default theme drew it */
+	lv_obj_set_style_bg_opa(s_bar, LV_OPA_COVER, LV_PART_MAIN);
 	lv_obj_set_style_bg_opa(s_bar, LV_OPA_COVER, LV_PART_INDICATOR);
 	lv_obj_set_style_bg_color(s_bar, T->value, LV_PART_INDICATOR);
 	s_minmax = label(s_scr, T->text, LV_ALIGN_TOP_LEFT, 10, BARG_Y + 12, "");   /* MIN, left */
