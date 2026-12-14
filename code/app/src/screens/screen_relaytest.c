@@ -33,24 +33,45 @@ static volatile uint8_t s_phase;
 static volatile bool s_dirty;
 static bool s_restore;
 
+static bool is_coil(unsigned int bit)
+{
+	return (FPGA_AFE_COILS >> bit) & 1;
+}
+
+static uint8_t other_coil(unsigned int bit)
+{
+	return FPGA_AFE_COILS & ~(1u << bit);
+}
+
+/* Value written for the step: coil bits pulse from the cleared base, others toggle. */
+static uint8_t test_cfg(void)
+{
+	return is_coil(s_bit) ? s_base | (1u << s_bit) : s_base ^ (1u << s_bit);
+}
+
 static void work_fn(struct k_work *w);
 static K_WORK_DEFINE(s_work, work_fn);
 
 static void work_fn(struct k_work *w)
 {
 	ARG_UNUSED(w);
-	stock_fpga_afe_write(s_ch + 1, s_base);
 	if (s_restore) {
+		stock_fpga_afe_write(1, s_base);
+		stock_fpga_afe_write(2, s_base);
 		return;
+	}
+	stock_fpga_afe_write(s_ch + 1, s_base);
+	if (is_coil(s_bit)) {
+		/* latching relay: pulse the other coil first so this pulse must flip it */
+		stock_fpga_afe_write(s_ch + 1, s_base | other_coil(s_bit));
 	}
 	k_msleep(GAP_MS);
 	s_phase = P_CLICK;
 	s_dirty = true;
 	k_msleep(SHOW_MS);
-	int rc = stock_fpga_afe_write(s_ch + 1, s_base ^ (1u << s_bit));
+	int rc = stock_fpga_afe_write(s_ch + 1, test_cfg());
 
 	if (rc) {
-		LOG_ERR("relaytest: write rc=%d", rc);
 		buzzer_play(BZ_ERROR);
 	}
 	s_phase = P_WAIT;
@@ -86,7 +107,7 @@ static void finish(void)
 static void answer(uint8_t r)
 {
 	LOG_INF("relaytest CH%u bit %u (0x%02x -> 0x%02x): %s", s_ch + 1, s_bit, s_base,
-		s_base ^ (1u << s_bit), r == R_YES ? "click" : "no click");
+		test_cfg(), r == R_YES ? "click" : "no click");
 	s_res[s_ch][s_bit] = r;
 	buzzer_play(r == R_YES ? BZ_YES : BZ_NO);
 	if (++s_bit == BITS) {
@@ -121,9 +142,10 @@ static void draw(void)
 		snprintf(t + n, sizeof(t) - n, "\nbase 0x%02x. F4 = exit", s_base);
 	} else {
 		lv_obj_set_style_text_font(s_lbl, lv_font_get_default(), LV_PART_MAIN);
-		snprintf(t, sizeof(t), "CH%u bit %u  (0x%02x -> 0x%02x)\n\n%s\n\n"
+		snprintf(t, sizeof(t), "CH%u %s bit %u  (0x%02x -> 0x%02x)\n\n%s\n\n"
 			 "F1 yes  F2 no  F3 repeat  F4 abort",
-			 s_ch + 1, s_bit, s_base, s_base ^ (1u << s_bit),
+			 s_ch + 1, !is_coil(s_bit) ? "line" : s_bit == 0 ? "relay coil A" : "relay coil B",
+			 s_bit, s_base, test_cfg(),
 			 s_phase == P_BUSY ? "getting ready..." :
 			 s_phase == P_CLICK ? "clicking now" : "Did you hear a click?");
 	}
