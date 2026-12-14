@@ -55,7 +55,7 @@ int dmm_decode(const uint8_t nib[DMM_FRAME_LEN], struct dmm_reading *out)
 		if (seg == SEG_L) {
 			overload = true;
 			r.digits[i] = DMM_DIGIT_BLANK;
-		} else if (seg == SEG_BLANK && !seen_digit) {
+		} else if (seg == SEG_BLANK) {   /* stock whitelists blank in any position */
 			r.digits[i] = DMM_DIGIT_BLANK;
 		} else if (d >= 0) {
 			r.digits[i] = (uint8_t)d;

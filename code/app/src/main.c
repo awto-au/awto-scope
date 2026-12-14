@@ -24,8 +24,8 @@ static void go(const a2k_screen_ops_t *ops)
 }
 
 /* App-wide keys, before the top screen sees them. Only one screen's objects live at a time.
- * Standard: Head = home, Scope/DMM/AWG/Menu = modes. Diag: home <-> F1 key-test grid; the
- * grid gets every key (it is testing them) and returns home by itself; bench commands post
+ * Head = home, Scope/DMM/AWG/Menu = modes. Diag adds: home F1 -> key-test grid, which gets
+ * every key (it is testing them) and returns home by itself; bench commands post
  * DIAG_KEY_SHOW to bring home (with its log) up on the UI thread. */
 static bool app_key(uint8_t key)
 {
@@ -34,21 +34,24 @@ static bool app_key(uint8_t key)
 		go(&screen_home_ops);
 		return true;
 	}
+	if (a2k_screen_top() == &screen_boot_ops) {
+		return false;
+	}
 	if (a2k_screen_top() == &screen_home_ops && key == KEY_F1) {
 		go(&screen_boot_ops);
 		return true;
 	}
-	return false;
-#else
+#endif
 	switch (key) {
 	case KEY_HEAD:  go(&screen_home_ops); return true;
-	case KEY_SCOPE: go(&screen_waveform_ops); return true;
 	case KEY_DMM:   go(&screen_dmm_ops); return true;
+#if !defined(CONFIG_AW2_KEY_TEST)   /* scope/AWG need aw2_gateware; diag runs on the stock FPGA */
+	case KEY_SCOPE: go(&screen_waveform_ops); return true;
 	case KEY_AWG:   go(&screen_awg_ops); return true;
 	case KEY_MENU:  go(&screen_menu_ops); return true;
+#endif
 	default:        return false;
 	}
-#endif
 }
 
 int main(void)

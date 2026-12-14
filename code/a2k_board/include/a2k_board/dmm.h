@@ -18,6 +18,18 @@ int dmm_init(void);
 void dmm_sr_write(unsigned int n, uint8_t v);
 uint8_t dmm_sr_get(unsigned int n);
 void dmm_dc_volts(void);
+
+/* Meter function requests run on the system workqueue (stock sequences take 0.2-1 s).
+ * The meter only auto-ranges; HOLD/REL are software (no 595 lines, awto-2000#240). */
+enum dmm_func {
+	DMM_FN_DCV, DMM_FN_ACV, DMM_FN_MV, DMM_FN_OHM, DMM_FN_CONT, DMM_FN_DIODE, DMM_FN_CAP,
+	DMM_FN_DCA, DMM_FN_ACA, DMM_FN_DCMA, DMM_FN_ACMA, DMM_FN_COUNT,
+};
+int dmm_func_set(enum dmm_func f);
+enum dmm_func dmm_func_get(void);   /* last requested */
+bool dmm_func_supported(enum dmm_func f);
+const char *dmm_func_name(enum dmm_func f);
+
 const a2k_drv_t *dmm_status(void);
 
 /* Newest complete frame decoded. Returns 0, -EAGAIN (no frame yet) or the decode result:

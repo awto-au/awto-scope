@@ -146,30 +146,201 @@ static int front_init(void)
 	return 0;
 }
 
-/* fw_dmm_range_set: DC volts, auto-ranging (stock power-on default) */
+/* ── functions: stock 74HC595 sequences (awto-2000#240) ──────────────────────
+ * - SR1 b4:1 = CS7721 MEA4:1, b6 = SELECT button (active low); SR2 = 3 opto signals, role unknown.
+ * - No REL/RANGE lines exist; HOLD and REL are done in software by the UI. */
+
+enum { OP_SR1, OP_SR2, OP_SELECT, OP_SELECT_IF };
+
+struct sr_step {
+	uint8_t op;
+	uint8_t val;   /* OP_SR1/2: byte; OP_SELECT_IF: frame[0] bit mask that needs a SELECT */
+	uint16_t ms;   /* wait after the step */
+};
+
+#define SEQ(...) { ((const struct sr_step[]){ __VA_ARGS__ }), \
+	sizeof((const struct sr_step[]){ __VA_ARGS__ }) / sizeof(struct sr_step) }
+#define OHM_BASE { OP_SR1, 0xEF, 300 }, { OP_SR2, 0x31, 100 }, { OP_SR2, 0x3F, 50 }, { OP_SR1, 0xFB, 50 }
+#define F0_AC 0x8   /* frame nibble 0: bit3 AC, bit2 DC */
+#define F0_DC 0x4
+
+static const struct {
+	const struct sr_step *steps;
+	uint8_t n;
+} s_func_seq[DMM_FN_COUNT] = {
+	[DMM_FN_DCV]   = SEQ({ OP_SR1, 0xF5, 50 }, { OP_SR2, 0xCF, 50 }, { OP_SR2, 0xC1, 50 }),
+	[DMM_FN_ACV]   = SEQ({ OP_SR1, 0xF3, 50 }, { OP_SR2, 0xCF, 100 }, { OP_SR2, 0xC1, 50 }),
+	[DMM_FN_MV]    = SEQ({ OP_SR1, 0xF7, 50 }, { OP_SR2, 0xCF, 100 }, { OP_SR2, 0x3F, 50 }),
+	[DMM_FN_OHM]   = SEQ(OHM_BASE),
+	[DMM_FN_DIODE] = SEQ(OHM_BASE, { OP_SELECT, 0, 0 }),
+	[DMM_FN_CONT]  = SEQ(OHM_BASE, { OP_SELECT, 0, 100 }, { OP_SELECT, 0, 0 }),
+	[DMM_FN_CAP]   = SEQ({ OP_SR1, 0xEF, 100 }, { OP_SR2, 0x31, 100 }, { OP_SR2, 0x3F, 100 }),
+	[DMM_FN_DCA]   = SEQ({ OP_SR1, 0xF1, 750 }, { OP_SELECT_IF, F0_AC, 0 }),
+	[DMM_FN_ACA]   = SEQ({ OP_SR1, 0xF1, 750 }, { OP_SELECT_IF, F0_DC, 0 }),
+	[DMM_FN_DCMA]  = SEQ({ OP_SR1, 0xFD, 750 }, { OP_SELECT_IF, F0_AC, 0 }),
+	[DMM_FN_ACMA]  = SEQ({ OP_SR1, 0xFD, 750 }, { OP_SELECT_IF, F0_DC, 0 }),
+};
+
+/* fw_dmm_pulse_select: SELECT released, pressed, released */
+static void select_pulse(void)
+{
+	dmm_sr_write(0, s_sr[0] | BIT(6)); k_msleep(50);
+	dmm_sr_write(0, s_sr[0] & ~BIT(6)); k_msleep(100);
+	dmm_sr_write(0, s_sr[0] | BIT(6)); k_msleep(50);
+}
+
+static void run_func(enum dmm_func f)
+{
+	for (int i = 0; i < s_func_seq[f].n; i++) {
+		const struct sr_step *st = &s_func_seq[f].steps[i];
+
+		if (st->op == OP_SR1 || st->op == OP_SR2) {
+			dmm_sr_write(st->op, st->val);
+		} else if (st->op == OP_SELECT || (s_latest[0] & st->val)) {
+			select_pulse();
+		}
+		k_msleep(st->ms);
+	}
+}
+
+static bool s_front_up;
+static atomic_t s_req_func = ATOMIC_INIT(-1);
+static enum dmm_func s_func = DMM_FN_DCV;
+static uint32_t s_func_seq_done;   /* s_seq when the last sequence finished */
+
 void dmm_dc_volts(void)
 {
-	dmm_sr_write(0, 0xF5); k_msleep(STEP_MS);
-	dmm_sr_write(1, 0xCF); k_msleep(STEP_MS);
-	dmm_sr_write(1, 0xC1); k_msleep(STEP_MS);
+	run_func(DMM_FN_DCV);
+	s_func = DMM_FN_DCV;
+}
+
+/* fw_dmm_validate_mode_codes: does the frame's annunciator set match the function? */
+static bool frame_matches(enum dmm_func f, const struct dmm_reading *r)
+{
+	bool ac = r->flags & DMM_FLAG_AC, dc = r->flags & DMM_FLAG_DC, m = r->prefix_exp10 == -3;
+
+	switch (f) {
+	case DMM_FN_DCV:   return r->unit == DMM_UNIT_VOLT && dc && !m;
+	case DMM_FN_ACV:   return r->unit == DMM_UNIT_VOLT && ac;
+	case DMM_FN_MV:    return r->unit == DMM_UNIT_VOLT && dc && m;
+	case DMM_FN_OHM:   return r->unit == DMM_UNIT_OHM && !(r->flags & DMM_FLAG_BEEP);
+	case DMM_FN_CONT:  return r->unit == DMM_UNIT_OHM && (r->flags & DMM_FLAG_BEEP);
+	case DMM_FN_DIODE: return r->flags & DMM_FLAG_DIODE;
+	case DMM_FN_CAP:   return r->unit == DMM_UNIT_FARAD;
+	case DMM_FN_DCA:   return r->unit == DMM_UNIT_AMPERE && dc && !m;
+	case DMM_FN_ACA:   return r->unit == DMM_UNIT_AMPERE && ac && !m;
+	case DMM_FN_DCMA:  return r->unit == DMM_UNIT_AMPERE && dc && m;
+	case DMM_FN_ACMA:  return r->unit == DMM_UNIT_AMPERE && ac && m;
+	default:           return true;
+	}
 }
 
 static void front_work_fn(struct k_work *w)
 {
 	ARG_UNUSED(w);
-	int rc = front_init();
+	if (!s_front_up) {
+		int rc = front_init();
 
-	if (rc) {
-		LOG_ERR("dmm: front end bring-up failed (%d)", rc);
-	} else {
+		if (rc) {
+			LOG_ERR("dmm: front end bring-up failed (%d)", rc);
+			return;
+		}
+		s_front_up = true;
+		s_func_seq_done = s_seq;
 		LOG_INF("dmm: front end up, DC volts (SR1 0x%02x SR2 0x%02x)", s_sr[0], s_sr[1]);
+	}
+	atomic_val_t f = atomic_set(&s_req_func, -1);
+
+	if (f >= 0) {
+		run_func((enum dmm_func)f);
+		s_func = (enum dmm_func)f;
+		s_func_seq_done = s_seq;
+		LOG_INF("dmm: %s (SR1 0x%02x SR2 0x%02x)", dmm_func_name(s_func), s_sr[0], s_sr[1]);
 	}
 }
 static K_WORK_DEFINE(s_front_work, front_work_fn);
-#define FRONT_START() k_work_submit(&s_front_work)   /* ~1 s of stock waits: off the boot path */
+
+/* Mode self-check: frames are ~4/s. Skip SETTLE_FRAMES after a sequence (the meter is still
+ * switching), then re-send after MISMATCH_FRAMES wrong frames in a row; give up after RETRIES. */
+#define CHECK_MS        500
+#define SETTLE_FRAMES   8
+#define MISMATCH_FRAMES 3
+#define RETRIES         3
+
+static void check_work_fn(struct k_work *w);
+static K_WORK_DELAYABLE_DEFINE(s_check_work, check_work_fn);
+
+static void check_work_fn(struct k_work *w)
+{
+	static uint32_t last_seq, bad;
+	static uint8_t retries;
+	struct dmm_reading r;
+	uint32_t seq;
+
+	ARG_UNUSED(w);
+	k_work_schedule(&s_check_work, K_MSEC(CHECK_MS));
+	if (!s_front_up || atomic_get(&s_req_func) >= 0 || dmm_reading_get(&r, &seq) == -EAGAIN ||
+	    seq == last_seq || seq < s_func_seq_done + SETTLE_FRAMES) {
+		return;
+	}
+	last_seq = seq;
+	if (r.status == DMM_INVALID || frame_matches(s_func, &r)) {
+		bad = 0;
+		retries = 0;
+		return;
+	}
+	if (++bad < MISMATCH_FRAMES || retries >= RETRIES) {
+		return;
+	}
+	bad = 0;
+	if (++retries == RETRIES) {
+		LOG_ERR("dmm: meter not in %s after %u re-sends", dmm_func_name(s_func), RETRIES);
+	}
+	LOG_WRN("dmm: frame does not match %s, re-sending", dmm_func_name(s_func));
+	atomic_set(&s_req_func, s_func);
+	k_work_submit(&s_front_work);
+}
+
+bool dmm_func_supported(enum dmm_func f) { return f < DMM_FN_COUNT && s_func_seq[f].n; }
+
+int dmm_func_set(enum dmm_func f)
+{
+	if (!dmm_func_supported(f)) {
+		return -ENOTSUP;
+	}
+	atomic_set(&s_req_func, f);
+	k_work_submit(&s_front_work);
+	return 0;
+}
+
+enum dmm_func dmm_func_get(void)
+{
+	atomic_val_t f = atomic_get(&s_req_func);
+
+	return f >= 0 ? (enum dmm_func)f : s_func;
+}
+
+
+#define FRONT_START() do { k_work_submit(&s_front_work); \
+	k_work_schedule(&s_check_work, K_MSEC(CHECK_MS)); } while (0)   /* ~1 s of stock waits: off the boot path */
 #else
 #define FRONT_START() do { } while (0)
+bool dmm_func_supported(enum dmm_func f) { return false; }
+int dmm_func_set(enum dmm_func f) { return -ENOTSUP; }
+enum dmm_func dmm_func_get(void) { return DMM_FN_DCV; }
 #endif
+
+const char *dmm_func_name(enum dmm_func f)
+{
+	static const char * const names[DMM_FN_COUNT] = {
+		[DMM_FN_DCV] = "DC V", [DMM_FN_ACV] = "AC V", [DMM_FN_MV] = "DC mV",
+		[DMM_FN_OHM] = "Ohm", [DMM_FN_CONT] = "Continuity", [DMM_FN_DIODE] = "Diode",
+		[DMM_FN_CAP] = "Capacitance", [DMM_FN_DCA] = "DC A",
+		[DMM_FN_ACA] = "AC A", [DMM_FN_DCMA] = "DC mA", [DMM_FN_ACMA] = "AC mA",
+	};
+
+	return f < DMM_FN_COUNT ? names[f] : "?";
+}
 
 int dmm_init(void)
 {

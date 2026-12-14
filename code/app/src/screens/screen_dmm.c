@@ -1,47 +1,162 @@
+/* DMM screen: Fluke-style chrome, large text readout, bar graph, min/max, softkeys.
+ * Keys: F1/DOWN next function, UP previous, F2 REL, F3 HOLD, F4 clear min/max.
+ * The meter only auto-ranges; REL and HOLD are software (awto-2000#240). */
 #include "screens/screen_dmm.h"
 #include "screens/keys.h"
 #include "a2k/ui/screen_mgr.h"
 #include "a2k_board/dmm.h"
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <lvgl.h>
+#include <math.h>
+
+#define SCR_W   320
+#define SCR_H   240
+#define BAR_H   20
+#define SEP_H   2
+#define KEYS_H  26
+#define KEYS_Y  (SCR_H - KEYS_H)
 
 #define COL_BG     lv_color_make(0x10, 0x10, 0x10)
+#define COL_BAR    lv_color_make(0x18, 0x18, 0x18)
+#define COL_SEP    lv_color_make(0x50, 0x50, 0x50)
 #define COL_VALUE  lv_color_make(0xFF, 0xE0, 0x00)
+#define COL_TRACK  lv_color_make(0x22, 0x22, 0x22)
 #define COL_DIM    lv_color_make(0x80, 0x80, 0x80)
-#define COL_FLAG   lv_color_make(0x40, 0xC0, 0xFF)
+#define COL_TAG    lv_color_make(0x40, 0xC0, 0xFF)
+#define COL_ON     lv_color_make(0x20, 0xC0, 0x40)
 
-static lv_obj_t *s_scr;
-static lv_obj_t *s_value;
-static lv_obj_t *s_flags;
-static lv_obj_t *s_info;
+#define VAL_Y   60
+#define FULL    4000   /* CS7721 4000-count: bar full scale */
+
+static lv_obj_t *s_scr, *s_value;
+static lv_obj_t *s_func, *s_auto, *s_tags, *s_unit, *s_bar, *s_minmax, *s_info, *s_key[4];
 static uint32_t s_seen;
+static bool s_hold, s_rel, s_rel_arm, s_mm_valid;
+static double s_rel_v, s_min, s_max;   /* base units; soft-float at 4 frames/s is fine */
+static enum dmm_unit s_unit_last;
+static struct dmm_reading s_last;
 
-static lv_obj_t *label(lv_obj_t *parent, const lv_font_t *font, lv_color_t col,
-		       lv_align_t align, int32_t x, int32_t y, const char *text)
+static lv_obj_t *rect(lv_obj_t *p, int x, int y, int w, int h, lv_color_t c)
 {
-	lv_obj_t *l = lv_label_create(parent);
+	lv_obj_t *o = lv_obj_create(p);
 
-	lv_obj_set_style_text_font(l, font, LV_PART_MAIN);
-	lv_obj_set_style_text_color(l, col, LV_PART_MAIN);
-	lv_obj_align(l, align, x, y);
-	lv_label_set_text(l, text);
+	lv_obj_remove_style_all(o);
+	lv_obj_set_pos(o, x, y);
+	lv_obj_set_size(o, w, h);
+	lv_obj_set_style_bg_color(o, c, LV_PART_MAIN);
+	lv_obj_set_style_bg_opa(o, LV_OPA_COVER, LV_PART_MAIN);
+	return o;
+}
+
+static lv_obj_t *label(lv_obj_t *p, lv_color_t c, lv_align_t a, int x, int y, const char *t)
+{
+	lv_obj_t *l = lv_label_create(p);
+
+	lv_obj_set_style_text_color(l, c, LV_PART_MAIN);
+	lv_obj_align(l, a, x, y);
+	lv_label_set_text(l, t);
 	return l;
+}
+
+static int64_t pow10i(int e)
+{
+	int64_t v = 1;
+
+	while (e-- > 0) {
+		v *= 10;
+	}
+	return v;
+}
+
+/* reading -> base units, and back to a count at the reading's own resolution */
+static double to_val(const struct dmm_reading *r) { return r->count * pow(10, r->exp10); }
+static int64_t to_count(double v, const struct dmm_reading *r) { return llround(v / pow(10, r->exp10)); }
+
+static const char *prefix(int8_t e)
+{
+	return e == -9 ? "n" : e == -6 ? "u" : e == -3 ? "m" : e == 3 ? "k" : e == 6 ? "M" : "";
+}
+
+static void fmt_count(char *b, size_t n, int64_t c, const struct dmm_reading *r)
+{
+	int64_t div = pow10i(r->frac_digits), mag = c < 0 ? -c : c;
+
+	if (r->frac_digits) {
+		snprintf(b, n, "%s%d.%0*d", c < 0 ? "-" : "", (int)(mag / div), (int)r->frac_digits, (int)(mag % div));
+	} else {
+		snprintf(b, n, "%d", (int)c);
+	}
+}
+
+static void sep(int y) { rect(s_scr, 0, y, SCR_W, SEP_H, COL_SEP); }
+
+static void show_keys(void)
+{
+	lv_obj_set_style_text_color(s_key[1], s_rel ? COL_ON : lv_color_white(), LV_PART_MAIN);
+	lv_obj_set_style_text_color(s_key[2], s_hold ? COL_ON : lv_color_white(), LV_PART_MAIN);
+}
+
+static void reset_stats(void)
+{
+	s_mm_valid = false;
+	lv_label_set_text(s_minmax, "");
+}
+
+static void show_func(void)
+{
+	lv_label_set_text(s_func, dmm_func_name(dmm_func_get()));
+	s_rel = s_rel_arm = false;
+	reset_stats();
+	show_keys();
 }
 
 void screen_dmm_enter(void *ctx)
 {
+	static const char *const keys[4] = { "FUNC", "REL", "HOLD", "CLR MIN/MAX" };
+
 	ARG_UNUSED(ctx);
 	s_scr = lv_obj_create(NULL);
 	lv_obj_set_style_bg_color(s_scr, COL_BG, LV_PART_MAIN);
 	lv_obj_set_style_bg_opa(s_scr, LV_OPA_COVER, LV_PART_MAIN);
 
-	label(s_scr, &lv_font_montserrat_14, COL_DIM, LV_ALIGN_TOP_LEFT, 6, 4, "DMM  CS7721");
-	s_value = label(s_scr, &lv_font_montserrat_28, COL_VALUE, LV_ALIGN_CENTER, 0, -10, "----");
-	s_flags = label(s_scr, &lv_font_montserrat_14, COL_FLAG, LV_ALIGN_CENTER, 0, 36, "");
-	s_info = label(s_scr, &lv_font_montserrat_14, COL_DIM, LV_ALIGN_BOTTOM_LEFT, 6, -4,
-		       "waiting for meter frames");
+	rect(s_scr, 0, 0, SCR_W, BAR_H, COL_BAR);
+	label(s_scr, COL_VALUE, LV_ALIGN_TOP_LEFT, 4, 2, "DMM");
+	s_func = label(s_scr, lv_color_white(), LV_ALIGN_TOP_MID, 0, 2, "");
+	s_auto = label(s_scr, COL_TAG, LV_ALIGN_TOP_RIGHT, -4, 2, "");
+	sep(BAR_H);
+
+	s_tags = label(s_scr, COL_TAG, LV_ALIGN_TOP_LEFT, 6, BAR_H + 5, "");
+	s_value = label(s_scr, COL_VALUE, LV_ALIGN_TOP_LEFT, 20, VAL_Y, "----");
+	lv_obj_set_style_text_font(s_value, &lv_font_montserrat_28, LV_PART_MAIN);
+	s_unit = label(s_scr, COL_VALUE, LV_ALIGN_TOP_RIGHT, -20, VAL_Y, "");
+	lv_obj_set_style_text_font(s_unit, &lv_font_montserrat_28, LV_PART_MAIN);
+
+	s_bar = lv_bar_create(s_scr);
+	lv_obj_set_pos(s_bar, 10, VAL_Y + 50);
+	lv_obj_set_size(s_bar, SCR_W - 20, 10);
+	lv_bar_set_range(s_bar, 0, FULL);
+	lv_obj_set_style_radius(s_bar, 0, LV_PART_MAIN);
+	lv_obj_set_style_radius(s_bar, 0, LV_PART_INDICATOR);
+	lv_obj_set_style_bg_color(s_bar, COL_TRACK, LV_PART_MAIN);
+	lv_obj_set_style_bg_color(s_bar, COL_VALUE, LV_PART_INDICATOR);
+	s_minmax = label(s_scr, COL_DIM, LV_ALIGN_TOP_LEFT, 10, VAL_Y + 68, "");
+	s_info = label(s_scr, COL_DIM, LV_ALIGN_TOP_RIGHT, -10, VAL_Y + 68, "waiting for meter");
+
+	sep(KEYS_Y - SEP_H);
+	rect(s_scr, 0, KEYS_Y, SCR_W, KEYS_H, COL_BAR);
+	for (int i = 0; i < 4; i++) {
+		if (i) {
+			rect(s_scr, i * SCR_W / 4, KEYS_Y + 3, 1, KEYS_H - 6, COL_SEP);
+		}
+		s_key[i] = label(s_scr, lv_color_white(), LV_ALIGN_TOP_LEFT, i * SCR_W / 4, KEYS_Y + 5, keys[i]);
+		lv_obj_set_width(s_key[i], SCR_W / 4);
+		lv_obj_set_style_text_align(s_key[i], LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+	}
 	s_seen = 0;
+	s_hold = false;
+	show_func();
 	lv_screen_load(s_scr);
 }
 
@@ -54,39 +169,132 @@ void screen_dmm_exit(void *ctx)
 	}
 }
 
+static void step_func(int dir)
+{
+	enum dmm_func f = (enum dmm_func)((dmm_func_get() + DMM_FN_COUNT + dir) % DMM_FN_COUNT);
+
+	if (dmm_func_set(f) == 0) {
+		show_func();
+		lv_label_set_text(s_info, "switching");
+	}
+}
+
 void screen_dmm_key(void *ctx, uint8_t key)
 {
 	ARG_UNUSED(ctx);
-	if (key == KEY_ENTER) {
-		a2k_screen_pop();
+	switch (key) {
+	case KEY_F1:
+	case KEY_DOWN:
+		step_func(1);
+		break;
+	case KEY_UP:
+		step_func(-1);
+		break;
+	case KEY_F2:   /* REL: zero on the next good reading */
+		s_rel_arm = !s_rel;
+		s_rel = false;
+		reset_stats();
+		show_keys();
+		break;
+	case KEY_F3:
+		s_hold = !s_hold;
+		show_keys();
+		break;
+	case KEY_F4:
+		reset_stats();
+		break;
+	default:
+		break;
 	}
+}
+
+static void show_value(int64_t c, const struct dmm_reading *r, bool ol)
+{
+	char t[24];
+	int64_t mag = c < 0 ? -c : c;
+
+	ol = ol || mag > 9999;
+	if (ol) {
+		lv_label_set_text(s_value, "OL");
+	} else {
+		fmt_count(t, sizeof(t), c, r);
+		lv_label_set_text(s_value, t);
+	}
+	lv_bar_set_value(s_bar, ol ? FULL : (int32_t)MIN(mag, FULL), LV_ANIM_OFF);
+}
+
+static void update_minmax(double nv, const struct dmm_reading *r)
+{
+	char lo[24], hi[24];
+
+	if (!s_mm_valid) {
+		s_min = s_max = nv;
+		s_mm_valid = true;
+	}
+	s_min = MIN(s_min, nv);
+	s_max = MAX(s_max, nv);
+	fmt_count(lo, sizeof(lo), to_count(s_min, r), r);
+	fmt_count(hi, sizeof(hi), to_count(s_max, r), r);
+	lv_label_set_text_fmt(s_minmax, "MIN %s  MAX %s %s%s", lo, hi, prefix(r->prefix_exp10),
+			      r->unit == DMM_UNIT_OHM ? "Ohm" : dmm_unit_name(r->unit));
 }
 
 void screen_dmm_render(void *ctx)
 {
-	static const char * const names[] = { "AC", "DC", "AUTO", "DIODE", "BEEP", "HOLD", "REL", "BAT" };
+	static const char *const tag_names[] = { "AC", "DC", NULL, "DIODE", "BEEP", NULL, NULL, "BAT" };
 	struct dmm_reading r;
-	struct dmm_stats st;
 	uint32_t seq = 0;
-	char text[32];
-	char flags[48] = "";
+	char tags[48] = "";
 	size_t n = 0;
 
 	ARG_UNUSED(ctx);
-	if (!s_scr || dmm_reading_get(&r, &seq) == -EAGAIN || seq == s_seen) {
+	if (!s_scr) {
+		return;
+	}
+	int rc = dmm_reading_get(&r, &seq);
+
+	if (rc == -EAGAIN || seq == s_seen || s_hold) {
 		return;
 	}
 	s_seen = seq;
-	dmm_reading_format(&r, text, sizeof(text));
-	lv_label_set_text(s_value, text);
-	for (int i = 0; i < ARRAY_SIZE(names); i++) {
-		if (r.flags & BIT(i)) {
-			n += snprintf(&flags[n], sizeof(flags) - n, "%s%s", n ? "  " : "", names[i]);
+	if (rc == -EBADMSG) {
+		lv_label_set_text(s_info, "bad frame");
+		return;
+	}
+	bool ol = r.status == DMM_OVERLOAD;
+
+	if (r.unit != s_unit_last) {   /* unit changed under us (function switch): drop REL/stats */
+		s_unit_last = r.unit;
+		s_rel = false;
+		reset_stats();
+		show_keys();
+	}
+	if (s_rel_arm && !ol) {
+		s_rel_v = to_val(&r);
+		s_rel = true;
+		s_rel_arm = false;
+		show_keys();
+	}
+	double nv = to_val(&r) - (s_rel ? s_rel_v : 0);
+
+	show_value(ol ? 0 : to_count(nv, &r), &r, ol);
+	if (!ol) {
+		update_minmax(nv, &r);
+	}
+	lv_label_set_text_fmt(s_unit, "%s%s", prefix(r.prefix_exp10),
+			      r.unit == DMM_UNIT_OHM ? "Ohm" : dmm_unit_name(r.unit));
+	for (int i = 0; i < ARRAY_SIZE(tag_names); i++) {
+		if (tag_names[i] && (r.flags & BIT(i))) {
+			n += snprintf(&tags[n], sizeof(tags) - n, "%s%s", n ? "  " : "", tag_names[i]);
 		}
 	}
-	lv_label_set_text(s_flags, flags);
-	dmm_stats_get(&st);
-	lv_label_set_text_fmt(s_info, "frame %u   resyncs %u", seq, st.frames_bad_seq);
+	if (s_rel) {
+		n += snprintf(&tags[n], sizeof(tags) - n, "%sREL", n ? "  " : "");
+	}
+	lv_label_set_text(s_tags, tags);
+	lv_label_set_text(s_auto, (r.flags & DMM_FLAG_AUTO) ? "AUTO" : "");
+	lv_label_set_text(s_info, "");
+	s_last = r;
 }
 
 const a2k_screen_ops_t screen_dmm_ops = {

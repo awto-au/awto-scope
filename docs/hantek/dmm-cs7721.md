@@ -26,24 +26,22 @@ Datasheets: CS7721 2-page EN | FS9721_LP3 full 32-page EN
 | 64 TXD | RS232 serial data out | PA3 (USART2 RX, 2400 baud) — see `fw_dmm_usart_init` in named.c | [V] |
 | 84 ENTX | RS232 output enable (active low) | ? — likely GND-strapped | [?] |
 
-### Control inputs — STM32 → shift register → CS7721
+### Control inputs — STM32 → 74HC595 → CS7721
 
-MEA1–4, SELECT, RANGE, HOLD, REL, HZ/DUTY, CAP are **static parallel inputs** on the CS7721.
-Logic: floating/open = 1, connected to VSS = 0.
-
-The STM32 does NOT drive these directly. A shift register sits between:
+Full code-traced spec: awto-au/awto-2000#240. Driver: `code/a2k_board/src/dmm.c`.
 
 | STM32 pin | Role |
 |---|---|
-| PE0 | Shift register serial data (bit-bang) — see `fw_dmm_usart_send_byte` in named.c |
-| PC4 | Shift register clock — see `fw_dmm_usart_send_byte` in named.c |
-| PE6 | SR1 latch/strobe — pulsed after each command byte (HOLD/REL/SELECT/RANGE) |
-| PB0 | SR2 latch/strobe — pulsed after MEA/mode byte — see `fw_dmm_bit_send_clk` in named.c |
+| PE0 | 595 serial data, MSB first |
+| PC4 | 595 clock, idles high, data on rising edge |
+| PE6 | SR1 latch (high pulse) |
+| PB0 | SR2 latch (high pulse) |
+| PB15 | TIM1 CH3N ~110.6 kHz, 54 % high: powers the isolated DMM side |
 
-Two shift registers in series: SR1 carries CS7721 command lines, SR2 carries MEA/mode lines.
-Shift register type: 74HC595 (confirmed — TSOP16 on AFE board). U600 outputs are shorted in groups: bits[5:4] and bits[3:1] always move together and are always the complement of bits[7:6]. Effectively two signals drive all 5 optos across the isolation barrier.
-
-CS7721 control pins driven by SR outputs: MEA1–4 (pins 32–29), SELECT (23), RANGE (24), REL (25), HOLD (26). Logic: open/floating = 1, VSS = 0.
+- Pace: 100 µs per clock phase, 200 µs latch; at 1 µs no frames arrive (optocouplers).
+- SR1 b4:1 = MEA4:1; SR1 b6 = SELECT button, active low; SR1 b7 pulsed once at first entry (role unknown).
+- SR2 = 3 optocoupled signals: b7:6, b5:4 (complement of b7:6), b3:1. Not MEA; role unknown. Reproduce stock values.
+- No HOLD, REL or RANGE lines: the meter only auto-ranges; HOLD/REL are software.
 
 ---
 
@@ -68,61 +66,26 @@ Source: FS9721_LP3 §10.1. Open=1, VSS=0. MEA4=MSB, MEA1=LSB.
 
 ---
 
-## SR byte truth table per DMM mode
+## Function sequences (stock, awto-2000#240)
 
-Two daisy-chained 74HC595s, both fed from PE0 (data) + PC4 (clock):
-- **SR1 / U9** (latch PE6): HOLD/REL/SELECT/RANGE command pins — `fw_dmm_usart_send_byte`
-- **SR2 / U600** (latch PB0): MEA1–4 + SELECT via 5 optocouplers across isolation barrier — `fw_dmm_bit_send_clk`
+Writes are `value, wait ms`. Shadows start 0xFF.
 
-U600/SR2 drives **trigger/pulse inputs** (RANGE, REL, HOLD, SELECT, and one more) via 5 optocouplers — NOT the static MEA1-4 lines. MEA1-4 are set by U9/SR1. SR2 has **3 independent signals** across 7 output pins (QA always 0):
-
-| Group | Pins | Bits | Signal |
+| Function | Stock fn | Sequence | MEA4:1 |
 |---|---|---|---|
-| A | QH + QG | 7:6 | independent |
-| B | QF + QE | 5:4 | independent |
-| C | QD + QC + QB | 3:2:1 | independent |
+| First entry | — | drive on, 300; SR1 FF 50, 7F 50, FF 50; 300; then DC V | — |
+| DC V | `fw_dmm_func_dcv` | SR1 F5 50; SR2 CF 50; SR2 C1 50 | 1010 |
+| AC V | `fw_dmm_func_acv` | SR1 F3 50; SR2 CF 100; SR2 C1 50 | 1001 |
+| DC mV | `fw_dmm_func_dcmv` | SR1 F7 50; SR2 CF 100; SR2 3F 50 | 1011 |
+| Ohm | `fw_dmm_func_ohm_cont_diode(6)` | SR1 EF 300; SR2 31 100; SR2 3F 50; SR1 FB 50 | 1101 |
+| Diode | same (8) | Ohm + 1 SELECT | 1101 |
+| Continuity | same (7) | Ohm + SELECT, 100, SELECT | 1101 |
+| Capacitance | `fw_dmm_func_cap` | SR1 EF 100; SR2 31 100; SR2 3F 100 | 0111 |
+| DC A / AC A | `fw_dmm_func_a(1/2)` | SR1 F1, 750; SELECT if frame AC (DC A) / DC (AC A) | 1000 |
+| DC mA / AC mA | `fw_dmm_func_ma(3/4)` | SR1 FD, 750; same AC/DC rule | 1110 |
 
-SR2 drives CS7721 trigger inputs (RANGE/REL/HOLD/SELECT/Hz-DUTY) via 5 optos — NOT static MEA lines. MEA4:3:2:1 (§10.1) is set by U9/SR1. SR2 shorted groups (code-confirmed): [QH=QG], [QF=QE], [QD=QC=QB], QA=0 always. clk1=transient pulse, clk2=latched idle. 1=opto driven=CS7721 pin LOW. SELECT pulse via `fw_dmm_pulse_bit6` (bit6 U9 ctrl_reg).
-
-| M | Function | U9 SR1 | clk | QH | QG | QF | QE | QD | QC | QB | QA | MEA4:3:2:1 | SEL |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 0 | DC Voltage (range) | `0x14` | clk1 | 1 | 1 | 0 | 0 | 1 | 1 | 1 | 0 | 1111 | — |
-| 0 | DC Voltage (range) | `0x14` | clk2 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 1111 | — |
-| 1 | DC Voltage | `0x1A` | clk1 | 0 | 0 | 1 | 1 | 0 | 0 | 0 | 0 | 1111 | — |
-| 1 | DC Voltage | `0x1A` | clk2 | 0 | 0 | 1 | 1 | 1 | 1 | 1 | 0 | 1111 | — |
-| 2 | AC Voltage | `0x1A` | clk1 | 0 | 0 | 1 | 1 | 0 | 0 | 0 | 0 | 1111 | ×1 |
-| 2 | AC Voltage | `0x1A` | clk2 | 0 | 0 | 1 | 1 | 1 | 1 | 1 | 0 | 1111 | ×1 |
-| 3 | Ohms | `0x10` | — | — | — | — | — | — | — | — | — | 1101 | — |
-| 4 | Ohms / Continuity | `0x1C` | — | — | — | — | — | — | — | — | — | 1101 | — |
-| 5 | HOLD | `0x16` | clk1 | 1 | 1 | 0 | 0 | 1 | 1 | 1 | 0 | 1111 | — |
-| 5 | HOLD | `0x16` | clk2 | 0 | 0 | 1 | 1 | 1 | 1 | 1 | 0 | 1111 | — |
-| 6 | REL | `0x12` | clk1 | 1 | 1 | 0 | 0 | 1 | 1 | 1 | 0 | 1101 | — |
-| 6 | REL | `0x12` | clk2 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 1101 | — |
-| 7 | Diode | `0x10` | — | — | — | — | — | — | — | — | — | 1101 | ×1 |
-| 8 | Capacitance | `0x1C` | — | — | — | — | — | — | — | — | — | 1101 | ×1 |
-| 9 | AC Current (mA) | `0x1A` | clk1 | 0 | 0 | 1 | 1 | 0 | 0 | 0 | 0 | 1110 | ×1 |
-| 9 | AC Current (mA) | `0x1A` | clk2 | 0 | 0 | 1 | 1 | 1 | 1 | 1 | 0 | 1110 | ×1 |
-| 10 | Init / mA range | `0x0E` | clk1 | 0 | 0 | 1 | 1 | 0 | 0 | 0 | 0 | 1110 | — |
-| 10 | Init / mA range | `0x0E` | clk2 | 0 | 0 | 1 | 1 | 1 | 1 | 1 | 0 | 1110 | — |
-
-Modes 3,4,7,8: no SR2 clk — trigger pins idle, MEA set by prior transition.
-
----
-
-## Mode state tracking and SELECT safety
-
-Mode state is held in **`g_dmm_mode_byte`** (SRAM `0x2000D381`). `fw_dmm_mode_dispatch` (`0x08029AB8`) reads this byte and calls the appropriate absolute CS7721 command function — modes are NOT set by counting SELECT pulses, they are set by explicit MEA bit patterns via the shift register.
-
-The SELECT input on CS7721 cycles through modes sequentially (it is a pulse/toggle input per §10.1). The firmware compensates by reading back the CS7721's own RS232 frame before pulsing SELECT:
-
-- `fw_dmm_send_cmd_low` / `fw_dmm_send_cmd_high` check `frame[0]` of the live CS7721 RX buffer (`0x2000D180`) before deciding whether to send a SELECT strobe:
-  - bit 3 (AC flag): checked before entering DC current modes (cmd=1, cmd=3)
-  - bit 2 (AC+ flag): checked before entering diode/cap modes (cmd=2, cmd=4)
-  - If the flag shows the chip is already in the wrong sub-mode, one extra `fw_dmm_pulse_bit6()` strobe is sent to advance it
-
-This is **positional compensation, not a safety interlock**. There is no check on input signal level, no jack-position detection, and nothing prevents the firmware commanding current mode while a voltage source is connected. If `g_dmm_mode_byte` is corrupted or the CS7721 frame is stale, the compensating pulse can land on the wrong mode — potentially switching to current measurement under voltage.
-
-`fw_dmm_validate_gpio_triplet` validates the MEA GPIO pattern against the expected value for `g_dmm_mode_byte` and re-calls `fw_dmm_mode_dispatch` on mismatch — but this re-issues the same mode command, not a safe fallback.
+- SELECT pulse (`fw_dmm_pulse_select`): SR1 b6 set 50, clear 100, set 50.
+- Mode self-check (`fw_dmm_validate_mode_codes`): stock re-sends the sequence when the frame annunciators don't match the function. aw2 does the same, with settle and retry limits.
+- A/mA calibration factors live in the MachXO2 UFM; V/Ohm/F have none. Not applied by aw2 yet.
 
 ---
 
