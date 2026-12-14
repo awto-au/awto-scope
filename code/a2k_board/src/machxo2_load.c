@@ -2,6 +2,7 @@
  * Only the const frames below can be sent: no CF/UFM/Feature Row write. Plan: awto-2000#257. */
 #include <zephyr/kernel.h>
 #include <zephyr/drivers/spi.h>
+#include <a2k_board/spi1.h>
 #include <zephyr/sys/byteorder.h>
 #include <zephyr/sys/crc.h>
 #include <zephyr/logging/log.h>
@@ -84,7 +85,7 @@ static int xfer(enum frame_id id, uint8_t *rd, size_t n)
 	const struct spi_buf_set txs = { .buffers = tb, .count = n ? 2 : 1 };
 	const struct spi_buf_set rxs = { .buffers = rb, .count = n ? 2 : 1 };
 
-	return spi_transceive_dt(&s_sspi, &txs, n ? &rxs : NULL);
+	return aw2_spi1_transceive(&s_sspi, &txs, n ? &rxs : NULL);
 }
 
 static int read32(enum frame_id id, uint32_t *v)
@@ -261,7 +262,7 @@ static int load_sram(const struct shell *sh)
 	const struct spi_buf_set txs = { .buffers = tb, .count = 2 };
 
 	t0 = k_cycle_get_32();
-	rc = spi_write_dt(&s_sspi, &txs);
+	rc = aw2_spi1_write(&s_sspi, &txs);
 	uint32_t burst_us = us_since(t0);
 
 	if (rc) {
@@ -337,7 +338,7 @@ static int cmd_probe_rd(const struct shell *sh, size_t argc, char **argv)
 	const struct spi_buf_set rxs = { .buffers = &rb, .count = 1 };
 
 	k_mutex_lock(&s_lock, K_FOREVER);
-	int rc = spi_transceive_dt(&s_rt, &txs, &rxs);
+	int rc = aw2_spi1_transceive(&s_rt, &txs, &rxs);
 
 	k_mutex_unlock(&s_lock);
 	if (rc) {
@@ -375,7 +376,7 @@ static int cmd_probe_wr(const struct shell *sh, size_t argc, char **argv)
 	const struct spi_buf_set txs = { .buffers = &tb, .count = 1 };
 
 	k_mutex_lock(&s_lock, K_FOREVER);
-	int rc = spi_write_dt(&s_rt, &txs);
+	int rc = aw2_spi1_write(&s_rt, &txs);
 
 	k_mutex_unlock(&s_lock);
 	shell_print(sh, "fpga probe wr: reg 0x%02x, %u bytes, rc %d", tx[1], (unsigned)(argc - 2), rc);

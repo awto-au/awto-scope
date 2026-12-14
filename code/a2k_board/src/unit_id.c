@@ -2,6 +2,7 @@
 #include <zephyr/kernel.h>
 #include <zephyr/drivers/hwinfo.h>
 #include <zephyr/drivers/spi.h>
+#include <a2k_board/spi1.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/shell/shell.h>
 #include <zephyr/sys/byteorder.h>
@@ -57,7 +58,7 @@ static int xfer(const uint8_t cmd[4], uint8_t *rd, size_t n)
 	const struct spi_buf_set txs = { .buffers = tb, .count = n ? 2 : 1 };
 	const struct spi_buf_set rxs = { .buffers = rb, .count = n ? 2 : 1 };
 
-	return spi_transceive_dt(&s_sspi, &txs, n ? &rxs : NULL);
+	return aw2_spi1_transceive(&s_sspi, &txs, n ? &rxs : NULL);
 }
 
 static int read32(uint8_t op, uint32_t *v)

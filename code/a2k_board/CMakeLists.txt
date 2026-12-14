@@ -20,6 +20,7 @@ zephyr_library_sources_ifdef(CONFIG_AW2_PROBE_COMP src/probe_comp.c)
 zephyr_library_sources_ifdef(CONFIG_AW2_KEYPAD    src/keypad.c)
 zephyr_library_sources_ifdef(CONFIG_AW2_STOCK_DFU src/stock_dfu.c)
 zephyr_library_sources(src/supervisor.c)
+zephyr_library_sources(src/spi1.c)
 zephyr_library_sources_ifdef(CONFIG_AW2_UNIT_ID src/unit_id.c)
 zephyr_include_directories(include)
 

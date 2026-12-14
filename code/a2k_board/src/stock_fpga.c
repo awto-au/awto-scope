@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <zephyr/drivers/spi.h>
+#include <a2k_board/spi1.h>
 #include <zephyr/kernel.h>
 #include <zephyr/shell/shell.h>
 #include "a2k_board/diag_log.h"
@@ -50,7 +51,7 @@ static int xfer(const uint8_t *hdr, size_t hlen, size_t n)
 	const struct spi_buf_set txs = { .buffers = tb, .count = n ? 2 : 1 };
 	const struct spi_buf_set rxs = { .buffers = rb, .count = n ? 2 : 1 };
 
-	return spi_transceive_dt(&s_spi, &txs, &rxs);
+	return aw2_spi1_transceive(&s_spi, &txs, &rxs);
 }
 
 /* Last value written per register (LE), for the diag text page; the FPGA has no write readback. */

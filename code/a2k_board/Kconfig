@@ -36,6 +36,9 @@ config AW2_LCD_DMA
             Enables DMA-backed LCD flush/fill transfers in the ILI9341 FSMC driver.
             Use on real hardware; Renode remains on polled transfers by default.
 
+config AW2_BENCH_LOAD
+    bool "Counter-thread CPU-free benches (lcd bench load, fpga bench spi); bench builds only"
+
 config AW2_FPGA
     bool "MachXO2 FPGA runtime SPI driver"
     depends on SPI

@@ -2,6 +2,7 @@
  * Command set: Lattice FPGA-TN-02155 (TN1204) Table 9.3. No erase/program opcode is sent. */
 #include <zephyr/kernel.h>
 #include <zephyr/drivers/spi.h>
+#include <a2k_board/spi1.h>
 #include <zephyr/sys/byteorder.h>
 #include <zephyr/shell/shell.h>
 #include <stdlib.h>
@@ -52,7 +53,7 @@ static int xfer(const uint8_t cmd[4], uint8_t *rd, size_t n)
 	const struct spi_buf_set txs = { .buffers = tb, .count = n ? 2 : 1 };
 	const struct spi_buf_set rxs = { .buffers = rb, .count = n ? 2 : 1 };
 
-	return spi_transceive_dt(&s_sspi, &txs, n ? &rxs : NULL);
+	return aw2_spi1_transceive(&s_sspi, &txs, n ? &rxs : NULL);
 }
 
 static uint32_t be32(const uint8_t *b) { return sys_get_be32(b); }

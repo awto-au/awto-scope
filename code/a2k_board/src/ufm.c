@@ -2,6 +2,7 @@
  * Commands: Lattice FPGA-TN-02155 Table 9.3. Design and wear budget: awto-2000#248. */
 #include <zephyr/kernel.h>
 #include <zephyr/drivers/spi.h>
+#include <a2k_board/spi1.h>
 #include <zephyr/sys/byteorder.h>
 #include <zephyr/sys/crc.h>
 #include <zephyr/logging/log.h>
@@ -94,7 +95,7 @@ static int xfer(uint8_t op, const uint8_t arg[3], const uint8_t *wr, size_t nw, 
 	const struct spi_buf_set txs = { .buffers = tb2, .count = nr ? 2 : 1 };
 	const struct spi_buf_set rxs = { .buffers = rb2, .count = nr ? 2 : 1 };
 
-	return spi_transceive_dt(&s_sspi, &txs, nr ? &rxs : NULL);
+	return aw2_spi1_transceive(&s_sspi, &txs, nr ? &rxs : NULL);
 }
 
 static const uint8_t Z3[3];
