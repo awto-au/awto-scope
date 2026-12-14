@@ -198,7 +198,7 @@ static void update_trig_ui(void)
 
 	scope_acq_get_trigger(&level, &edge);
 	a2k_fmt_si(v, sizeof(v), ((int)level - A2K_ZERO_CODE) * a2k_volts_per_code(ch1_mv()), "V");
-	snprintf(t, sizeof(t), "T %s %s", edge_sym[edge], v);
+	snprintf(t, sizeof(t), "T%s%s", edge_sym[edge], v);
 	set_text(s_tinfo, t);
 	lv_obj_set_y(s_trig, (int32_t)code_to_y(level) - 6);
 }
@@ -305,8 +305,8 @@ void screen_combined_enter(void *ctx)
 	rect(s_scr, 0, BAR_H, SCR_W, 2, C_SEP);
 	s_vdiv1 = label(s_scr, &lv_font_montserrat_14, C_CH1, 4, 1);
 	s_vdiv2 = label(s_scr, &lv_font_montserrat_14, C_CH2, 68, 1);
-	s_tb = label(s_scr, &lv_font_montserrat_14, lv_color_white(), 126, 1);
-	s_tinfo = label(s_scr, &lv_font_montserrat_14, C_TRIG, 196, 1);
+	s_tb = label(s_scr, &lv_font_montserrat_14, lv_color_white(), 112, 1);
+	s_tinfo = label(s_scr, &lv_font_montserrat_14, C_TRIG, 202, 1);
 	s_run = label(s_scr, &lv_font_montserrat_14, C_CH2, 258, 1);
 
 	/* DMM band */
@@ -365,7 +365,7 @@ void screen_combined_enter(void *ctx)
 		lv_label_set_long_mode(s_meas[i], LV_LABEL_LONG_CLIP);
 	}
 	lv_label_set_text(s_meas[0], "CH1 pp ---\nwaiting");
-	lv_label_set_text(s_meas[1], "CH2 --\nno capture");
+	lv_label_set_text(s_meas[1], "CH2 --");
 	lv_label_set_text(s_meas[2], "AWG --");
 
 	s_seen = 0;
