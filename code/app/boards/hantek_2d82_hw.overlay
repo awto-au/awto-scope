@@ -24,3 +24,11 @@
 	dmas = <&dma1 5 (STM32_DMA_PERIPH_RX | STM32_DMA_PRIORITY_VERY_HIGH)>;
 	dma-names = "rx";
 };
+
+/* SPI1 (FPGA + SSPI) on DMA1 ch2 RX / ch3 TX; HIGH = below the USART1 RX ring (ch5, VERY_HIGH).
+ * Driver sets 8-bit widths and the memory increment per transfer. awto-2000#258 */
+&spi1 {
+	dmas = <&dma1 2 (STM32_DMA_PERIPH_RX | STM32_DMA_PRIORITY_HIGH)>,
+	       <&dma1 3 (STM32_DMA_PERIPH_TX | STM32_DMA_PRIORITY_HIGH)>;
+	dma-names = "rx", "tx";
+};
