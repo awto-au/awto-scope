@@ -74,20 +74,6 @@
 		/* pins only: a2k keypad.c scans them; the Zephyr driver is not built (CONFIG_INPUT=n) */
 	};
 
-	/* MachXO2 FPGA control lines (GPIO bit-bang, NOT FSMC). [V: heavy GPIO; ?: pins]
-	 * Runtime: MCU writes config (sample-rate/trigger/AWG-table) + reads capture.
-	 * Config/update: JTAG (TCK/TMS/TDI/TDO) bit-banged from GPIO. */
-	fpga: fpga-ctrl {
-		compatible = "hantek,machxo2-ctrl";   /* custom driver to write */
-		/* control/handshake — placeholders, fill from GPIO init trace */
-		nconfig-gpios = <&gpioc 0 GPIO_ACTIVE_LOW>;
-		cdone-gpios   = <&gpioc 1 GPIO_ACTIVE_HIGH>;
-		/* JTAG for bitstream update */
-		jtag-tck-gpios = <&gpiob 0 GPIO_ACTIVE_HIGH>;
-		jtag-tms-gpios = <&gpiob 1 GPIO_ACTIVE_HIGH>;
-		jtag-tdi-gpios = <&gpiob 2 GPIO_ACTIVE_HIGH>;
-		jtag-tdo-gpios = <&gpiob 3 GPIO_ACTIVE_HIGH>;
-	};
 
 	/* DMM front-end (CS7721, ICL7106-class). Slow serial result + range/func GPIOs.
 	 * [V: low-traffic serial; ?: which bus/pins] */
