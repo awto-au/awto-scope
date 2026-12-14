@@ -16,10 +16,10 @@
 	apb2-prescaler = <1>;               /* APB2 96 MHz */
 };
 
-/* console 500 kbaud: fastest clean rate on the bench USB-serial adapter, awto-2000#250.
- * APB2 96 MHz / 500 k = BRR 192, exact. */
+/* console 1 Mbaud, clean with the circular RX ring, awto-2000#250.
+ * APB2 96 MHz / 1 M = BRR 96, exact. */
 &usart1 {
-	current-speed = <500000>;
+	current-speed = <1000000>;
 	/* circular RX ring: very high priority so the bus never starves it, awto-2000#250 */
 	dmas = <&dma1 5 (STM32_DMA_PERIPH_RX | STM32_DMA_PRIORITY_VERY_HIGH)>;
 	dma-names = "rx";
