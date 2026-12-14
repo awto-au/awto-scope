@@ -27,6 +27,15 @@ static char s_val[N_ROWS][VAL_LEN];
 static lv_obj_t *s_scr, *s_vlbl[N_ROWS];
 static int64_t s_next;
 
+/* Diag: fixed-width fonts throughout, so values and hex line up (Dan, 2026-12-14). */
+#if defined(CONFIG_AW2_STOCK_FPGA)
+#define ROW_FONT (&lv_font_unscii_16)
+#define VAL_X    (9 * 8)   /* 8 px cells: 8-char names + a space */
+#else
+#define ROW_FONT LV_FONT_DEFAULT
+#define VAL_X    96
+#endif
+
 #if defined(CONFIG_AW2_STOCK_FPGA)
 #define GPIO_IDR(port) (*(volatile uint32_t *)(0x40010808u + 0x400u * (port)))
 enum { PA, PB, PC, PD, PE };
@@ -200,11 +209,13 @@ static void home_enter(void *ctx)
 		lv_obj_t *n = lv_label_create(s_scr);
 
 		lv_label_set_text_static(n, s_row_name[i]);
+		lv_obj_set_style_text_font(n, ROW_FONT, LV_PART_MAIN);
 		lv_obj_set_style_text_color(n, lv_color_make(0x80, 0x80, 0x80), LV_PART_MAIN);
 		lv_obj_set_pos(n, 4, y);
 		s_vlbl[i] = lv_label_create(s_scr);
 		lv_obj_set_style_text_color(s_vlbl[i], lv_color_white(), LV_PART_MAIN);
-		lv_obj_set_pos(s_vlbl[i], 96, y);
+		lv_obj_set_style_text_font(s_vlbl[i], ROW_FONT, LV_PART_MAIN);
+		lv_obj_set_pos(s_vlbl[i], VAL_X, y);
 		lv_label_set_text_static(s_vlbl[i], "");
 		y += 17;
 	}
