@@ -5,6 +5,7 @@
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/pinctrl.h>
 #include <zephyr/sys/byteorder.h>
+#include <zephyr/sys/sys_io.h>
 #include <zephyr/sys/crc.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/shell/shell.h>
@@ -407,6 +408,8 @@ static int cmd_probe_hb(const struct shell *sh, size_t argc, char **argv)
 	gpio_pin_configure(gpioa, 6, GPIO_INPUT);
 	k_busy_wait(100);
 	int prev = gpio_pin_get_raw(gpioa, 6);
+	int lvl0 = prev;
+	uint32_t crl = sys_read32(DT_REG_ADDR(DT_NODELABEL(gpioa)));
 	uint32_t t0 = k_cycle_get_32();
 
 	while (k_cycle_get_32() - t0 < span) {
@@ -417,6 +420,8 @@ static int cmd_probe_hb(const struct shell *sh, size_t argc, char **argv)
 	}
 	uint32_t dt = k_cycle_get_32() - t0;
 
+	int lvl1 = gpio_pin_get_raw(gpioa, 6);
+
 	pinctrl_apply_state(PINCTRL_DT_DEV_CONFIG_GET(DT_NODELABEL(spi1)), PINCTRL_STATE_DEFAULT);
 	gpio_pin_set_dt(&s_hb_cs, 0);
 	k_mutex_unlock(&s_lock);
@@ -425,6 +430,8 @@ static int cmd_probe_hb(const struct shell *sh, size_t argc, char **argv)
 
 	shell_print(sh, "fpga probe hb: %u edges in %u us = %u Hz", edges, (unsigned)us,
 		    (unsigned)((uint64_t)edges * 500000U / (us ? us : 1)));
+	shell_print(sh, "PA6 level start %d end %d, GPIOA CRL 0x%08x (PA6 nibble %x)", lvl0, lvl1,
+		    (unsigned)crl, (unsigned)((crl >> 24) & 0xf));
 	return 0;
 }
 
