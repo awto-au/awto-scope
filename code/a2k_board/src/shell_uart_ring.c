@@ -193,6 +193,15 @@ void aw2_console_log_write(const uint8_t *data, size_t len)
 	irq_unlock(key);
 }
 
+bool aw2_console_log_isr_drop(void)
+{
+	if (s.panic) {
+		return false;
+	}
+	s.st.log_isr_drop++;
+	return true;
+}
+
 void aw2_console_log_panic(void)
 {
 	if (s.ready && !s.panic) {
@@ -443,7 +452,8 @@ static int cmd_stats(const struct shell *sh, size_t argc, char **argv)
 	shell_print(sh, "ORE %u, FE %u, NE %u, dma_err %u", a.ore, a.fe, a.ne, a.dma_err);
 	shell_print(sh, "tx_total %u, tx_dma_err %u, tx ring %u B hwm %u, tx_short %u", a.tx_total,
 		    a.tx_dma_err, ring_buf_capacity_get(&s.tx_rb), a.tx_hwm, a.tx_short);
-	shell_print(sh, "log_bytes %u, log_blocked %u", a.log_bytes, a.log_blocked);
+	shell_print(sh, "log_bytes %u, log_blocked %u, log_isr_drop %u", a.log_bytes,
+		    a.log_blocked, a.log_isr_drop);
 	return 0;
 }
 

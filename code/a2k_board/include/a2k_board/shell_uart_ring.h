@@ -1,5 +1,6 @@
 /* Console UART RX ring and TX DMA counters (src/shell_uart_ring.c). */
 #pragma once
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -16,6 +17,7 @@ struct aw2_uart_stats {
 	uint32_t tx_short;   /* writes the ring only partly took (shell retries) */
 	uint32_t log_bytes;   /* bytes the log backend wrote */
 	uint32_t log_blocked; /* log writes the TX ring could not hold (finished by polling) */
+	uint32_t log_isr_drop; /* log messages raised in an ISR and dropped (no stack to format) */
 };
 
 void aw2_uart_stats_get(struct aw2_uart_stats *out);
@@ -23,4 +25,5 @@ void aw2_uart_stats_get(struct aw2_uart_stats *out);
 /* Log backend entry points (src/log_console.c): same TX ring and USB mirror as the shell. */
 void aw2_console_log_write(const uint8_t *data, size_t len);
 void aw2_console_log_panic(void);
+bool aw2_console_log_isr_drop(void); /* true: drop this ISR-context message (not after panic) */
 void aw2_console_mirror_set(void (*fn)(const uint8_t *data, size_t len));
