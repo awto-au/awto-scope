@@ -1,3 +1,5 @@
+#include <zephyr/dt-bindings/dma/stm32_dma.h>
+
 /* Real 2D82: STM32F103VET6 has 64 KB SRAM (the board DTS gives Renode 1 MB). */
 &sram0 {
 	reg = <0x20000000 0x10000>;
@@ -18,4 +20,8 @@
  * APB2 96 MHz / 1 M = BRR 96, exact; the PL2303 adapter supports it. */
 &usart1 {
 	current-speed = <1000000>;
+	/* DMA RX: interrupt-per-byte overran at 1 Mbaud (10 us/byte), awto-2000#250 */
+	dmas = <&dma1 4 (STM32_DMA_PERIPH_TX | STM32_DMA_PRIORITY_HIGH)>,
+	       <&dma1 5 (STM32_DMA_PERIPH_RX | STM32_DMA_PRIORITY_HIGH)>;
+	dma-names = "tx", "rx";
 };
