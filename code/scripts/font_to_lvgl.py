@@ -2,6 +2,8 @@
 """Rasterise a TTF to an LVGL fmt_txt font C file, using PIL/FreeType.
 
 - --chars limits the glyph set (sparse cmap), e.g. a big digits-only readout font.
+- --tight CHARS: those glyphs get advance = ink width + 2 x --pad (e.g. a narrow ".").
+- --digits-pad N: 0-9 share advance = widest digit ink + 2N, centred (tabular, no slack).
 - Advance rounded to whole pixels. Bitmaps plain (bitmap_format 0), packed at --bpp.
 
 Usage: font_to_lvgl.py <ttf> <out.c> --size 108 --name font_dmm_108 --chars " -.0123456789OL" [--bpp 2]
@@ -48,6 +50,9 @@ def main() -> int:
     ap.add_argument("--name", default="font_mono_12")
     ap.add_argument("--bpp", type=int, default=2, choices=(1, 2, 4, 8))
     ap.add_argument("--chars", default="".join(chr(c) for c in range(0x20, 0x7F)))
+    ap.add_argument("--tight", default="")
+    ap.add_argument("--pad", type=int, default=2)
+    ap.add_argument("--digits-pad", type=int, default=-1)
     args = ap.parse_args()
 
     log_dir = repo_root() / "tmp" / "logs"
@@ -64,6 +69,12 @@ def main() -> int:
     shift = 8 - args.bpp
     bitmap, dscs, advs = bytearray(), [], set()
     cps = sorted({ord(c) for c in args.chars})
+
+    def ink(ch):
+        img = Image.new("L", (args.size * 2, line_h), 0)
+        ImageDraw.Draw(img).text((0, 0), ch, font=font, fill=255)
+        return img.getbbox()
+    dig_w = max(ink(c)[2] - ink(c)[0] for c in "0123456789")
     for cp in cps:
         ch = chr(cp)
         adv = round(font.getlength(ch))
@@ -76,7 +87,15 @@ def main() -> int:
             continue
         x0, y0, x1, y1 = bbox
         px = [img.getpixel((x, y)) >> shift for y in range(y0, y1) for x in range(x0, x1)]
-        dscs.append((len(bitmap), adv, x1 - x0, y1 - y0, x0, ascent - y1, ch))
+        ox = x0
+        if ch in args.tight:
+            adv, ox = (x1 - x0) + 2 * args.pad, args.pad
+            advs.add(adv)
+        elif ch.isdigit() and args.digits_pad >= 0:
+            adv = dig_w + 2 * args.digits_pad
+            ox = (adv - (x1 - x0)) // 2
+            advs.add(adv)
+        dscs.append((len(bitmap), adv, x1 - x0, y1 - y0, ox, ascent - y1, ch))
         bitmap += pack(px, args.bpp)
 
     rows = [", ".join(f"0x{b:02x}" for b in bitmap[i:i + 16]) for i in range(0, len(bitmap), 16)]
@@ -112,6 +131,10 @@ def main() -> int:
     top = min(ascent - (oy + h) for _, _, w, h, _, oy, _ in dscs if h)
     logging.info("wrote %s: line %d px, base %d, ink top %d px below line top, advances %s, "
                  "bitmap %d B", args.out, line_h, descent, top, sorted(advs), len(bitmap))
+    adv_of = {ch: a for _, a, *_r, ch in dscs}
+    for sample in ("0.000", "-0.000", "0L"):
+        if all(c in adv_of for c in sample):
+            logging.info("width %r = %d px", sample, sum(adv_of[c] for c in sample))
     return 0
 
 

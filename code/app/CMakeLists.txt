@@ -29,7 +29,9 @@ target_sources(app PRIVATE
     src/screens/awto_logo.c
     src/screens/screen_waveform.c
     src/screens/screen_dmm.c
-    src/screens/font_dmm_big.c
+    src/screens/font_dmm_pos.c
+    src/screens/font_dmm_neg.c
+    src/screens/font_dmm_small.c
     src/screens/screen_awg.c
     src/screens/screen_menu.c
     src/screens/screen_cal.c

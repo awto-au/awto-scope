@@ -1,5 +1,5 @@
-/* DMM screen: Fluke-style chrome, large text readout, bar graph, min/max, softkeys.
- * Keys: F1/DOWN next function, UP previous, F2 REL, F3 HOLD, F4 clear min/max.
+/* DMM screen: large text readout, bar graph, min/max, softkeys; dark and light themes.
+ * Keys: F1/DOWN next function, UP previous, F2 REL, F3 HOLD, F4 clear min/max, ENTER theme.
  * The meter only auto-ranges; REL and HOLD are software (awto-2000#240). */
 #include "screens/screen_dmm.h"
 #include "screens/keys.h"
@@ -17,25 +17,40 @@
 #define SEP_H   2
 #define KEYS_H  26
 #define KEYS_Y  (SCR_H - KEYS_H)
-
-#define COL_BG     lv_color_make(0x10, 0x10, 0x10)
-#define COL_BAR    lv_color_make(0x18, 0x18, 0x18)
-#define COL_SEP    lv_color_make(0x50, 0x50, 0x50)
-#define COL_VALUE  lv_color_make(0xFF, 0xE0, 0x00)
-#define COL_TRACK  lv_color_make(0x22, 0x22, 0x22)
-#define COL_DIM    lv_color_make(0x80, 0x80, 0x80)
-#define COL_TAG    lv_color_make(0x40, 0xC0, 0xFF)
-#define COL_ON     lv_color_make(0x20, 0xC0, 0x40)
-
-#define VAL_Y   9     /* label top; font_dmm_big ink starts 45 px lower */
-#define BARG_Y  152
+#define BARG_Y  165
 #define FULL    4000   /* CS7721 4000-count: bar full scale */
 
-/* Noto Sans Bold 129 px, " -.0-9L" only (code/scripts/font_to_lvgl.py): "0.000" spans the
- * full 320 px, so the sign goes on the line above. */
-LV_FONT_DECLARE(font_dmm_big);
-static lv_obj_t *s_scr, *s_value, *s_sign;
-static lv_obj_t *s_func, *s_auto, *s_tags, *s_unit, *s_bar, *s_minmax, *s_info, *s_key[4];
+/* Readout fonts, Noto Sans Condensed Bold, " -.0-9L" only (code/scripts/font_to_lvgl.py,
+ * --tight ".-" --pad 3 --digits-pad 1): "0.000" fills 320 px at 150; "-0.000" needs 128.
+ * Label y puts the ink at 54..161 (pos) and centred on it (neg). */
+LV_FONT_DECLARE(font_dmm_pos);
+LV_FONT_DECLARE(font_dmm_neg);
+LV_FONT_DECLARE(font_dmm_small);   /* Noto Sans Bold 16, subset: montserrat_14 too thin (Dan) */
+#define POS_Y   (54 - 52)   /* generator: ink top 52 px below the label top */
+#define NEG_Y   (62 - 45)
+
+static const struct theme {
+	lv_color_t bg, bar, sep, value, text, accent, on, track;
+} s_theme[2] = {
+	/* dark: all text bright on black (Dan, 2026-12-14) */
+	{ LV_COLOR_MAKE(0x00, 0x00, 0x00), LV_COLOR_MAKE(0x18, 0x18, 0x18), LV_COLOR_MAKE(0x50, 0x50, 0x50),
+	  LV_COLOR_MAKE(0xFF, 0xFF, 0xFF), LV_COLOR_MAKE(0xFF, 0xFF, 0xFF), LV_COLOR_MAKE(0x60, 0xE0, 0xFF),
+	  LV_COLOR_MAKE(0x40, 0xFF, 0x60), LV_COLOR_MAKE(0x30, 0x30, 0x30) },
+	/* light */
+	{ LV_COLOR_MAKE(0xFF, 0xFF, 0xFF), LV_COLOR_MAKE(0xD8, 0xD8, 0xD8), LV_COLOR_MAKE(0x90, 0x90, 0x90),
+	  LV_COLOR_MAKE(0x00, 0x00, 0x00), LV_COLOR_MAKE(0x00, 0x00, 0x00), LV_COLOR_MAKE(0x00, 0x40, 0xC0),
+	  LV_COLOR_MAKE(0x00, 0x80, 0x00), LV_COLOR_MAKE(0xC8, 0xC8, 0xC8) },
+};
+static uint8_t s_light;   /* kept across visits */
+static bool s_rebuild;
+#define T (&s_theme[s_light])
+
+static lv_obj_t *s_scr, *s_value;
+static lv_obj_t *s_func, *s_auto, *s_tags, *s_unit, *s_bar, *s_minmax, *s_info, *s_key[4], *s_keybg[4];
+/* softkeys match the physical buttons: black on white in both themes (Dan, 2026-12-14) */
+#define KEY_BG   lv_color_make(0xFF, 0xFF, 0xFF)
+#define KEY_ON   lv_color_make(0x40, 0xD0, 0x60)
+#define KEY_TEXT lv_color_make(0x00, 0x00, 0x00)
 static uint32_t s_seen;
 static bool s_hold, s_rel, s_rel_arm, s_mm_valid;
 static double s_rel_v, s_min, s_max;   /* base units; soft-float at 4 frames/s is fine */
@@ -59,6 +74,7 @@ static lv_obj_t *label(lv_obj_t *p, lv_color_t c, lv_align_t a, int x, int y, co
 	lv_obj_t *l = lv_label_create(p);
 
 	lv_obj_set_style_text_color(l, c, LV_PART_MAIN);
+	lv_obj_set_style_text_font(l, &font_dmm_small, LV_PART_MAIN);
 	lv_obj_align(l, a, x, y);
 	lv_label_set_text(l, t);
 	return l;
@@ -94,12 +110,12 @@ static void fmt_count(char *b, size_t n, int64_t c, const struct dmm_reading *r)
 	}
 }
 
-static void sep(int y) { rect(s_scr, 0, y, SCR_W, SEP_H, COL_SEP); }
+static void sep(int y) { rect(s_scr, 0, y, SCR_W, SEP_H, T->sep); }
 
 static void show_keys(void)
 {
-	lv_obj_set_style_text_color(s_key[1], s_rel ? COL_ON : lv_color_white(), LV_PART_MAIN);
-	lv_obj_set_style_text_color(s_key[2], s_hold ? COL_ON : lv_color_white(), LV_PART_MAIN);
+	lv_obj_set_style_bg_color(s_keybg[1], s_rel ? KEY_ON : KEY_BG, LV_PART_MAIN);
+	lv_obj_set_style_bg_color(s_keybg[2], s_hold ? KEY_ON : KEY_BG, LV_PART_MAIN);
 }
 
 static void reset_stats(void)
@@ -118,25 +134,23 @@ static void show_func(void)
 
 void screen_dmm_enter(void *ctx)
 {
-	static const char *const keys[4] = { "FUNC", "REL", "HOLD", "CLR MIN/MAX" };
+	static const char *const keys[4] = { "FUNC", "REL", "HOLD", "CLR" };
 
 	ARG_UNUSED(ctx);
 	s_scr = lv_obj_create(NULL);
-	lv_obj_set_style_bg_color(s_scr, COL_BG, LV_PART_MAIN);
+	lv_obj_set_style_bg_color(s_scr, T->bg, LV_PART_MAIN);
 	lv_obj_set_style_bg_opa(s_scr, LV_OPA_COVER, LV_PART_MAIN);
 
-	rect(s_scr, 0, 0, SCR_W, BAR_H, COL_BAR);
-	label(s_scr, COL_VALUE, LV_ALIGN_TOP_LEFT, 4, 2, "DMM");
-	s_func = label(s_scr, lv_color_white(), LV_ALIGN_TOP_MID, 0, 2, "");
-	s_auto = label(s_scr, COL_TAG, LV_ALIGN_TOP_RIGHT, -4, 2, "");
+	rect(s_scr, 0, 0, SCR_W, BAR_H, T->bar);
+	label(s_scr, T->text, LV_ALIGN_TOP_LEFT, 4, -1, "DMM");
+	s_func = label(s_scr, T->text, LV_ALIGN_TOP_MID, 0, -1, "");
+	s_auto = label(s_scr, T->accent, LV_ALIGN_TOP_RIGHT, -4, -1, "");
 	sep(BAR_H);
 
-	s_sign = label(s_scr, COL_VALUE, LV_ALIGN_TOP_LEFT, 6, BAR_H + 2, "");
-	lv_obj_set_style_text_font(s_sign, &lv_font_montserrat_28, LV_PART_MAIN);
-	s_tags = label(s_scr, COL_TAG, LV_ALIGN_TOP_LEFT, 28, BAR_H + 9, "");
-	s_value = label(s_scr, COL_VALUE, LV_ALIGN_TOP_MID, 0, VAL_Y, "----");
-	lv_obj_set_style_text_font(s_value, &font_dmm_big, LV_PART_MAIN);
-	s_unit = label(s_scr, COL_VALUE, LV_ALIGN_TOP_RIGHT, -6, BAR_H + 2, "");
+	s_tags = label(s_scr, T->accent, LV_ALIGN_TOP_LEFT, 6, BAR_H + 4, "");
+	s_value = label(s_scr, T->value, LV_ALIGN_TOP_MID, 0, POS_Y, "----");
+	lv_obj_set_style_text_font(s_value, &font_dmm_pos, LV_PART_MAIN);
+	s_unit = label(s_scr, T->text, LV_ALIGN_TOP_RIGHT, -6, BAR_H + 2, "");
 	lv_obj_set_style_text_font(s_unit, &lv_font_montserrat_28, LV_PART_MAIN);
 
 	s_bar = lv_bar_create(s_scr);
@@ -145,18 +159,17 @@ void screen_dmm_enter(void *ctx)
 	lv_bar_set_range(s_bar, 0, FULL);
 	lv_obj_set_style_radius(s_bar, 0, LV_PART_MAIN);
 	lv_obj_set_style_radius(s_bar, 0, LV_PART_INDICATOR);
-	lv_obj_set_style_bg_color(s_bar, COL_TRACK, LV_PART_MAIN);
-	lv_obj_set_style_bg_color(s_bar, COL_VALUE, LV_PART_INDICATOR);
-	s_minmax = label(s_scr, COL_DIM, LV_ALIGN_TOP_LEFT, 10, BARG_Y + 18, "");
-	s_info = label(s_scr, COL_DIM, LV_ALIGN_TOP_RIGHT, -10, BARG_Y + 36, "waiting for meter");
+	lv_obj_set_style_bg_color(s_bar, T->track, LV_PART_MAIN);
+	lv_obj_set_style_bg_color(s_bar, T->value, LV_PART_INDICATOR);
+	s_minmax = label(s_scr, T->text, LV_ALIGN_TOP_LEFT, 10, BARG_Y + 12, "");
+	s_info = label(s_scr, T->text, LV_ALIGN_TOP_RIGHT, -10, BARG_Y + 12, "waiting for meter");
 
 	sep(KEYS_Y - SEP_H);
-	rect(s_scr, 0, KEYS_Y, SCR_W, KEYS_H, COL_BAR);
+	rect(s_scr, 0, KEYS_Y, SCR_W, KEYS_H, T->bg);
 	for (int i = 0; i < 4; i++) {
-		if (i) {
-			rect(s_scr, i * SCR_W / 4, KEYS_Y + 3, 1, KEYS_H - 6, COL_SEP);
-		}
-		s_key[i] = label(s_scr, lv_color_white(), LV_ALIGN_TOP_LEFT, i * SCR_W / 4, KEYS_Y + 5, keys[i]);
+		s_keybg[i] = rect(s_scr, i * SCR_W / 4 + 2, KEYS_Y + 2, SCR_W / 4 - 4, KEYS_H - 3, KEY_BG);
+		lv_obj_set_style_radius(s_keybg[i], 3, LV_PART_MAIN);
+		s_key[i] = label(s_scr, KEY_TEXT, LV_ALIGN_TOP_LEFT, i * SCR_W / 4, KEYS_Y + 2, keys[i]);
 		lv_obj_set_width(s_key[i], SCR_W / 4);
 		lv_obj_set_style_text_align(s_key[i], LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
 	}
@@ -209,6 +222,10 @@ void screen_dmm_key(void *ctx, uint8_t key)
 	case KEY_F4:
 		reset_stats();
 		break;
+	case KEY_ENTER:   /* theme: rebuilt on the LVGL thread in render */
+		s_light ^= 1;
+		s_rebuild = true;
+		break;
 	default:
 		break;
 	}
@@ -220,13 +237,16 @@ static void show_value(int64_t c, const struct dmm_reading *r, bool ol)
 	int64_t mag = c < 0 ? -c : c;
 
 	ol = ol || mag > 9999;
+	bool neg = !ol && c < 0;   /* "-0.000" only fits in the smaller font */
+
+	lv_obj_set_style_text_font(s_value, neg ? &font_dmm_neg : &font_dmm_pos, LV_PART_MAIN);
+	lv_obj_set_y(s_value, neg ? NEG_Y : POS_Y);
 	if (ol) {
 		lv_label_set_text(s_value, "0L");   /* as the meter LCD shows it; no "O" glyph keeps the A8 buffer small */
 	} else {
-		fmt_count(t, sizeof(t), mag, r);
+		fmt_count(t, sizeof(t), c, r);
 		lv_label_set_text(s_value, t);
 	}
-	lv_label_set_text(s_sign, !ol && c < 0 ? "-" : "");
 	lv_bar_set_value(s_bar, ol ? FULL : (int32_t)MIN(mag, FULL), LV_ANIM_OFF);
 }
 
@@ -257,6 +277,15 @@ void screen_dmm_render(void *ctx)
 	ARG_UNUSED(ctx);
 	if (!s_scr) {
 		return;
+	}
+	if (s_rebuild) {
+		s_rebuild = false;
+		bool hold = s_hold;
+
+		screen_dmm_exit(NULL);
+		screen_dmm_enter(NULL);
+		s_hold = hold;
+		show_keys();
 	}
 	int rc = dmm_reading_get(&r, &seq);
 
