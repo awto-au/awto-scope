@@ -377,3 +377,14 @@ int stock_fpga_ident(uint8_t id[8])
 	k_mutex_unlock(&s_lock);
 	return rc;
 }
+
+int stock_fpga_awg_present(void)
+{
+	uint8_t st = 0xFF;
+
+	k_mutex_lock(&s_lock, K_FOREVER);
+	int rc = st_status(&st);
+
+	k_mutex_unlock(&s_lock);
+	return (rc || st == 0xFF) ? -1 : !!(st & BIT(6));
+}

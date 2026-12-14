@@ -13,6 +13,7 @@
 #include "screens/screen_menu.h"
 #include "a2k_board/diag_log.h"
 #include "remote/scpi_port.h"
+#include "a2k_board/unit_id.h"
 
 LOG_MODULE_REGISTER(aw2_main, LOG_LEVEL_INF);
 
@@ -58,6 +59,7 @@ int main(void)
 {
 	LOG_INF("aw2 — booting (Hantek 2D82)");
 	supervisor_init();
+	unit_id_init();
 	scpi_usb_init();
 	a2k_lvgl_task_init();
 	a2k_screen_mgr_init();
