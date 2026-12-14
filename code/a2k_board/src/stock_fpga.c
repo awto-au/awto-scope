@@ -328,30 +328,35 @@ static int cmd_cap(const struct shell *sh, size_t argc, char **argv)
 	return rc;
 }
 
-/* stock awgsine [amp]: 512-point sine as stock fw_awg_build_table (BE int16, negated),
- * then REG 02 bit6 must be set (stock read-modify-write; we write REG 02 = 0x40). */
+/* stock awgsine [amp]: stock fw_awg_mode_enable order: REG1c amplitude (LE, 0x6665 = 2 V),
+ * REG1e DC offset (0x7fff = 0 V; unset it wraps the sine into a square), full-scale table
+ * (BE int16, negated), REG02 bit6. No REG02 shadow here: we write 0x40 (stock RMWs it). */
 static int cmd_awgsine(const struct shell *sh, size_t argc, char **argv)
 {
 	diag_log_show();
-	int32_t amp = argc > 1 ? strtol(argv[1], NULL, 0) : 0x7fff;
+	uint16_t amp = argc > 1 ? strtoul(argv[1], NULL, 0) : 0x6665;
 	static uint8_t buf[2 + 2 * AWG_PTS];
+	const uint8_t amp_le[2] = { amp & 0xff, amp >> 8 };
+	const uint8_t off_le[2] = { 0xff, 0x7f };
 	const uint8_t en = 0x40;
 
 	buf[0] = ST_AWG;
 	buf[1] = 0x00;
 	for (int i = 0; i < AWG_PTS; i++) {
-		int16_t v = -(int16_t)(amp * sinf(2.0f * 3.14159265f * i / AWG_PTS));
+		int16_t v = -(int16_t)(32767.0f * sinf(2.0f * 3.14159265f * i / AWG_PTS));
 
 		buf[2 + 2 * i] = (uint16_t)v >> 8;
 		buf[3 + 2 * i] = v & 0xff;
 	}
 	k_mutex_lock(&s_lock, K_FOREVER);
-	int rc = xfer(buf, sizeof(buf), 0);
+	int rc = st_write(0x1c, amp_le, 2);
 
+	rc = rc ?: st_write(0x1e, off_le, 2);
+	rc = rc ?: xfer(buf, sizeof(buf), 0);
 	rc = rc ?: st_write(0x02, &en, 1);
 	k_mutex_unlock(&s_lock);
-	OUT(sh, "awg table %d pts amp %d, REG02=0x40 rc=%d (set REG 18/1c with stock wr)",
-		    AWG_PTS, amp, rc);
+	OUT(sh, "awg sine: REG1c=0x%04x REG1e=0x7fff table %d pts, REG02=0x40 rc=%d (freq: stock wr 0x18)",
+		    amp, AWG_PTS, rc);
 	return rc;
 }
 
@@ -363,7 +368,7 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sub_stock,
 	SHELL_CMD_ARG(status, NULL, "status [count] [ms]", cmd_status, 1, 2),
 	SHELL_CMD_ARG(burst, NULL, "burst <addr> <n> [8] [x]: ring read; x = all bytes", cmd_burst, 3, 2),
 	SHELL_CMD_ARG(cap, NULL, "cap [div] [tbl] [n]: set rate, arm, wait, read", cmd_cap, 1, 3),
-	SHELL_CMD_ARG(awgsine, NULL, "awgsine [amp]: load sine table + AWG enable", cmd_awgsine, 1, 1),
+	SHELL_CMD_ARG(awgsine, NULL, "awgsine [amp]: REG1c amp (0x6665=2 V), REG1e 0 V, sine table, AWG on", cmd_awgsine, 1, 1),
 	SHELL_CMD_ARG(dummy, NULL, "dummy <ff|00>: read dummy byte", cmd_dummy, 2, 0),
 	SHELL_SUBCMD_SET_END);
 SHELL_CMD_REGISTER(stock, &sub_stock, "Hantek V07 FPGA design, stock SPI protocol (awto-2000#237)", NULL);

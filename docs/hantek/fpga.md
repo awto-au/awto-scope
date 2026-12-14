@@ -113,7 +113,9 @@ Note: raw bitstream words store `value − 1` (e.g. word `0001001`=9 → CLKFB_D
 
 ## ADC capture architecture
 
-The AD9288 is run **interleaved**: ENCA and ENCB driven 180° out of phase at 125 MHz, giving **250 MSPS effective** (overclocked vs nominal 40 MSPS datasheet rating). The ADC clock is **fixed** — timebase control is done by the FPGA decimating at a ratio set by REG 0x0f (timebase divisor written by MCU).
+- AD9288-40 (40 MSPS rated): ENCA/ENCB driven 180° apart at 125 MHz, ~3× rating.
+- Sample rate = 500 MHz/(arm+1)/(div+1): `[c8][07][arm]` pre-divider + REG 0x0f divisor ([divisor.md](divisor.md)). Bench: 125 MS/s per channel at arm 0x03; arm 0x01 (250 MS/s) gives bad data.
+- 250 MS/s on one channel = both halves interleaved (REG 0x0e bit0): untested (awto-2000#249).
 
 ```
 AD9288 DA0-7 / DB0-7  →  [FPGA fabric]  →  6 × EBR (6144 B interleaved ring)

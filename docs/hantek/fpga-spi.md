@@ -145,7 +145,7 @@ Ring contents by bits [3:2] (bench, stock V07): `0x0c` → even bytes CH1, odd b
 
 ### REG 0x17 — Trigger Edge / Source
 
-See [trigger.md](trigger.md). Summary: bit 0 = EDGE_POL (1=rising, confirmed), bit 1 = SLOPE,
+See [trigger.md](trigger.md). Summary: bit 0 = EDGE_POL per the decompile (1 = rising), but on the bench 0 and 1 both trigger rising (awto-2000#237, open); bit 1 set = trigger never fires (REG01 freezes), stock sets it for slope trigger;
 bits **[7:2] = dead** (a full firmware sweep found no writer touches them — no trigger-source field here).
 
 ### REG 0x18 — AWG DDS Frequency Word
@@ -162,11 +162,14 @@ increment = freq_Hz × 17.180  (rounded)
 FPGA drives DAC bus (pins 36–53) + CLK (pin 54).
 
 ### REG 0x1c — AWG Amplitude
-`fw_fpga_awg_param1` @ `0x0801f960` · 2 bytes LE · 0x0000=off, 0xFFFF=full scale
+`fw_fpga_awg_amplitude` @ `0x0801f960` · 2 bytes LE
+- word = A_volts × scale / 2.5 × 32767 (`fw_awg_set_amplitude_word` 0x0801af3c; scale default 1.0). Stock default 2.0 V → 0x6665.
 
-### REG 0x1e — AWG Duty Cycle / Symmetry
-`fw_fpga_awg_param2` @ `0x0801f9a0` · 2 bytes LE, negated (firmware writes `~value`)  
-Larger value = shorter duty. 0 for sine.
+### REG 0x1e — AWG DC Offset
+`fw_fpga_awg_duty` (misnamed) @ `0x0801f9a0` · 2 bytes LE
+- word = 32767 − offset_V × scale / 2.5 × 32767 (`fw_awg_set_offset` 0x0801af7a). **0 V = 0x7FFF**; +1 V → 0x4CCD.
+- Stock writes it before every table load (`fw_awg_mode_enable` 0x08022f4a: 1c, 1e, 18, table, 02). Left at 0 the output wraps into a full-scale square (bench 2026-12-14, awto-2000#237).
+- Not a duty/symmetry field: square/ramp/pulse are table contents only.
 
 ### Unused `0xa8` registers
 
@@ -195,7 +198,7 @@ Protocol: `CS LOW → [0xa0][reg][0xa0] (3 bytes) → recv N → CS HIGH`
 
 ### READ REG 0x00 — FPGA Status (1 byte)
 `fw_fpga_read_status` @ `0x0801f9e0` · stored at `g_fpga_status` (0x2000d3c3)  
-Bit [1] = BUSY: poll until 0 → capture complete.
+Bit [1] = capture done (1 = ring holds a triggered capture; bench + anarsoul/hanteker README). Bit 6 = AWG board fitted (valid while AWG is off).
 
 ### READ REG 0x01 — Ring-Buffer Write-Pointer (2 bytes)
 `fw_fpga_read_extstat` @ `0x0801fa30` · stored at `g_fa30_var1`/`g_fa30_var2` (0x2000d3c4/0x2000d3c5) · `fw_spi_recv_n(&local_14, 2)`  
@@ -247,7 +250,7 @@ Initialisation: `fw_fpga_sspi_init` clocks 8×`0xff` to reach idle state. Timing
 ## 6. AWG Waveform Table — `0x50` bank
 
 `fw_fpga_awg_table` @ `0x0801f8aa`  
-Format: `[0x50][0x00]` + 1024 × uint8 DAC samples (0x80 ≈ 0 V).  
+Format: `[0x50][0x00]` + 512 × int16 big-endian, negated, one CS (1026 bytes). Always full scale (sine: `-32767·sin(2πi/512)`); amplitude is REG 0x1c only (`fw_awg_build_table` 0x0801afd6).  
 Stored in FPGA EBR tile R6C20 (PDPW8KC, 18-bit × 512).
 
 ---
@@ -306,16 +309,16 @@ After calibration: `corrected = clamp(raw − zero_offset − 0x80, 0, 0xFF)`
 2. CONFIGURE TRIGGER
    fw_fpga_trig_mode(flags)     → 0xa8 0x02 [byte]
    fw_fpga_trig_band(lo,c,hi)   → 0xa8 0x03 [lo][center][hi]
-   fw_fpga_ch1_triglevel(lo,hi) → 0xa8 0x06 [lo][hi]
-   fw_fpga_ch2_triglevel(lo,hi) → 0xa8 0x08 [lo][hi]
+   fw_fpga_ch1_triglevel(lo,hi) → 0xa8 0x06 [lo][hi]   post-trigger sample count (bench)
+   fw_fpga_ch2_triglevel(lo,hi) → 0xa8 0x08 [lo][hi]   same, CH2
    fw_fpga_trigger_edge(flags)  → 0xa8 0x17 [byte]
 
 3. ARM
-   fw_fpga_arm_capture()        → 0xc8 0x00 0x07
+   fw_fpga_arm_capture(7, arm)  → 0xc8 0x07 [arm]   arm = clock pre-divider
 
 4. POLL FOR DONE
    loop: fw_fpga_read_status()  → 0xa0 0x00 0xa0 → recv 1 byte
-         if (status & 0x02) == 0: break
+         if (status & 0x02) != 0: break   (bit1 = done)
 
 5. READ END ADDRESS
    fw_fpga_read_endaddr()       → 0xa0 0x03 0xa0 → recv 2 bytes
@@ -337,22 +340,22 @@ After calibration: `corrected = clamp(raw − zero_offset − 0x80, 0, 0xFF)`
 | 0x01 | 1 | CH2 AFE range/coupling/relay | 8,9,10 → U7 → relays |
 | 0x02 | 1 | Trigger mode + AWG enable | internal only |
 | 0x03 | 3 | Trigger hysteresis lo/ctr/hi | internal only |
-| 0x06 | 2 | CH1 trigger level | internal only |
-| 0x08 | 2 | CH2 trigger level | internal only |
+| 0x06 | 2 | Post-trigger sample count (bench; stock feeds it from the trigger cursor) | internal only |
+| 0x08 | 2 | Post-trigger sample count, CH2 path | internal only |
 | 0x0a | 2 | CH1 vertical offset DAC | **unknown — CIB arc bug** |
 | 0x0c | 2 | CH2 vertical offset DAC | **unknown — CIB arc bug** |
 | 0x0e | 1 | Timebase mode / channel select | internal (gates ENCA/ENCB) |
-| 0x0f | 4 | ADC decimation divisor | internal counter |
-| 0x17 | 1 | Trigger edge polarity + slope (bits [7:2] dead) | internal only |
+| 0x0f | 4 | Sample divisor: rate = 500 MHz/(arm+1)/(div+1) | internal counter |
+| 0x17 | 1 | Trigger edge (bit0, unconfirmed on bench) + bit1 (blocks trigger) | internal only |
 | 0x18 | 4 | AWG DDS frequency word | 36–53 (DAC D0-D11), 54 (CLK) |
 | 0x1c | 2 | AWG amplitude | 36–53 (DAC bus) |
-| 0x1e | 2 | AWG duty cycle / symmetry | 36–53 (DAC bus) |
+| 0x1e | 2 | AWG DC offset (0x7FFF = 0 V) | 36–53 (DAC bus) |
 | CTRL 0x07 | 1 | Capture arm; data = clock pre-divider | 65 (ENCA), 98 (ENCB), EBR R6Cx |
-| READ 0x00 | 1 | Status BUSY bit | (readback) |
-| READ 0x01 | 2 | Ring-buffer write-pointer (arm-time baseline) | EBR ring pointer |
+| READ 0x00 | 1 | Status: bit1 = done, bit6 = AWG fitted | (readback) |
+| READ 0x01 | 2 | Trigger address (16-bit words; ×2 = sample index, bench) | EBR ring pointer |
 | READ 0x03 | 2 | Ring-buffer end address | EBR ring pointer |
 | READ 0x05 | 8 | FPGA ident — byte[6]=version | (readback) |
-| 0x50 table | 1024 | AWG waveform | EBR R6C20 |
+| 0x50 table | 1024 | AWG waveform: 512 × int16 BE, negated | EBR R6C20 |
 
 ---
 
@@ -394,7 +397,7 @@ PLL outputs (internal): CLKOP=CLKOS3=250 MHz, CLKOS=125 MHz (→ DAC_CLK + ADC_E
 | 84–88,96,97 | ADC_D1B–D7B | pins 23–17 | inferred |
 | 98 | ADC_ENCB | pin 14 | inferred (net = PLL CLKOS = 125 MHz) |
 
-ENCA/ENCB are 180° out of phase at 125 MHz → **250 MSPS** effective.
+ENCA/ENCB are 180° out of phase at 125 MHz. Per channel the bench gets 125 MS/s at arm 0x03; 250 MS/s needs single-channel interleave (REG 0x0e bit0, untested, awto-2000#249).
 
 ### DAC (3PD5651E / DAC902 12-bit, U12) — AWG output
 
