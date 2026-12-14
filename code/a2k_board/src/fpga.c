@@ -348,14 +348,14 @@ static int cmd_afe(const struct shell *sh, size_t argc, char **argv)
 	return rc;
 }
 
-SHELL_STATIC_SUBCMD_SET_CREATE(sub_fpga,
-	SHELL_CMD(probe, NULL, "Check aw2_gateware responds on SPI1", cmd_probe),
-	SHELL_CMD(ident, NULL, "Stock design ident register (REG 0x05)", cmd_ident),
-	SHELL_CMD_ARG(read, NULL, "read <addr> [n]", cmd_read, 2, 1),
-	SHELL_CMD_ARG(write, NULL, "write <addr> <byte>...", cmd_write, 3, 15),
-	SHELL_CMD_ARG(capture, NULL, "capture [level] [n]: arm, wait, print window", cmd_capture, 1, 2),
-	SHELL_CMD_ARG(afe, NULL, "afe <1|2> <mV/div> [ac|dc|gnd] [bw]: set front end", cmd_afe, 3, 2),
-	SHELL_SUBCMD_SET_END);
+/* Dynamic set: machxo2_load.c adds status/refresh/load/probe to the same root. */
+SHELL_SUBCMD_SET_CREATE(sub_fpga, (fpga));
+SHELL_SUBCMD_ADD((fpga), ping, NULL, "Check aw2_gateware responds on SPI1", cmd_probe, 0, 0);
+SHELL_SUBCMD_ADD((fpga), ident, NULL, "Stock design ident register (REG 0x05)", cmd_ident, 0, 0);
+SHELL_SUBCMD_ADD((fpga), read, NULL, "read <addr> [n]", cmd_read, 2, 1);
+SHELL_SUBCMD_ADD((fpga), write, NULL, "write <addr> <byte>...", cmd_write, 3, 15);
+SHELL_SUBCMD_ADD((fpga), capture, NULL, "capture [level] [n]: arm, wait, print window", cmd_capture, 1, 2);
+SHELL_SUBCMD_ADD((fpga), afe, NULL, "afe <1|2> <mV/div> [ac|dc|gnd] [bw]: set front end", cmd_afe, 3, 2);
 SHELL_CMD_REGISTER(fpga, &sub_fpga, "aw2_gateware SPI-v2 access", NULL);
 
 #endif /* CONFIG_SHELL */

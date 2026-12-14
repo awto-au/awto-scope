@@ -7,17 +7,25 @@
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/shell/shell_uart.h>
+#include <zephyr/sys/ring_buffer.h>
 #include <zephyr/usb/usb_device.h>
 
 LOG_MODULE_REGISTER(console_usb, LOG_LEVEL_INF);
 
-/* No-progress limit while the host holds DTR: the 64 B/ms bulk drain frees a slot within a frame; 10 ms ends a stuck host. */
-#define TX_STALL_MS 10
+/* App TX ring: with the CDC ring (256) holds ~350 B, ~10 ms of shell burst at USART wire rate (100 B/ms) vs the 64 B/ms worst-case drain. RAM-bound, awto-2000#241. */
+#define TX_RING_SIZE 96
 
 static const struct device *const s_cdc = DEVICE_DT_GET(DT_NODELABEL(cdc_acm_uart1));
 static struct shell_transport_api s_api;
 static shell_transport_handler_t s_handler;
 static void *s_ctx;
+static struct usb_cdc_stats s_st;
+RING_BUF_DECLARE(s_tx, TX_RING_SIZE);
+
+const struct usb_cdc_stats *console_usb_stats(void)
+{
+	return &s_st;
+}
 
 static bool host_open(void)
 {
@@ -26,27 +34,40 @@ static bool host_open(void)
 	return uart_line_ctrl_get(s_cdc, UART_LINE_CTRL_DTR, &dtr) == 0 && dtr;
 }
 
-/* Drops when no host has the port open, so a bare device never blocks the shell. */
+/* Never blocks the shell: queue and let the TX-ready callback drain; count what does not fit. */
 static void cdc_put(const uint8_t *data, size_t len)
 {
-	bool open = host_open();
-	int stall_ms = 0;
+	if (!host_open()) {
+		s_st.tx_drop_closed += len;
+		return;
+	}
+	uint32_t n = ring_buf_put(&s_tx, data, len);
 
-	while (len > 0) {
-		int n = uart_fifo_fill(s_cdc, data, len);
+	s_st.tx_drop_full += len - n;
+	s_st.tx_hwm = MAX(s_st.tx_hwm, ring_buf_size_get(&s_tx));
+	if (n > 0) {
+		uart_irq_tx_enable(s_cdc);
+	}
+}
 
-		data += n;
-		len -= n;
-		if (len == 0 || !open) {
-			break;
+/* Runs in the USB work queue (cooperative), so it cannot interleave with the CDC callbacks. */
+static void cdc_tx_drain(const struct device *dev)
+{
+	uint8_t *p;
+	uint32_t len;
+
+	while ((len = ring_buf_get_ptr(&s_tx, &p, 0)) > 0) {
+		int n = uart_fifo_fill(dev, p, len);
+
+		ring_buf_consume(&s_tx, n > 0 ? n : 0);
+		s_st.tx_bytes += n > 0 ? n : 0;
+		if (n < (int)len) {
+			return;
 		}
-		if (n > 0) {
-			stall_ms = 0;
-		} else if (++stall_ms > TX_STALL_MS) {
-			break;
-		} else {
-			k_msleep(1);
-		}
+	}
+	uart_irq_tx_disable(dev);
+	if (!ring_buf_is_empty(&s_tx)) {
+		uart_irq_tx_enable(dev);   /* put raced the disable */
 	}
 }
 
@@ -67,6 +88,7 @@ static int mirror_read(const struct shell_transport *t, void *data, size_t lengt
 		int n = uart_fifo_read(s_cdc, data, length);
 
 		*cnt = n > 0 ? n : 0;
+		s_st.rx_bytes += *cnt;
 	}
 	return rc;
 }
@@ -75,6 +97,9 @@ static void cdc_irq(const struct device *dev, void *user_data)
 {
 	ARG_UNUSED(user_data);
 	uart_irq_update(dev);
+	if (uart_irq_tx_ready(dev)) {
+		cdc_tx_drain(dev);
+	}
 	if (uart_irq_rx_ready(dev)) {
 		s_handler(SHELL_TRANSPORT_EVT_RX_RDY, s_ctx);
 	}

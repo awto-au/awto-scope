@@ -1,6 +1,8 @@
 /* SCPI transports: USB CDC ACM (cdc_acm_uart0) and the `scpi` shell command. */
 #include "remote/scpi_port.h"
 #include "a2k_board/unit_id.h"
+#include "a2k_board/usb_cdc_stats.h"
+#include "a2k_board/console_usb.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -9,6 +11,7 @@
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/shell/shell.h>
+#include <zephyr/sys/util.h>
 #include <zephyr/sys/ring_buffer.h>
 #include <zephyr/usb/usb_device.h>
 
@@ -45,39 +48,53 @@ void scpi_port_init(struct scpi_port *p, void (*out)(void *arg, const char *data
 #define USB_STACK_SIZE 1536   /* 1.25 x measured peak, awto-2000#235 */
 #define USB_PRIORITY   K_LOWEST_APPLICATION_THREAD_PRIO
 
+/* Longest wait for the host to free TX space before a reply is dropped; the host's pending IN URB frees a packet per 1 ms frame, so 100 ms = host not reading. */
+#define TX_STALL_MS 100
+/* One FS packet: the CDC RX ring is flow-controlled by NAK, so this only needs to hold one. */
+#define RX_RING_SIZE 64
+
 static const struct device *const s_cdc = DEVICE_DT_GET(DT_NODELABEL(cdc_acm_uart0));
 static struct scpi_port s_usb;
-RING_BUF_DECLARE(s_rx, SCPI_PORT_INPUT_LEN);
+static struct usb_cdc_stats s_st;
+RING_BUF_DECLARE(s_rx, RX_RING_SIZE);
 static K_SEM_DEFINE(s_rx_sem, 0, 1);
+static K_SEM_DEFINE(s_tx_sem, 0, 1);
+static volatile bool s_rx_throttled;
 static K_THREAD_STACK_DEFINE(s_usb_stack, USB_STACK_SIZE);
 static struct k_thread s_usb_thread;
 
-/* Per write: ceil(len/64) frames at 64 B/ms bulk x1.25, +1 ms frame phase; on expiry drop, log. */
-#define USB_BULK_BYTES_PER_MS 64
+const struct usb_cdc_stats *scpi_usb_stats(void)
+{
+	return &s_st;
+}
 
+/* Runs in the SCPI thread: waits for TX space so a reply is never cut short while the host reads. */
 static void usb_out(void *arg, const char *data, size_t len)
 {
 	ARG_UNUSED(arg);
+	const uint8_t *p = (const uint8_t *)data;
 	uint32_t dtr = 0;
 
 	if (uart_line_ctrl_get(s_cdc, UART_LINE_CTRL_DTR, &dtr) != 0 || !dtr) {
-		return;   /* no host: nothing drains the ring, never block */
+		s_st.tx_drop_closed += len;   /* no host: nothing drains the ring, never block */
+		return;
 	}
-	uint32_t limit_ms = ((len + USB_BULK_BYTES_PER_MS - 1) / USB_BULK_BYTES_PER_MS) * 5 / 4 + 1;
-	int64_t t0 = k_uptime_get();
-	size_t sent = 0;
 
-	while (sent < len) {
-		int n = uart_fifo_fill(s_cdc, (const uint8_t *)data + sent, len - sent);
+	while (len > 0) {
+		int n = uart_fifo_fill(s_cdc, p, len);
 
 		if (n > 0) {
-			sent += n;
-		} else if (k_uptime_get() - t0 > limit_ms) {
-			LOG_WRN("scpi: usb tx stalled %zu/%zu B, limit %u ms, took %lld ms", sent, len,
-				limit_ms, k_uptime_get() - t0);
+			p += n;
+			len -= n;
+			s_st.tx_bytes += n;
+			continue;
+		}
+		k_sem_reset(&s_tx_sem);
+		uart_irq_tx_enable(s_cdc);
+		if (k_sem_take(&s_tx_sem, K_MSEC(TX_STALL_MS)) != 0) {
+			uart_irq_tx_disable(s_cdc);
+			s_st.tx_drop_full += len;
 			return;
-		} else {
-			k_msleep(1);
 		}
 	}
 }
@@ -85,18 +102,28 @@ static void usb_out(void *arg, const char *data, size_t len)
 static void usb_irq(const struct device *dev, void *user_data)
 {
 	ARG_UNUSED(user_data);
-	uint8_t buf[64];   /* one full-speed bulk packet */
+	uint8_t buf[RX_RING_SIZE];
 
 	uart_irq_update(dev);
+	if (uart_irq_tx_ready(dev)) {
+		uart_irq_tx_disable(dev);
+		k_sem_give(&s_tx_sem);
+	}
 	while (uart_irq_rx_ready(dev)) {
-		int n = uart_fifo_read(dev, buf, sizeof(buf));
+		uint32_t space = ring_buf_space_get(&s_rx);
+
+		if (space == 0) {   /* leave it in the CDC ring: the OUT endpoint NAKs, nothing is lost */
+			s_rx_throttled = true;
+			s_st.rx_throttled++;
+			break;
+		}
+		int n = uart_fifo_read(dev, buf, MIN(sizeof(buf), space));
 
 		if (n <= 0) {
 			break;
 		}
-		if (ring_buf_put(&s_rx, buf, n) != (uint32_t)n) {
-			LOG_WRN("scpi: rx overflow, input dropped");
-		}
+		ring_buf_put(&s_rx, buf, n);
+		s_st.rx_bytes += n;
 		k_sem_give(&s_rx_sem);
 	}
 }
@@ -179,3 +206,25 @@ static int cmd_scpi(const struct shell *sh, size_t argc, char **argv)
 /* RAW: the whole rest of the line is argv[1], so quotes and ';' reach the parser intact. */
 SHELL_CMD_ARG_REGISTER(scpi, NULL, "scpi <command>: run one SCPI line, e.g. scpi *IDN?", cmd_scpi, 1,
 		       SHELL_OPT_ARG_RAW);
+
+/* ── shell: `usb stats` ── */
+
+static void print_port(const struct shell *sh, const char *name, const struct usb_cdc_stats *s)
+{
+	shell_print(sh, "%s rx=%u tx=%u tx_drop_full=%u tx_drop_closed=%u tx_hwm=%u rx_throttled=%u",
+		    name, s->rx_bytes, s->tx_bytes, s->tx_drop_full, s->tx_drop_closed, s->tx_hwm,
+		    s->rx_throttled);
+}
+
+static int cmd_usb_stats(const struct shell *sh, size_t argc, char **argv)
+{
+	ARG_UNUSED(argc); ARG_UNUSED(argv);
+	print_port(sh, "acm0(scpi)   ", &s_st);
+#if defined(CONFIG_AW2_CONSOLE_USB)
+	print_port(sh, "acm1(console)", console_usb_stats());
+#endif
+	return 0;
+}
+
+SHELL_STATIC_SUBCMD_SET_CREATE(sub_usb, SHELL_CMD(stats, NULL, "CDC ACM per-port byte and drop counters", cmd_usb_stats), SHELL_SUBCMD_SET_END);
+SHELL_CMD_REGISTER(usb, &sub_usb, "USB CDC ACM ports", NULL);
