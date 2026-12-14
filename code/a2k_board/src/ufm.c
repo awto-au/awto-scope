@@ -34,9 +34,9 @@ static struct spi_dt_spec s_sspi = SPI_DT_SPEC_GET(
 #define SCAN_CHUNK      8
 #define CHUNK           16       /* pages per read command; the command returns one extra */
 
-/* Erase: waits for the UFM sector; TN-02155 gives CF+UFM bulk erase ~500 ms (fpga.md), UFM
- * alone cannot exceed it. 1.25 x 500 ms. Expiry: log op + elapsed, -ETIMEDOUT. */
-#define ERASE_LIMIT_US  625000U
+/* Erase: FPGA-TN-02163-2.9 Table 20.1 tErase(max), "recommended for time-outs", LCMXO2-1200:
+ * 15000 ms. x 1.25. Typ-max UFM erase is 700 ms (an average). Expiry: log op + elapsed. */
+#define ERASE_LIMIT_US  18750000U
 /* Page program: 200 us per page (fpga.md, TN-02155 flow). 1.25 x. Expiry as above. */
 #define PROG_LIMIT_US   250U
 /* ISC_ENABLE_X settle: 5 us (TN-02155), polled 8 x ~1 us. Expiry: -ETIMEDOUT. */
@@ -108,7 +108,14 @@ static int status(uint32_t *st)
 	return rc;
 }
 
-/* Poll until BUSY clears; expiry or FAIL flag is an error. */
+static uint32_t s_last_us, s_erase_us;
+
+uint32_t ufm_last_erase_us(void)
+{
+	return s_erase_us;
+}
+
+/* Poll until BUSY clears; expiry or FAIL flag is an error. Sets s_last_us (elapsed). */
 static int wait_idle(const char *what, uint32_t limit_us, uint32_t poll_us)
 {
 	uint32_t t0 = k_cycle_get_32(), st, us;
@@ -117,6 +124,7 @@ static int wait_idle(const char *what, uint32_t limit_us, uint32_t poll_us)
 		int rc = status(&st);
 
 		us = k_cyc_to_us_ceil32(k_cycle_get_32() - t0);
+		s_last_us = us;
 		if (rc) {
 			return rc;
 		}
@@ -142,7 +150,24 @@ static int begin(void)
 {
 	static const uint8_t arg[3] = { 0x08, 0x00, 0x00 };   /* flash, transparent */
 	uint8_t busy = 0x80;
-	int rc = xfer(OP_ENABLE_X, arg, NULL, 0, NULL, 0);
+	/* A previous erase may still be running; status reads work without enable. */
+	uint32_t st = ST_BUSY, t0 = k_cycle_get_32();
+	int rc = 0;
+
+	while (!rc && (st & ST_BUSY)) {
+		rc = status(&st);
+		if ((st & ST_BUSY) && k_cyc_to_us_ceil32(k_cycle_get_32() - t0) > ERASE_LIMIT_US) {
+			LOG_ERR("pre-enable: still busy after %u us", ERASE_LIMIT_US);
+			return -ETIMEDOUT;
+		}
+		if (!rc && (st & ST_BUSY)) {
+			k_usleep(1000);
+		}
+	}
+	if (rc) {
+		return rc;
+	}
+	rc = xfer(OP_ENABLE_X, arg, NULL, 0, NULL, 0);
 
 	if (rc) {
 		return rc;
@@ -231,7 +256,10 @@ static int erase_locked(void)
 	const uint8_t arg[3] = { ERASE_UFM_ARG, 0, 0 };
 	int rc = xfer(OP_ERASE, arg, NULL, 0, NULL, 0);
 
-	return rc ? rc : wait_idle("erase ufm", ERASE_LIMIT_US, 200);
+	rc = rc ? rc : wait_idle("erase ufm", ERASE_LIMIT_US, 200);
+	s_erase_us = s_last_us;
+	LOG_INF("erase ufm: %d after %u us", rc, s_erase_us);
+	return rc;
 }
 
 int ufm_read(unsigned int first, unsigned int n, uint8_t *buf)
@@ -799,8 +827,8 @@ static int cmd_compact_test(const struct shell *sh, size_t argc, char **argv)
 	rc = ufm_store_compact(&live, 1, s_stock);
 	t0 = k_cyc_to_us_ceil32(k_cycle_get_32() - t0);
 	ufm_arm_writes(false);
-	shell_print(sh, "ufm compact-test: %s (%d), %u us erase + restore + verify", rc ? "FAIL" : "ok",
-		    rc, t0);
+	shell_print(sh, "ufm compact-test: %s (%d), erase %u us, %u us total", rc ? "FAIL" : "ok", rc,
+		    ufm_last_erase_us(), t0);
 	return rc;
 }
 

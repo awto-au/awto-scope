@@ -50,6 +50,9 @@ struct ufm_backup_ops {
 };
 void ufm_set_backup(const struct ufm_backup_ops *ops);
 
+/* Elapsed us of the last erase (or last busy wait), for measuring. */
+uint32_t ufm_last_erase_us(void);
+
 /* Read-only: pages [first, first+n) of the whole UFM into buf (n * 16 B). */
 int ufm_read(unsigned int first, unsigned int n, uint8_t *buf);
 
