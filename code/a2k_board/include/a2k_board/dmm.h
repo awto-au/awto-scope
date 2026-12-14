@@ -30,6 +30,15 @@ enum dmm_func dmm_func_get(void);   /* last requested */
 bool dmm_func_supported(enum dmm_func f);
 const char *dmm_func_name(enum dmm_func f);
 
+/* Current functions (A, mA) are refused while more than DMM_GUARD_MV is on the terminals
+ * (awto-2000#256). The check is asynchronous: dmm_func_set() returns 0, the refusal shows up in
+ * dmm_guard_refusals(). */
+#define DMM_GUARD_MV 1000
+static inline bool dmm_func_is_current(enum dmm_func f) { return f >= DMM_FN_DCA && f < DMM_FN_COUNT; }
+bool dmm_is_current_mode(void);   /* function applied to the meter, not merely requested */
+/* Refusals so far; *mv = measured millivolts (magnitude), -1 = overload or no reading. */
+uint32_t dmm_guard_refusals(int32_t *mv);
+
 const a2k_drv_t *dmm_status(void);
 
 /* Newest complete frame decoded. Returns 0, -EAGAIN (no frame yet) or the decode result:

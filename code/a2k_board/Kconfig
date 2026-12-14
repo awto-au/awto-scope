@@ -4,6 +4,10 @@ config AW2_BACKLIGHT
     bool "Backlight PWM (TIM1_CH1 / PA8)"
     depends on PWM
 
+config AW2_BUZZER
+    bool "Buzzer PWM (TIM8_CH2 / PC7)"
+    depends on PWM
+
 config AW2_APM32_96MHZ
     bool "APM32F103 at 96 MHz: 3 flash wait states, USB clock PLL/2"
     select BOARD_EARLY_INIT_HOOK

@@ -14,6 +14,7 @@
 #include <zephyr/shell/shell.h>
 #include "a2k_board/drv.h"
 #include "a2k_board/dmm.h"
+#include "a2k_board/buzzer.h"
 #ifdef CONFIG_AW2_UFM
 #include "a2k_board/persist.h"
 #endif
@@ -238,6 +239,103 @@ static bool frame_matches(enum dmm_func f, const struct dmm_reading *r)
 	}
 }
 
+
+/* ── current-mode guard (awto-2000#256) ───────────────────────────────────────
+ * Stock fw_dmm_mode_dispatch / fw_dmm_func_a / fw_dmm_func_ma switch with no voltage check.
+ * Before A/mA: measure DC V then AC V, refuse above DMM_GUARD_MV (overload counts). */
+#define SETTLE_FRAMES 8     /* also the mode self-check below */
+#define FRAME_MS      250   /* ~4 frames/s */
+#define GUARD_FRAMES  2     /* matching frames per measurement; the larger magnitude counts */
+/* Worst case: SETTLE_FRAMES to switch + GUARD_FRAMES, x1.25. On expiry: refuse (fail safe). */
+#define GUARD_WAIT_MS ((SETTLE_FRAMES + GUARD_FRAMES) * FRAME_MS * 5 / 4)
+#define FRAME_POLL_MS 50    /* poll step, a fraction of FRAME_MS; not a timeout */
+#define REFUSE_BEEP_MS 150  /* three beeps, UI choice: clearly not a key click */
+#define WARN_BEEP_MS   400
+
+static uint32_t s_refusals;
+static int32_t s_refused_mv;
+static bool s_ol_warned;
+
+/* |value| in millivolts of a volts reading, saturated; -1 = overload */
+static int32_t reading_mv(const struct dmm_reading *r)
+{
+	if (r->status == DMM_OVERLOAD) {
+		return -1;
+	}
+	int64_t v = r->count < 0 ? -(int64_t)r->count : r->count;
+	int e = r->exp10 + 3;
+
+	for (; e > 0; e--) {
+		v *= 10;
+	}
+	for (; e < 0; e++) {
+		v /= 10;
+	}
+	return v > INT32_MAX ? INT32_MAX : (int32_t)v;
+}
+
+/* Switch to volts function f and read it. Returns false on timeout (mv unchanged). */
+static bool measure_mv(enum dmm_func f, int32_t *mv)
+{
+	struct dmm_reading r;
+	uint32_t seq, first = 0;
+	int32_t worst = 0;
+	int got = 0;
+
+	if (s_func != f) {
+		run_func(f);
+		s_func = f;
+	}
+	dmm_reading_get(&r, &first);
+	for (int64_t t0 = k_uptime_get(); k_uptime_get() - t0 < GUARD_WAIT_MS; k_msleep(FRAME_POLL_MS)) {
+		if (dmm_reading_get(&r, &seq) || seq == first || r.status == DMM_INVALID ||
+		    !frame_matches(f, &r)) {
+			continue;
+		}
+		first = seq;
+		int32_t m = reading_mv(&r);
+
+		worst = (m < 0 || worst < 0) ? -1 : MAX(worst, m);
+		if (++got == GUARD_FRAMES) {
+			*mv = worst;
+			return true;
+		}
+	}
+	LOG_ERR("dmm: guard: no %s frames within %d ms", dmm_func_name(f), GUARD_WAIT_MS);
+	return false;
+}
+
+/* true = at most DMM_GUARD_MV on the terminals */
+static bool guard_pass(void)
+{
+	static const enum dmm_func probe[] = { DMM_FN_DCV, DMM_FN_ACV };
+
+	for (int i = 0; i < ARRAY_SIZE(probe); i++) {
+		int32_t mv = -1;
+
+		if (!measure_mv(probe[i], &mv) || mv < 0 || mv > DMM_GUARD_MV) {
+			s_refused_mv = mv;
+			s_refusals++;
+			LOG_WRN("dmm: current mode refused: %s %d mV (limit %d)", dmm_func_name(probe[i]),
+				mv, DMM_GUARD_MV);
+			buzzer_beep(REFUSE_BEEP_MS, 3);
+			return false;
+		}
+		LOG_INF("dmm: guard: %s %d mV", dmm_func_name(probe[i]), mv);
+	}
+	return true;
+}
+
+bool dmm_is_current_mode(void) { return dmm_func_is_current(s_func); }
+
+uint32_t dmm_guard_refusals(int32_t *mv)
+{
+	if (mv) {
+		*mv = s_refused_mv;
+	}
+	return s_refusals;
+}
+
 static void front_work_fn(struct k_work *w)
 {
 	ARG_UNUSED(w);
@@ -255,7 +353,15 @@ static void front_work_fn(struct k_work *w)
 	atomic_val_t f = atomic_set(&s_req_func, -1);
 
 	if (f >= 0) {
-		run_func((enum dmm_func)f);
+		enum dmm_func prev = s_func;
+		bool refused = dmm_func_is_current(f) && !dmm_func_is_current(prev) && !guard_pass();
+
+		if (refused) {
+			f = prev;   /* the probe left the meter in volts: back to where the user was */
+		}
+		if (!refused || s_func != (enum dmm_func)f) {
+			run_func((enum dmm_func)f);
+		}
 		s_func = (enum dmm_func)f;
 		s_func_seq_done = s_seq;
 		LOG_INF("dmm: %s (SR1 0x%02x SR2 0x%02x)", dmm_func_name(s_func), s_sr[0], s_sr[1]);
@@ -266,7 +372,6 @@ static K_WORK_DEFINE(s_front_work, front_work_fn);
 /* Mode self-check: frames are ~4/s. Skip SETTLE_FRAMES after a sequence (the meter is still
  * switching), then re-send after MISMATCH_FRAMES wrong frames in a row; give up after RETRIES. */
 #define CHECK_MS        500
-#define SETTLE_FRAMES   8
 #define MISMATCH_FRAMES 3
 #define RETRIES         3
 
@@ -287,6 +392,13 @@ static void check_work_fn(struct k_work *w)
 		return;
 	}
 	last_seq = seq;
+	if (dmm_is_current_mode() && r.unit == DMM_UNIT_AMPERE) {
+		if (r.status == DMM_OVERLOAD && !s_ol_warned) {
+			LOG_WRN("dmm: overload in current mode");
+			buzzer_beep(WARN_BEEP_MS, 2);
+		}
+		s_ol_warned = r.status == DMM_OVERLOAD;
+	}
 	if (r.status == DMM_INVALID || frame_matches(s_func, &r)) {
 		bad = 0;
 		retries = 0;
@@ -334,6 +446,8 @@ enum dmm_func dmm_func_get(void)
 bool dmm_func_supported(enum dmm_func f) { return false; }
 int dmm_func_set(enum dmm_func f) { return -ENOTSUP; }
 enum dmm_func dmm_func_get(void) { return DMM_FN_DCV; }
+bool dmm_is_current_mode(void) { return false; }
+uint32_t dmm_guard_refusals(int32_t *mv) { if (mv) { *mv = 0; } return 0; }
 #endif
 
 const char *dmm_func_name(enum dmm_func f)

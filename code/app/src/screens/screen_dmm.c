@@ -5,6 +5,7 @@
 #include "screens/keys.h"
 #include "a2k/ui/screen_mgr.h"
 #include "a2k_board/dmm.h"
+#include <zephyr/kernel.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -35,7 +36,7 @@ extern const uint8_t font_dmm_pos_strips, font_dmm_neg_strips, font_dmm_pos_ink_
 
 static const struct theme {
 	lv_color_t bg, bar, sep, value, text, on, track;
-} s_theme[2] = {
+} s_theme[3] = {
 	/* dark: all text bright on black (Dan, 2026-12-14) */
 	{ LV_COLOR_MAKE(0x00, 0x00, 0x00), LV_COLOR_MAKE(0x18, 0x18, 0x18), LV_COLOR_MAKE(0x50, 0x50, 0x50),
 	  LV_COLOR_MAKE(0xFF, 0xFF, 0xFF), LV_COLOR_MAKE(0xFF, 0xFF, 0xFF),
@@ -44,10 +45,15 @@ static const struct theme {
 	{ LV_COLOR_MAKE(0xFF, 0xFF, 0xFF), LV_COLOR_MAKE(0xD8, 0xD8, 0xD8), LV_COLOR_MAKE(0x90, 0x90, 0x90),
 	  LV_COLOR_MAKE(0x00, 0x00, 0x00), LV_COLOR_MAKE(0x00, 0x00, 0x00),
 	  LV_COLOR_MAKE(0x00, 0x80, 0x00), LV_COLOR_MAKE(0xC8, 0xC8, 0xC8) },
+	/* current mode (awto-2000#256): bright red, black text (5.2:1 on red; white is 4.0:1) */
+	{ LV_COLOR_MAKE(0xFF, 0x00, 0x00), LV_COLOR_MAKE(0xC0, 0x00, 0x00), LV_COLOR_MAKE(0x00, 0x00, 0x00),
+	  LV_COLOR_MAKE(0x00, 0x00, 0x00), LV_COLOR_MAKE(0x00, 0x00, 0x00),
+	  LV_COLOR_MAKE(0x00, 0x00, 0x00), LV_COLOR_MAKE(0xA0, 0x00, 0x00) },
 };
 static uint8_t s_light;   /* kept across visits */
 static bool s_rebuild;
-#define T (&s_theme[s_light])
+static bool s_cur;   /* theme shown is the current-mode one */
+#define T (&s_theme[s_cur ? 2 : s_light])
 
 /* One label per character: a tall glyph is re-decoded in every render band it crosses, and a
  * narrow invalidated area gets tall bands, so only changed characters redraw in few bands. */
@@ -59,7 +65,9 @@ static lv_obj_t *s_tags, *s_unit, *s_bar, *s_minmax, *s_maxl, *s_info, *s_key[4]
 #define KEY_BG   lv_color_make(0xFF, 0xFF, 0xFF)
 #define KEY_ON   lv_color_make(0x40, 0xD0, 0x60)
 #define KEY_TEXT lv_color_make(0x00, 0x00, 0x00)
-static uint32_t s_seen;
+static uint32_t s_seen, s_refuse_seen, s_refuse_until;
+static bool s_skip_cur;   /* after a refusal the next step jumps over A/mA */
+static char s_refuse_msg[40];
 static bool s_hold, s_rel, s_rel_arm, s_mm_valid;
 static double s_rel_v, s_min, s_max;   /* base units; soft-float at 4 frames/s is fine */
 static enum dmm_unit s_unit_last;
@@ -164,6 +172,7 @@ void screen_dmm_enter(void *ctx)
 	static const char *const keys[4] = { "FUNC", "REL", "HOLD", "CLEAR" };
 
 	ARG_UNUSED(ctx);
+	s_cur = dmm_is_current_mode();
 	s_scr = lv_obj_create(NULL);
 	lv_obj_set_style_bg_color(s_scr, T->bg, LV_PART_MAIN);
 	lv_obj_set_style_bg_opa(s_scr, LV_OPA_COVER, LV_PART_MAIN);
@@ -221,6 +230,11 @@ void screen_dmm_exit(void *ctx)
 static void step_func(int dir)
 {
 	enum dmm_func f = (enum dmm_func)((dmm_func_get() + DMM_FN_COUNT + dir) % DMM_FN_COUNT);
+
+	while (s_skip_cur && dmm_func_is_current(f)) {
+		f = (enum dmm_func)((f + DMM_FN_COUNT + dir) % DMM_FN_COUNT);
+	}
+	s_skip_cur = false;
 
 	if (dmm_func_set(f) == 0) {
 		show_func();
@@ -354,6 +368,9 @@ void screen_dmm_render(void *ctx)
 	if (!s_scr) {
 		return;
 	}
+	if (s_cur != dmm_is_current_mode()) {
+		s_rebuild = true;
+	}
 	if (s_rebuild) {
 		s_rebuild = false;
 		bool hold = s_hold;
@@ -362,6 +379,25 @@ void screen_dmm_render(void *ctx)
 		screen_dmm_enter(NULL);
 		s_hold = hold;
 		show_keys();
+	}
+	int32_t mv;
+	uint32_t refusals = dmm_guard_refusals(&mv);
+
+	if (refusals != s_refuse_seen) {   /* shown for 3 s: long enough to read, short enough not to stick */
+		s_refuse_seen = refusals;
+		s_refuse_until = k_uptime_get_32() + 3000;
+		s_skip_cur = true;
+		if (mv < 0) {
+			snprintf(s_refuse_msg, sizeof(s_refuse_msg), "A refused: input over range");
+		} else {
+			snprintf(s_refuse_msg, sizeof(s_refuse_msg), "A refused: %d.%02d V on input",
+				 mv / 1000, mv % 1000 / 10);
+		}
+	}
+	bool refusing = (int32_t)(s_refuse_until - k_uptime_get_32()) > 0;
+
+	if (refusing) {
+		set_text(s_info, s_refuse_msg);
 	}
 	int rc = dmm_reading_get(&r, &seq);
 
@@ -407,7 +443,7 @@ void screen_dmm_render(void *ctx)
 		n += snprintf(&tags[n], sizeof(tags) - n, "%sREL", n ? "  " : "");
 	}
 	set_text(s_tags, tags);
-	set_text(s_info, "");
+	set_text(s_info, refusing ? s_refuse_msg : "");
 	s_last = r;
 }
 
