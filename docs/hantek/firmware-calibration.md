@@ -125,19 +125,10 @@ Write side, `fw_usb_cali_write_handler` (0x08031c40), selector byte[4]:
 | `0x0c`, [5]=n | 7-slot name table (`g_cali_ram_buf`, section 6) | n = 6: `fw_cali_save_to_flash` (MCU flash) |
 | `0x0e` / `0x0f` | DMM DCMA / ACMA factor | `fw_fpga_write_config(2)` |
 
-- Sub `0x0b` band n writes int32 entries at `ref_base + mode*0x50 + ch*0x28 + step*4`:
-
-| [5] | Region | Meaning |
-|---|---|---|
-| 1 | `+0x0a0` | +100 code, single-channel |
-| 2 | `+0x0f0` | +100 code, dual-channel |
-| 3 | `+0x140` | -100 code, single-channel |
-| 4 | `+0x190` | -100 code, dual-channel |
-| 5 | `+0x000` | zero code, single-channel |
-| 6 | `+0x050` | zero code, dual-channel |
-
-- Older notes call these "DC_1x / DC_10x / AC_low / AC_mid / AC_hi1 / AC_hi2" bands: the offsets match the DAC table of section 1a, not probe or frequency bands.
-- Read side, `fw_usb_cali_read_handler` (0x08032a00): handled selectors 0, 1 (UID), 6, 7, 9 (serial), 0xa (version), 0xb (table by band, low 16 bits), 0xc (FPGA ident). Selectors 2..5, 0xd..0xf have no case.
+- Sub `0x0b` band n writes int32 entries at `ref_base + mode*0x50 + ch*0x28 + step*4`; band meanings (1..6 = +100 single/dual, -100 single/dual, zero single/dual; debug strings `bias_up0/up1/dn0/dn1/z0/z1`) are in [usb-protocol.md](usb-protocol.md#system--calibration-read-bank-0x03-flag-0x01).
+- Older "DC_1x / DC_10x / AC_low / AC_mid / AC_hi1 / AC_hi2" names are wrong: the offsets match the DAC table of section 1a, not probe or frequency bands.
+- Sub `0x05` (remote control) and `0x0a` (`fw_scope_full_reinit(10)` = `dsoFactorySetup`, effect not traced) are not calibration stores: see [usb-protocol.md](usb-protocol.md#system--calibration-write-bank-0x03-flag-0x00).
+- Read side, `fw_usb_cali_read_handler` (0x08032a00), selectors: `0` current function (ui_mode), `1` UID, `6` key queue, `7` AWG present, `9` serial, `0xa` version, `0xb` table by band (low 16 bits), `0xc` FPGA ident. Selectors 2..5, 8, 0xd+ have no case (stale resend). Reply formats: [usb-protocol.md](usb-protocol.md#system--calibration-read-bank-0x03-flag-0x01).
 - `fw_usb_cali_write_handler` `0x0c` indexes the name table by an unchecked packet byte (slots 0..6 exist): see the bug note in the TSV.
 
 ---

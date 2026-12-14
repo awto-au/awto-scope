@@ -16,10 +16,10 @@ firmware, but re-confirm per-index physical values on a 2D82 before treating as 
 
 ## What it CONFIRMS (independent, opposite end of the wire)
 
-- 10-byte cmd frame `[00][0A][00][flag][opcode][payload LE…]`, `flag=1` write-only — matches
-  `fw_usb_cmd_parser` (0x08032ea0) exactly.
+- 10-byte cmd frame `[00][0A][bank][flag][opcode][payload LE…]`, wire flag 0 = set, 1 = read — matches
+  `fw_usb_cmd_parser` (0x08032ea0). (Earlier "flag=1 write-only" was inverted.) Reference: [usb-protocol.md](usb-protocol.md).
 - Scope opcodes: per-channel `ch*6+{0..5}` = OnOff/Couple/Probe/BWLimit/Volt/Pos; globals
-  0x0C ChanSel, 0x0D YT, 0x0E TimeDiv, 0x0F TrigHPos(3B), 0x10 TrigSource, 0x11 TrigSlope,
+  0x0C Run/Stop (their "ChanSel" label is wrong), 0x0D waveform cursor reset (their "YT" label is wrong), 0x0E TimeDiv, 0x0F TrigHPos(3B), 0x10 TrigSource, 0x11 TrigSlope,
   0x12 TrigSweep, 0x13 AutoSet, 0x14 TrigVPos — matches `fw_usb_scope_param_cmd_dispatch`
   (0x080308de) byte-for-byte.
 - ReadAllSet (0x15): 25-byte reply `[55][19][00][15]` + 21 state bytes — matches our
@@ -75,21 +75,19 @@ half of GH#178 (the table is runtime-populated so it never resolved statically).
 | `dsoGetDeviceCali` | W(10) R64 | `fw_usb_cali_read_handler` (0x08032a00) |
 | `dsoWriteDeviceCali` | W(5+n) | `fw_usb_cali_write_handler` (0x08031c40) |
 | `dsoZeroCali` | W(10/var) R64 | (cali bank) |
-| `dsoFactorySetup` | `[00 0A 03 00]` op 0x0A + `Sleep(3000)` → ReadAllSet | `fw_usb_cali_write_handler` [4]==0 mode-select then reinit |
-| `dsoDeviceSN` | W(10 or 0x25) R64 | [4]==9 serial (RAM-only, our note) |
+| `dsoFactorySetup` | `[00 0A 03 00]` op 0x0A + `Sleep(3000)` → ReadAllSet | `fw_usb_cali_write_handler` [4]==0x0a = `fw_scope_full_reinit(10)`; effect not yet traced (see usb-protocol.md) |
+| `dsoDeviceSN` | W(10 or 0x25) R64 | read [4]==9 serial (32 B ASCII) |
 | `dsoWriteBanner` | W(0x1E) 30B | — |
 
 Our firmware side is the more complete of the two here — theirs marks the cal subcodes
-"variable length, inspect the .c". We have them fully: `fw_usb_cali_write_handler` [4] =
-{0 mode, 2/3/4 FPGA reflash, 5 AWG override, 6 volt-cal, 7 AWG-DDS, 8 shunt, 9 serial,
-0xb cal-table-by-band, 0xc name-table, 0xe/0xf DMM DCMA/ACMA}. And two bugs they never saw
+"variable length, inspect the .c". Full write/read selector tables: [usb-protocol.md](usb-protocol.md#system--calibration-write-bank-0x03-flag-0x00). Two bugs they never saw
 because they only have the host side:
 - **[4]==0xc OOB write** (GH#191): unchecked `[5]` slot index → multi-KB SRAM overrun from a
   single USB packet; `[5]==6` persists it to flash.
 - **[4]==2/3/4 MachXO2 busy-poll** with no timeout (GH#193): DoS if the AWG board is absent.
 
 Implication for **GH#211 / GH#206**: reading a `-40` unit's cal page (or a 2C53T's) may be a
-plain `dsoGetDeviceCali` USB call, not an SWD dump — no case opening. `pyhantek` already
+plain `dsoGetDeviceCali` USB call (our read selector 0x0b returns the DAC table by band), not an SWD dump — no case opening. `pyhantek` already
 implements `get-device-cali`. Untested against our units; the OOB bug above means be careful
 with the *write* side.
 
