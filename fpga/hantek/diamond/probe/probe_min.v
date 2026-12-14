@@ -120,9 +120,10 @@ module probe_min (
 
     // ---- user SPI pads (EFB ports hard-wired to pins 31/32/49) ----
     wire sck_i, sck_o, sck_en, miso_i, miso_o, miso_en, mosi_i, mosi_o, mosi_en;
-    BB bb_sck  (.I(sck_o),  .T(~sck_en),  .O(sck_i),  .B(spi_sck));
-    BB bb_miso (.I(miso_o), .T(~miso_en), .O(miso_i), .B(spi_miso));
-    BB bb_mosi (.I(mosi_o), .T(~mosi_en), .O(mosi_i), .B(spi_mosi));
+    // SPI*EN drives T directly (tristate polarity); an inverter here sets TSMUX=INV in the pad tile, V07 has none
+    BB bb_sck  (.I(sck_o),  .T(sck_en),  .O(sck_i),  .B(spi_sck));
+    BB bb_miso (.I(miso_o), .T(miso_en), .O(miso_i), .B(spi_miso));
+    BB bb_mosi (.I(mosi_o), .T(mosi_en), .O(mosi_i), .B(spi_mosi));
 
     EFB #(
         .EFB_I2C1("DISABLED"), .EFB_I2C2("DISABLED"), .EFB_SPI("ENABLED"),
