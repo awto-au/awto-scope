@@ -95,11 +95,38 @@ static int st_write(uint8_t reg, const uint8_t *d, size_t n)
 	return rc;
 }
 
+/* V07 drops ~1 in 200 transactions (reply all 0xFF); reads are idempotent, so retry. Writes have
+ * no readback on V07 and cannot be verified, so they are not retried. */
+#define READ_TRIES 3
+static uint32_t s_reads, s_retries, s_noanswer;
+
+static bool all_ff(size_t n)
+{
+	for (size_t i = 0; i < n; i++) {
+		if (s_rx[i] != 0xff) {
+			return false;
+		}
+	}
+	return true;
+}
+
 static int st_read(uint8_t reg, size_t n)
 {
 	const uint8_t hdr[3] = { ST_READ, reg, ST_READ };
+	int rc = 0;
 
-	return xfer(hdr, sizeof(hdr), n);
+	s_reads++;
+	for (int t = 0; t < READ_TRIES; t++) {
+		rc = xfer(hdr, sizeof(hdr), n);
+		if (rc || !all_ff(n)) {
+			return rc;
+		}
+		if (t + 1 < READ_TRIES) {
+			s_retries++;
+		}
+	}
+	s_noanswer++;   /* genuine 0xFF replies land here too; caller still sees the data */
+	return rc;
 }
 
 static size_t read_len(uint8_t reg)
@@ -397,7 +424,21 @@ static int cmd_awgsine(const struct shell *sh, size_t argc, char **argv)
 	return rc;
 }
 
+/* stock stats [clear]: register-read retry counters */
+static int cmd_stats(const struct shell *sh, size_t argc, char **argv)
+{
+	diag_log_show();
+	k_mutex_lock(&s_lock, K_FOREVER);
+	OUT(sh, "reads %u retries %u no-answer %u", s_reads, s_retries, s_noanswer);
+	if (argc > 1) {
+		s_reads = s_retries = s_noanswer = 0;
+	}
+	k_mutex_unlock(&s_lock);
+	return 0;
+}
+
 SHELL_STATIC_SUBCMD_SET_CREATE(sub_stock,
+	SHELL_CMD_ARG(stats, NULL, "stats [clear]: read retry counters", cmd_stats, 1, 1),
 	SHELL_CMD_ARG(rd, NULL, "rd <reg> [n]: [a0][reg][a0] + n", cmd_rd, 2, 1),
 	SHELL_CMD_ARG(wr, NULL, "wr <reg> <byte>...: [a8][reg][bytes]", cmd_wr, 3, 7),
 	SHELL_CMD_ARG(ctl, NULL, "ctl <b1> <b2>: [c8][b1][b2] (arm = 07 <tbl>)", cmd_ctl, 3, 0),

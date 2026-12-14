@@ -56,7 +56,12 @@ static bool app_key(uint8_t key)
 	case KEY_DMM:   go(&screen_dmm_ops); return true;
 #if !defined(CONFIG_AW2_KEY_TEST)   /* scope/AWG need aw2_gateware; diag runs on the stock FPGA */
 	case KEY_SCOPE: go(&screen_waveform_ops); return true;
-	case KEY_AWG:   go(&screen_awg_ops); return true;
+	case KEY_AWG:   /* no AWG board: key inert (-1 = unknown, allowed) */
+		if (unit_id_awg_present() == 0) {
+			return false;
+		}
+		go(&screen_awg_ops);
+		return true;
 	case KEY_MENU:  go(&screen_menu_ops); return true;
 #endif
 	default:        return false;
