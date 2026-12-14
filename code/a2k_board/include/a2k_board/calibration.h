@@ -112,11 +112,11 @@ BUILD_ASSERT(sizeof(cali_table_t) == 0x1e0,
  * 4. Volt-cal byte +0 != 1: gains default to 1.0.
  */
 
+/* NVS holds only the stock-image backup for the UFM (ufm_set_backup); aw2 cal is in persist.h. */
+
 /* ── API ────────────────────────────────────────────────────────────────── */
 
 int              calibration_init(void);
 const a2k_drv_t *calibration_status(void);
-int              calibration_save(const uint8_t *blob, size_t len);
-int              calibration_load(uint8_t *blob, size_t len);
 
 #endif /* A2K_BOARD_CALIBRATION_H */

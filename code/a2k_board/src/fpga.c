@@ -10,6 +10,9 @@
 #include <zephyr/shell/shell.h>
 #include "a2k_board/drv.h"
 #include "a2k_board/fpga.h"
+#ifdef CONFIG_AW2_UFM
+#include "a2k_board/persist.h"
+#endif
 
 LOG_MODULE_REGISTER(a2k_fpga, LOG_LEVEL_INF);
 
@@ -165,6 +168,9 @@ int fpga_afe_apply(unsigned int ch, const struct fpga_afe *a)
 	if (rc == 0) {
 		s_afe[ch] = *a;
 		s_afe_known[ch] = true;
+#ifdef CONFIG_AW2_UFM
+		persist_settings_touch();
+#endif
 	}
 	k_mutex_unlock(&s_afe_lock);
 	return rc;
