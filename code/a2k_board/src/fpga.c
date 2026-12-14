@@ -221,6 +221,30 @@ static int cmd_probe(const struct shell *sh, size_t argc, char **argv)
 	return rc;
 }
 
+/* `fpga ident`: stock design's ident register, as fw_fpga_read_ident:
+ * CS low, [0xa0][0x05][0xa0], 8 bytes back; byte 6 = Hantek bitstream version (V0x). */
+static int cmd_ident(const struct shell *sh, size_t argc, char **argv)
+{
+	ARG_UNUSED(argc); ARG_UNUSED(argv);
+	uint8_t tx[11] = { 0xa0, 0x05, 0xa0 }, rx[11];
+	const struct spi_buf tb = { .buf = tx, .len = sizeof(tx) };
+	const struct spi_buf rb = { .buf = rx, .len = sizeof(rx) };
+	const struct spi_buf_set txs = { .buffers = &tb, .count = 1 };
+	const struct spi_buf_set rxs = { .buffers = &rb, .count = 1 };
+
+	k_mutex_lock(&s_lock, K_FOREVER);
+	int rc = spi_transceive_dt(&s_spi, &txs, &rxs);
+
+	k_mutex_unlock(&s_lock);
+	if (rc) {
+		shell_error(sh, "spi rc %d", rc);
+		return rc;
+	}
+	shell_print(sh, "stock ident: %02x %02x %02x %02x %02x %02x %02x %02x  -> V%02u",
+		    rx[3], rx[4], rx[5], rx[6], rx[7], rx[8], rx[9], rx[10], rx[9]);
+	return 0;
+}
+
 static void hexdump(const struct shell *sh, uint16_t addr, const uint8_t *buf, size_t n)
 {
 	for (size_t i = 0; i < n; i += 16) {
@@ -320,6 +344,7 @@ static int cmd_afe(const struct shell *sh, size_t argc, char **argv)
 
 SHELL_STATIC_SUBCMD_SET_CREATE(sub_fpga,
 	SHELL_CMD(probe, NULL, "Check aw2_gateware responds on SPI1", cmd_probe),
+	SHELL_CMD(ident, NULL, "Stock design ident register (REG 0x05)", cmd_ident),
 	SHELL_CMD_ARG(read, NULL, "read <addr> [n]", cmd_read, 2, 1),
 	SHELL_CMD_ARG(write, NULL, "write <addr> <byte>...", cmd_write, 3, 15),
 	SHELL_CMD_ARG(capture, NULL, "capture [level] [n]: arm, wait, print window", cmd_capture, 1, 2),

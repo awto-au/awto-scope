@@ -181,11 +181,27 @@
 	status = "okay";
 };
 
+/* PB4 is NJTRST at reset: release it for the SSPI chip-select, keep SWD (stock fw_afio_remap_set) */
+&pinctrl {
+	swj-cfg = "no-njtrst";
+};
+
+/* PE1 high = FPGA/analog daughterboard on, as stock fw_power_gpio_init does first thing;
+ * without it the FPGA does not answer (bench 2026-12-14, awto-2000#236) */
+&gpioe {
+	fpga-board-en {
+		gpio-hog;
+		gpios = <1 GPIO_ACTIVE_HIGH>;
+		output-high;
+	};
+};
+
 &spi1 {                   /* [V] FPGA runtime link: SPI1 + PA4 chip-select (OEM fw_fpga_spi_init) */
 	/* STM32F1 pinctrl uses _master_/_slave_ suffix for SPI direction */
 	pinctrl-0 = <&spi1_sck_master_pa5 &spi1_miso_master_pa6 &spi1_mosi_master_pa7>;
 	pinctrl-names = "default";
-	cs-gpios = <&gpioa 4 GPIO_ACTIVE_LOW>;
+	/* CS0 PA4 = runtime link; CS1 PB4 = MachXO2 SSPI config port (stock fw_fpga_spi_gpio_init) */
+	cs-gpios = <&gpioa 4 GPIO_ACTIVE_LOW>, <&gpiob 4 GPIO_ACTIVE_LOW>;
 	status = "okay";
 
 	fpga_spi: fpga@0 {
@@ -193,6 +209,12 @@
 		reg = <0>;
 		/* STM32F103 SPI rated max 18 MHz; the gateware oversamples SCK with its fabric clock */
 		spi-max-frequency = <18000000>;
+	};
+
+	machxo2_sspi: sspi@1 {
+		compatible = "lattice,machxo2-sspi";
+		reg = <1>;
+		spi-max-frequency = <18000000>;   /* MCU SPI rated max; sysCONFIG SSPI is faster */
 	};
 };
 

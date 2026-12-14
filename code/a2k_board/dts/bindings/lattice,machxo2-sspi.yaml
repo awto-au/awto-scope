@@ -1,0 +1,5 @@
+description: MachXO2 slave SPI (SSPI) configuration port, sysCONFIG command set (Lattice TN1204)
+
+compatible: "lattice,machxo2-sspi"
+
+include: spi-device.yaml
