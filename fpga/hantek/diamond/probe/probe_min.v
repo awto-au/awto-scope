@@ -24,7 +24,10 @@ module probe_min (
     output wire        dac_clk,
     output wire [11:0] dac_d
 );
-    localparam MODE = 0;
+    localparam MODE = 1;
+    localparam CLKSEL = 1;  // 0: pin 1 direct (25 MHz), 1: PLL CLKOS2 (62.5 MHz) as in V07 (WBCLKI = PLL CLKOS2)
+    localparam CSRST = 1;   // engine held in reset while CS is high, as V07 (CS = LSR of the WB engine FFs)
+    localparam CRINIT = 0;  // 0: no CR1/CR2 writes (V07 relies on the 0x72 preload), 1: write CR1/CR2 first
 
     assign enca = 1'b0;
     assign encb = 1'b0;
@@ -41,10 +44,49 @@ module probe_min (
     assign dac_clk = 1'b0;
     assign dac_d = 12'h800;
 
-    wire clk = clk_in;
+    wire clk;
+    wire pll_lock;
+    wire [7:0] pllc_dato, pll_dati;
+    wire pllc_clk, pllc_rst, pllc_stb, pllc_we, pll_ack;
+    wire [4:0] pllc_adr;
+    generate if (CLKSEL == 1) begin : g_pll
+        wire clkop, clkos, clkos3, clkintfb;
+        EHXPLLJ #(
+            .CLKI_DIV(1), .CLKFB_DIV(10),
+            .CLKOP_DIV(2), .CLKOS_DIV(4), .CLKOS2_DIV(8), .CLKOS3_DIV(2),
+            .CLKOP_ENABLE("ENABLED"), .CLKOS_ENABLE("ENABLED"),
+            .CLKOS2_ENABLE("ENABLED"), .CLKOS3_ENABLE("ENABLED"),
+            .CLKOP_CPHASE(1), .CLKOS_CPHASE(3), .CLKOS2_CPHASE(7), .CLKOS3_CPHASE(1),
+            .CLKOP_FPHASE(0), .CLKOS_FPHASE(0), .CLKOS2_FPHASE(0), .CLKOS3_FPHASE(0),
+            .FEEDBK_PATH("INT_DIVD"), .PLL_USE_WB("ENABLED"), .STDBY_ENABLE("DISABLED"),
+            .PLLRST_ENA("DISABLED"), .MRST_ENA("DISABLED"), .DPHASE_SOURCE("DISABLED"),
+            .PLL_LOCK_MODE(0), .INTFB_WAKE("DISABLED")
+        ) pll (
+            .CLKI(clk_in), .CLKFB(clkintfb), .PHASESEL1(1'b0), .PHASESEL0(1'b0),
+            .PHASEDIR(1'b0), .PHASESTEP(1'b0), .LOADREG(1'b0),
+            .STDBY(1'b0), .PLLWAKESYNC(1'b0), .RST(1'b0), .RESETM(1'b0), .RESETC(1'b0),
+            .RESETD(1'b0), .ENCLKOP(1'b1), .ENCLKOS(1'b1), .ENCLKOS2(1'b1), .ENCLKOS3(1'b1),
+            .PLLCLK(pllc_clk), .PLLRST(pllc_rst), .PLLSTB(pllc_stb), .PLLWE(pllc_we),
+            .PLLADDR4(pllc_adr[4]), .PLLADDR3(pllc_adr[3]), .PLLADDR2(pllc_adr[2]),
+            .PLLADDR1(pllc_adr[1]), .PLLADDR0(pllc_adr[0]),
+            .PLLDATI7(pllc_dato[7]), .PLLDATI6(pllc_dato[6]), .PLLDATI5(pllc_dato[5]), .PLLDATI4(pllc_dato[4]),
+            .PLLDATI3(pllc_dato[3]), .PLLDATI2(pllc_dato[2]), .PLLDATI1(pllc_dato[1]), .PLLDATI0(pllc_dato[0]),
+            .CLKOP(clkop), .CLKOS(clkos), .CLKOS2(clk), .CLKOS3(clkos3),
+            .PLLDATO7(pll_dati[7]), .PLLDATO6(pll_dati[6]), .PLLDATO5(pll_dati[5]), .PLLDATO4(pll_dati[4]),
+            .PLLDATO3(pll_dati[3]), .PLLDATO2(pll_dati[2]), .PLLDATO1(pll_dati[1]), .PLLDATO0(pll_dati[0]),
+            .PLLACK(pll_ack),
+            .LOCK(pll_lock), .INTLOCK(), .REFCLK(), .CLKINTFB(clkintfb)
+        ) /* synthesis FREQUENCY_PIN_CLKI="25.000000" FREQUENCY_PIN_CLKOP="250.000000" FREQUENCY_PIN_CLKOS="125.000000" FREQUENCY_PIN_CLKOS2="62.500000" FREQUENCY_PIN_CLKOS3="250.000000" */;
+    end else begin : g_nopll
+        assign clk = clk_in;
+        assign pll_dati = 8'h00;
+        assign pll_ack = 1'b0;
+        assign pll_lock = 1'b0;
+    end endgenerate
+
     reg [3:0] por = 4'd0;
     always @(posedge clk) if (!por[3]) por <= por + 4'd1;
-    wire rst = ~por[3];
+    wire rst = (CSRST ? spi_cs_n : ~por[3]);
 
     // SPI core register addresses (TN-02163 table 9.1)
     localparam [7:0] A_CR1 = 8'h55, A_CR2 = 8'h56, A_TXDR = 8'h59, A_SR = 8'h5A, A_RXDR = 8'h5B;
@@ -83,7 +125,8 @@ module probe_min (
         if (rst) begin
             st <= 4'd0; cnt <= 8'h40; last <= 8'h3C; trdy_seen <= 1'b0;
         end else case (st)
-            4'd0: if (idle) begin go <= 1'b1; go_we <= 1'b1; go_adr <= A_CR1; go_dat <= 8'h80; st <= 4'd1; end
+            4'd0: if (!CRINIT) st <= 4'd4;
+                  else if (idle) begin go <= 1'b1; go_we <= 1'b1; go_adr <= A_CR1; go_dat <= 8'h80; st <= 4'd1; end
             4'd1: if (done) st <= 4'd2;
             4'd2: if (idle) begin go <= 1'b1; go_we <= 1'b1; go_adr <= A_CR2; go_dat <= 8'h00; st <= 4'd3; end
             4'd3: if (done) st <= 4'd4;
@@ -115,7 +158,7 @@ module probe_min (
 
     // pin 3: low until first WB ack; 3.05 kHz after; 24.4 kHz once TRDY has been read as 1
     reg [15:0] hb;
-    always @(posedge clk) hb <= hb + 16'd1;
+    always @(posedge clk_in) hb <= hb + 16'd1;
     assign pwm_ch1 = ack_seen & (trdy_seen ? hb[9] : hb[12]);
 
     // ---- user SPI pads (EFB ports hard-wired to pins 31/32/49) ----
@@ -128,7 +171,7 @@ module probe_min (
     EFB #(
         .EFB_I2C1("DISABLED"), .EFB_I2C2("DISABLED"), .EFB_SPI("ENABLED"),
         .EFB_TC("DISABLED"), .EFB_UFM("DISABLED"),
-        .EFB_WB_CLK_FREQ("25"), .DEV_DENSITY("1200L"),
+        .EFB_WB_CLK_FREQ(CLKSEL ? "62.5" : "25"), .DEV_DENSITY("1200L"),
         .SPI_MODE("SLAVE"), .SPI_LSB_FIRST("DISABLED"), .SPI_CLK_INV("DISABLED"),
         .SPI_PHASE_ADJ("DISABLED"), .SPI_SLAVE_HANDSHAKE("DISABLED"), .SPI_CLK_DIVIDER(1)
     ) efb (
@@ -140,8 +183,12 @@ module probe_min (
         .WBDATO7(wb_dati[7]), .WBDATO6(wb_dati[6]), .WBDATO5(wb_dati[5]), .WBDATO4(wb_dati[4]),
         .WBDATO3(wb_dati[3]), .WBDATO2(wb_dati[2]), .WBDATO1(wb_dati[1]), .WBDATO0(wb_dati[0]),
         .WBACKO(wb_ack),
-        .PLL0DATI7(1'b0), .PLL0DATI6(1'b0), .PLL0DATI5(1'b0), .PLL0DATI4(1'b0),
-        .PLL0DATI3(1'b0), .PLL0DATI2(1'b0), .PLL0DATI1(1'b0), .PLL0DATI0(1'b0), .PLL0ACKI(1'b0),
+        .PLL0DATI7(pll_dati[7]), .PLL0DATI6(pll_dati[6]), .PLL0DATI5(pll_dati[5]), .PLL0DATI4(pll_dati[4]),
+        .PLL0DATI3(pll_dati[3]), .PLL0DATI2(pll_dati[2]), .PLL0DATI1(pll_dati[1]), .PLL0DATI0(pll_dati[0]), .PLL0ACKI(pll_ack),
+        .PLLCLKO(pllc_clk), .PLLRSTO(pllc_rst), .PLL0STBO(pllc_stb), .PLLWEO(pllc_we),
+        .PLLADRO4(pllc_adr[4]), .PLLADRO3(pllc_adr[3]), .PLLADRO2(pllc_adr[2]), .PLLADRO1(pllc_adr[1]), .PLLADRO0(pllc_adr[0]),
+        .PLLDATO7(pllc_dato[7]), .PLLDATO6(pllc_dato[6]), .PLLDATO5(pllc_dato[5]), .PLLDATO4(pllc_dato[4]),
+        .PLLDATO3(pllc_dato[3]), .PLLDATO2(pllc_dato[2]), .PLLDATO1(pllc_dato[1]), .PLLDATO0(pllc_dato[0]),
         .PLL1DATI7(1'b0), .PLL1DATI6(1'b0), .PLL1DATI5(1'b0), .PLL1DATI4(1'b0),
         .PLL1DATI3(1'b0), .PLL1DATI2(1'b0), .PLL1DATI1(1'b0), .PLL1DATI0(1'b0), .PLL1ACKI(1'b0),
         .SPISCKI(sck_i), .SPIMISOI(miso_i), .SPIMOSII(mosi_i), .SPISCSN(spi_cs_n),

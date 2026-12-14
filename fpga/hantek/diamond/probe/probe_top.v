@@ -46,6 +46,9 @@ module probe_top (
 
     // ---- PLL: 25 MHz -> VCO 500 -> 250 / 125 / 62.5 ----
     wire clkop, clkos, clkos2, clkintfb, pll_lock;
+    wire [7:0] pllc_dato, pll_dati;
+    wire [4:0] pllc_adr;
+    wire pllc_clk, pllc_rst, pllc_stb, pllc_we, pll_ack;
     EHXPLLJ #(
         .CLKI_DIV(1), .CLKFB_DIV(10),
         .CLKOP_DIV(2), .CLKOS_DIV(4), .CLKOS2_DIV(8), .CLKOS3_DIV(2),
@@ -53,7 +56,7 @@ module probe_top (
         .CLKOS2_ENABLE("ENABLED"), .CLKOS3_ENABLE("ENABLED"),
         .CLKOP_CPHASE(1), .CLKOS_CPHASE(3), .CLKOS2_CPHASE(7), .CLKOS3_CPHASE(1),
         .CLKOP_FPHASE(0), .CLKOS_FPHASE(0), .CLKOS2_FPHASE(0), .CLKOS3_FPHASE(0),
-        .FEEDBK_PATH("INT_DIVD"),         .PLL_USE_WB("DISABLED"), .STDBY_ENABLE("DISABLED"),
+        .FEEDBK_PATH("INT_DIVD"),         .PLL_USE_WB("ENABLED"), .STDBY_ENABLE("DISABLED"),
         .PLLRST_ENA("DISABLED"), .MRST_ENA("DISABLED"), .DPHASE_SOURCE("DISABLED"),
         .PLL_LOCK_MODE(0), .INTFB_WAKE("DISABLED")
     ) pll (
@@ -61,10 +64,14 @@ module probe_top (
         .PHASEDIR(1'b0), .PHASESTEP(1'b0), .LOADREG(1'b0),
         .STDBY(1'b0), .PLLWAKESYNC(1'b0), .RST(1'b0), .RESETM(1'b0), .RESETC(1'b0),
         .RESETD(1'b0), .ENCLKOP(1'b1), .ENCLKOS(1'b1), .ENCLKOS2(1'b1), .ENCLKOS3(1'b1),
-        .PLLCLK(1'b0), .PLLRST(1'b0), .PLLSTB(1'b0), .PLLWE(1'b0),
-        .PLLADDR4(1'b0), .PLLADDR3(1'b0), .PLLADDR2(1'b0), .PLLADDR1(1'b0), .PLLADDR0(1'b0),
-        .PLLDATI7(1'b0), .PLLDATI6(1'b0), .PLLDATI5(1'b0), .PLLDATI4(1'b0),
-        .PLLDATI3(1'b0), .PLLDATI2(1'b0), .PLLDATI1(1'b0), .PLLDATI0(1'b0),
+        .PLLCLK(pllc_clk), .PLLRST(pllc_rst), .PLLSTB(pllc_stb), .PLLWE(pllc_we),
+        .PLLADDR4(pllc_adr[4]), .PLLADDR3(pllc_adr[3]), .PLLADDR2(pllc_adr[2]),
+        .PLLADDR1(pllc_adr[1]), .PLLADDR0(pllc_adr[0]),
+        .PLLDATI7(pllc_dato[7]), .PLLDATI6(pllc_dato[6]), .PLLDATI5(pllc_dato[5]), .PLLDATI4(pllc_dato[4]),
+        .PLLDATI3(pllc_dato[3]), .PLLDATI2(pllc_dato[2]), .PLLDATI1(pllc_dato[1]), .PLLDATI0(pllc_dato[0]),
+        .PLLDATO7(pll_dati[7]), .PLLDATO6(pll_dati[6]), .PLLDATO5(pll_dati[5]), .PLLDATO4(pll_dati[4]),
+        .PLLDATO3(pll_dati[3]), .PLLDATO2(pll_dati[2]), .PLLDATO1(pll_dati[1]), .PLLDATO0(pll_dati[0]),
+        .PLLACK(pll_ack),
         .CLKOP(clkop), .CLKOS(clkos), .CLKOS2(clkos2), .CLKOS3(),
         .LOCK(pll_lock), .INTLOCK(), .REFCLK(), .CLKINTFB(clkintfb)
     ) /* synthesis FREQUENCY_PIN_CLKI="25.000000" FREQUENCY_PIN_CLKOP="250.000000" FREQUENCY_PIN_CLKOS="125.000000" FREQUENCY_PIN_CLKOS2="62.500000" FREQUENCY_PIN_CLKOS3="250.000000" */;
@@ -74,11 +81,13 @@ module probe_top (
     ODDRXE oddr_a (.D0(1'b1), .D1(1'b0), .SCLK(clkos), .RST(1'b0), .Q(enca));
     ODDRXE oddr_b (.D0(1'b0), .D1(1'b1), .SCLK(clkos), .RST(1'b0), .Q(encb));
 
-    // ---- WB/engine clock = pin 1 directly; reset from a power-on counter (no PLL dependence) ----
-    wire clk = clk_in;
+    // ---- WB/engine clock = PLL CLKOS2 as V07; reset released by a pin-1 power-on counter, synced ----
+    wire clk = clkos2;
     reg [3:0] por = 4'd0;
-    always @(posedge clk) if (!por[3]) por <= por + 4'd1;
-    wire rst = ~por[3];
+    always @(posedge clk_in) if (!por[3]) por <= por + 4'd1;
+    reg [1:0] rst_s = 2'b11;
+    always @(posedge clk) rst_s <= {rst_s[0], ~por[3]};
+    wire rst = rst_s[1];
     reg [1:0] lock_s = 2'b00;
     always @(posedge clk) lock_s <= {lock_s[0], pll_lock};
 
@@ -120,13 +129,13 @@ module probe_top (
         endcase
     endfunction
 
-    // ---- offset PWMs: 16-bit phase counter, step 10 at 25 MHz = 250 MHz count rate ----
+    // ---- offset PWMs: 16-bit phase counter, step 4 at 62.5 MHz = 250 MHz count rate ----
     reg [15:0] pcnt;
     always @(posedge clk) begin
         if (rst) begin
             pcnt <= 16'h0000; pwm_ch1 <= 1'b0;
         end else begin
-            pcnt    <= pcnt + 16'd10;
+            pcnt    <= pcnt + 16'd4;
             pwm_ch1 <= (pcnt >= pwm1_w);
         end
     end
@@ -255,7 +264,7 @@ module probe_top (
     EFB #(
         .EFB_I2C1("DISABLED"), .EFB_I2C2("DISABLED"), .EFB_SPI("ENABLED"),
         .EFB_TC("DISABLED"), .EFB_UFM("DISABLED"),
-        .EFB_WB_CLK_FREQ("25"), .DEV_DENSITY("1200L"),
+        .EFB_WB_CLK_FREQ("62.5"), .DEV_DENSITY("1200L"),
         .SPI_MODE("SLAVE"), .SPI_LSB_FIRST("DISABLED"), .SPI_CLK_INV("DISABLED"),
         .SPI_PHASE_ADJ("DISABLED"), .SPI_SLAVE_HANDSHAKE("DISABLED"), .SPI_CLK_DIVIDER(1)
     ) efb (
@@ -267,8 +276,12 @@ module probe_top (
         .WBDATO7(wb_dati[7]), .WBDATO6(wb_dati[6]), .WBDATO5(wb_dati[5]), .WBDATO4(wb_dati[4]),
         .WBDATO3(wb_dati[3]), .WBDATO2(wb_dati[2]), .WBDATO1(wb_dati[1]), .WBDATO0(wb_dati[0]),
         .WBACKO(wb_ack),
-        .PLL0DATI7(1'b0), .PLL0DATI6(1'b0), .PLL0DATI5(1'b0), .PLL0DATI4(1'b0),
-        .PLL0DATI3(1'b0), .PLL0DATI2(1'b0), .PLL0DATI1(1'b0), .PLL0DATI0(1'b0), .PLL0ACKI(1'b0),
+        .PLL0DATI7(pll_dati[7]), .PLL0DATI6(pll_dati[6]), .PLL0DATI5(pll_dati[5]), .PLL0DATI4(pll_dati[4]),
+        .PLL0DATI3(pll_dati[3]), .PLL0DATI2(pll_dati[2]), .PLL0DATI1(pll_dati[1]), .PLL0DATI0(pll_dati[0]), .PLL0ACKI(pll_ack),
+        .PLLCLKO(pllc_clk), .PLLRSTO(pllc_rst), .PLL0STBO(pllc_stb), .PLLWEO(pllc_we),
+        .PLLADRO4(pllc_adr[4]), .PLLADRO3(pllc_adr[3]), .PLLADRO2(pllc_adr[2]), .PLLADRO1(pllc_adr[1]), .PLLADRO0(pllc_adr[0]),
+        .PLLDATO7(pllc_dato[7]), .PLLDATO6(pllc_dato[6]), .PLLDATO5(pllc_dato[5]), .PLLDATO4(pllc_dato[4]),
+        .PLLDATO3(pllc_dato[3]), .PLLDATO2(pllc_dato[2]), .PLLDATO1(pllc_dato[1]), .PLLDATO0(pllc_dato[0]),
         .PLL1DATI7(1'b0), .PLL1DATI6(1'b0), .PLL1DATI5(1'b0), .PLL1DATI4(1'b0),
         .PLL1DATI3(1'b0), .PLL1DATI2(1'b0), .PLL1DATI1(1'b0), .PLL1DATI0(1'b0), .PLL1ACKI(1'b0),
         .SPISCKI(sck_i), .SPIMISOI(miso_i), .SPIMOSII(mosi_i), .SPISCSN(spi_cs_n),

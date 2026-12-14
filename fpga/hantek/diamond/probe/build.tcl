@@ -11,6 +11,9 @@ set src  [expr {[info exists ::env(PROBE_SRC)]  ? $::env(PROBE_SRC)  : "probe_to
 set top  [expr {[info exists ::env(PROBE_TOP)]  ? $::env(PROBE_TOP)  : "probe_top"}]
 set mode [expr {[info exists ::env(PROBE_MODE)] ? $::env(PROBE_MODE) : ""}]
 set fh [open $here/$src r]; set text [read $fh]; close $fh
+foreach {var key} {CLKSEL PROBE_CLKSEL CSRST PROBE_CSRST CRINIT PROBE_CRINIT} {
+    if {[info exists ::env($key)]} { regsub "localparam $var = \[0-9\]+;" $text "localparam $var = $::env($key);" text }
+}
 if {$mode ne ""} { regsub {localparam MODE = [0-9]+;} $text "localparam MODE = $mode;" text }
 set fh [open $outdir/$src w]; puts -nonewline $fh $text; close $fh
 prj_src add $outdir/$src
