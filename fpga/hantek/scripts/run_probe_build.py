@@ -34,10 +34,13 @@ def main() -> int:
     ap.add_argument("--diamond", default=os.environ.get("DIAMOND", "/home/dan/lscc/diamond/3.14"))
     ap.add_argument("--out", default=str(ROOT / "tmp" / "diamond_probe"))
     ap.add_argument("--log", default=str(ROOT / "tmp" / "logs" / "diamond_probe_build.log"))
+    ap.add_argument("--src", default="probe_top.v", help="source in diamond/probe/")
+    ap.add_argument("--top", default="probe_top")
+    ap.add_argument("--mode", default="", help="MODE localparam for probe_min.v")
     a = ap.parse_args()
 
     bindir = f"{a.diamond}/bin/lin64"
-    env = dict(os.environ, PROBE_OUT=a.out, bindir=bindir)
+    env = dict(os.environ, PROBE_OUT=a.out, bindir=bindir, PROBE_SRC=a.src, PROBE_TOP=a.top, PROBE_MODE=a.mode)
     # diamond_env sets FOUNDRY, LM_LICENSE_FILE, library paths; source it in a shell
     cmd = f'source {bindir}/diamond_env && exec diamondc {TCL}'
     Path(a.log).parent.mkdir(parents=True, exist_ok=True)
