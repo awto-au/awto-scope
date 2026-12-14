@@ -3,6 +3,7 @@
 #include "a2k_board/unit_id.h"
 #include "a2k_board/usb_cdc_stats.h"
 #include "a2k_board/console_usb.h"
+#include "a2k_board/usbd_dev.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -13,7 +14,6 @@
 #include <zephyr/shell/shell.h>
 #include <zephyr/sys/util.h>
 #include <zephyr/sys/ring_buffer.h>
-#include <zephyr/usb/usb_device.h>
 
 LOG_MODULE_REGISTER(scpi, LOG_LEVEL_INF);
 
@@ -149,10 +149,10 @@ int scpi_usb_init(void)
 		LOG_WRN("scpi: cdc_acm_uart0 not ready");
 		return -ENODEV;
 	}
-	int rc = usb_enable(NULL);
+	int rc = a2k_usbd_enable();
 
-	if (rc != 0 && rc != -EALREADY) {
-		LOG_ERR("scpi: usb_enable failed (%d)", rc);
+	if (rc != 0) {
+		LOG_ERR("scpi: usbd enable failed (%d)", rc);
 		return rc;
 	}
 	scpi_port_init(&s_usb, usb_out);

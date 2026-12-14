@@ -14,6 +14,8 @@ void unit_id_init(void);
 bool unit_id_serial_valid(void);
 /* Hantek serial if valid, else UID hex. Stable pointer, set by unit_id_init(). */
 const char *unit_id_serial(void);
+/* USB iSerial text: UNIT_SERIAL_LEN chars, space padded, valid before unit_id_init(). */
+extern char unit_id_usb_sn[UNIT_SERIAL_LEN + 1];
 /* Raw Hantek serial or "" when none/invalid. */
 const char *unit_id_hantek_serial(void);
 const uint8_t *unit_id_uid(void);

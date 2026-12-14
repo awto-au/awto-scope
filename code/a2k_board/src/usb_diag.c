@@ -10,8 +10,8 @@
 #include <zephyr/drivers/uart.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/shell/shell.h>
-#include <zephyr/usb/usb_device.h>
 #include "a2k_board/usb_diag.h"
+#include "a2k_board/usbd_dev.h"
 
 LOG_MODULE_REGISTER(a2k_usb_diag, LOG_LEVEL_INF);
 
@@ -50,9 +50,9 @@ int usb_diag_init(void)
 		return -ENODEV;
 	}
 
-	rc = usb_enable(NULL);
-	if (rc != 0 && rc != -EALREADY) {
-		LOG_ERR("usb_diag: usb_enable failed (%d)", rc);
+	rc = a2k_usbd_enable();
+	if (rc != 0) {
+		LOG_ERR("usb_diag: usbd enable failed (%d)", rc);
 		return rc;
 	}
 

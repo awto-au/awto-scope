@@ -224,11 +224,11 @@
 	};
 };
 
-&usb {                    /* [V] USB FS device -- DFU + the Hantek USB control protocol
+zephyr_udc0: &usb {                    /* [V] USB FS device -- DFU + the Hantek USB control protocol
                            * (already RE'd: VID 0x0483 PID 0x2d42, EP2 out / EP1 in,
                            * 9-byte frame; see hkoosha/hanteker hanteker_lib)
                            * STM32F103 label is &usb (not &usbd which is a different binding) */
-	/* usb_dc_stm32 applies the default pinctrl state; without one it fails with -ENOENT */
+	/* the UDC driver applies the default pinctrl state; without one it fails with -ENOENT */
 	pinctrl-0 = <&usb_dm_pa11 &usb_dp_pa12>;
 	pinctrl-names = "default";
 	/* PC15 high = D+ 1.5k pull-up on (stock fw_usb_cmd_parser, bootloader USB_Cable_Config).
@@ -239,12 +239,16 @@
 	cdc_acm_uart0: cdc_acm_uart0 {
 		compatible = "zephyr,cdc-acm-uart";
 		label = "CDC_ACM_0";
+		tx-fifo-size = <128>;   /* two 64 B packets; RAM budget, awto-2000#32 #241 */
+		rx-fifo-size = <128>;
 	};
 
 	/* console port: logs + shell mirror (a2k_board console_usb.c); SCPI stays on port 0 */
 	cdc_acm_uart1: cdc_acm_uart1 {
 		compatible = "zephyr,cdc-acm-uart";
 		label = "CDC_ACM_1";
+		tx-fifo-size = <128>;
+		rx-fifo-size = <128>;
 	};
 };
 

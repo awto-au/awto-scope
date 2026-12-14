@@ -1,5 +1,6 @@
 /* One shell, two ports: USART1 transport wrapped so TX also goes to CDC ACM 1, RX from either. */
 #include "a2k_board/console_usb.h"
+#include "a2k_board/usbd_dev.h"
 
 #include <errno.h>
 #include <zephyr/device.h>
@@ -8,7 +9,6 @@
 #include <zephyr/logging/log.h>
 #include <zephyr/shell/shell_uart.h>
 #include <zephyr/sys/ring_buffer.h>
-#include <zephyr/usb/usb_device.h>
 
 LOG_MODULE_REGISTER(console_usb, LOG_LEVEL_INF);
 
@@ -50,7 +50,7 @@ static void cdc_put(const uint8_t *data, size_t len)
 	}
 }
 
-/* Runs in the USB work queue (cooperative), so it cannot interleave with the CDC callbacks. */
+/* Runs in the CDC ACM work item (system workqueue, cooperative), so it cannot interleave with the CDC callbacks. */
 static void cdc_tx_drain(const struct device *dev)
 {
 	uint8_t *p;
@@ -113,10 +113,10 @@ int console_usb_init(void)
 		LOG_WRN("console_usb: no shell or cdc_acm_uart1 not ready");
 		return -ENODEV;
 	}
-	int rc = usb_enable(NULL);
+	int rc = a2k_usbd_enable();
 
-	if (rc != 0 && rc != -EALREADY) {
-		LOG_ERR("console_usb: usb_enable failed (%d)", rc);
+	if (rc != 0) {
+		LOG_ERR("console_usb: usbd enable failed (%d)", rc);
 		return rc;
 	}
 	struct shell_transport *t = (struct shell_transport *)sh->iface;

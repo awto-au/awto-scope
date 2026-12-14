@@ -32,7 +32,7 @@ Console: USART1 (PA9/PA10) shell, `a2k_board/src/shell_uart_ring.c` (awto-2000#2
 USB CDC ACM, two ports (`hantek_2d82.dts`):
 - `cdc_acm_uart0` (`/dev/ttyACM*`, first): SCPI, `code/app/src/remote/scpi_port.c`. See [scpi.md](../../../../docs/hantek/scpi.md).
 - `cdc_acm_uart1`: console mirror, `a2k_board/src/console_usb.c` (`CONFIG_AW2_CONSOLE_USB`). Same shell and log lines as USART1; RX from either port.
-  - TX never blocks the shell: 96 B app ring + CDC ring (`CONFIG_USB_CDC_ACM_RINGBUF_SIZE=256`), drained from the TX-ready IRQ.
+  - TX never blocks the shell: 96 B app ring + CDC FIFO (`tx-fifo-size` in the board DTS), drained from the TX-ready IRQ.
   - Bytes that do not fit are dropped and counted: `tx_drop_full` (ring full / host stalled), `tx_drop_closed` (host has DTR low).
 - `usb stats` (shell): per port `rx tx tx_drop_full tx_drop_closed tx_hwm rx_throttled`. `rx_throttled` = SCPI RX held back by NAK, not dropped.
 - `usbdiag fmt native|oem` (`usb_diag.c`, `CONFIG_AW2_USB_DIAG`): scope-protocol diagnostic logger; off when SCPI is built (both would own `cdc_acm_uart0`).

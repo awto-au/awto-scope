@@ -86,7 +86,7 @@ config AW2_DMM
 
 config AW2_USB
     bool "USB scope protocol (a2k bulk)"
-    depends on USB_DEVICE_STACK
+    depends on USB_DEVICE_STACK_NEXT
 
 config AW2_SHELL_UART_RING
     bool "Shell on USART1 via one circular RX DMA ring (replaces SHELL_BACKEND_SERIAL)"
@@ -114,14 +114,14 @@ config AW2_SHELL_UART_RING_INIT_PRIORITY
 
 config AW2_CONSOLE_USB
     bool "Shell and logs on USB CDC ACM port 1 as well as USART1"
-    depends on USB_CDC_ACM && (SHELL_BACKEND_SERIAL || AW2_SHELL_UART_RING)
+    depends on USBD_CDC_ACM_CLASS && (SHELL_BACKEND_SERIAL || AW2_SHELL_UART_RING)
     default y
     help
       Needs cdc_acm_uart1 and the zephyr,log-uart chosen node (board DTS).
 
 config AW2_USB_DIAG
     bool "USB CDC diagnostic serial logger"
-    depends on AW2_USB && USB_CDC_ACM && SHELL
+    depends on AW2_USB && USBD_CDC_ACM_CLASS && SHELL
     default y
     help
       Adds a dedicated USB CDC ACM diagnostic log stream.

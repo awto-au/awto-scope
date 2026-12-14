@@ -26,6 +26,8 @@ LOG_MODULE_REGISTER(unit_id, LOG_LEVEL_INF);
 
 static char s_hantek[UNIT_ID_STR_LEN];
 static char s_id[UNIT_ID_STR_LEN];
+/* USB iSerial: fixed length, space padded, as the descriptor length is set before unit_id_init() */
+char unit_id_usb_sn[UNIT_SERIAL_LEN + 1] = "                                ";
 static char s_model[] = "2D82AUTO";
 static uint8_t s_uid[UNIT_UID_LEN];
 static int8_t s_awg = -1;
@@ -176,6 +178,7 @@ void unit_id_init(void)
 	if (s_serial_ok) {
 		strcpy(s_id, s_hantek);
 	}
+	memcpy(unit_id_usb_sn, s_id, MIN(strlen(s_id), (size_t)UNIT_SERIAL_LEN));
 	s_model[1] = (s_awg == 0) ? 'C' : 'D';
 	LOG_INF("unit id: serial %s, awg %d", s_serial_ok ? "ok" : "none", s_awg);
 }
@@ -216,13 +219,3 @@ static int cmd_id(const struct shell *sh, size_t argc, char **argv)
 SHELL_CMD_REGISTER(id, NULL, "unit identity: serial, UID, FPGA IDs, AWG", cmd_id);
 #endif
 
-/* Overrides Zephyr's weak USB serial-number hook; text is padded to CONFIG_USB_DEVICE_SN. */
-uint8_t *usb_update_sn_string_descriptor(void)
-{
-	static uint8_t sn[UNIT_SERIAL_LEN + 1];
-
-	memset(sn, ' ', UNIT_SERIAL_LEN);
-	sn[UNIT_SERIAL_LEN] = 0;
-	memcpy(sn, s_id, MIN(strlen(s_id), (size_t)UNIT_SERIAL_LEN));
-	return sn;
-}
