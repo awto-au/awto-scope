@@ -28,15 +28,15 @@ static char s_val[N_ROWS][VAL_LEN];
 static lv_obj_t *s_scr, *s_vlbl[N_ROWS];
 static int64_t s_next;
 
-/* Diag: fixed-width fonts throughout, so values and hex line up (Dan, 2026-12-14).
- * Noto Sans Mono 12 (7 px cells, 45 cols): unscii_16's 8 px cells ran off the right edge. */
+/* Diag: bitmap fixed-width unscii_8 throughout (Dan, 2026-12-14); unscii_16 is 16 px wide. */
 #if defined(CONFIG_AW2_STOCK_FPGA)
-LV_FONT_DECLARE(font_mono_12);
-#define ROW_FONT (&font_mono_12)
-#define VAL_X    (9 * 7)   /* 8-char names + a space */
+#define ROW_FONT (&lv_font_unscii_8)
+#define VAL_X    (9 * 8)   /* 8-char names + a space */
+#define ROW_H    10
 #else
 #define ROW_FONT LV_FONT_DEFAULT
 #define VAL_X    96
+#define ROW_H    17
 #endif
 
 #if defined(CONFIG_AW2_STOCK_FPGA)
@@ -238,7 +238,7 @@ static void home_enter(void *ctx)
 		lv_obj_set_style_text_font(s_vlbl[i], ROW_FONT, LV_PART_MAIN);
 		lv_obj_set_pos(s_vlbl[i], VAL_X, y);
 		lv_label_set_text_static(s_vlbl[i], "");
-		y += 17;
+		y += ROW_H;
 	}
 #if defined(CONFIG_AW2_STOCK_FPGA)
 	diag_log_build(s_scr, y + 2);
