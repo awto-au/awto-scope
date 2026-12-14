@@ -70,9 +70,30 @@ config AW2_USB
     bool "USB scope protocol (a2k bulk)"
     depends on USB_DEVICE_STACK
 
+config AW2_SHELL_UART_RING
+    bool "Shell on USART1 via one circular RX DMA ring (replaces SHELL_BACKEND_SERIAL)"
+    depends on SHELL && !SHELL_BACKEND_SERIAL && DMA && UART_INTERRUPT_DRIVEN
+    help
+      Chosen zephyr,shell-uart needs a dma-names "rx" entry. awto-2000#250.
+
+config AW2_SHELL_UART_RING_SIZE
+    int "RX ring size in bytes (power of two)"
+    depends on AW2_SHELL_UART_RING
+    default 512
+
+config AW2_SHELL_UART_TX_SIZE
+    int "TX ring size in bytes"
+    depends on AW2_SHELL_UART_RING
+    default 128
+
+config AW2_SHELL_UART_RING_INIT_PRIORITY
+    int "Init priority (after the UART and DMA devices)"
+    depends on AW2_SHELL_UART_RING
+    default 90
+
 config AW2_CONSOLE_USB
     bool "Shell and logs on USB CDC ACM port 1 as well as USART1"
-    depends on USB_CDC_ACM && SHELL_BACKEND_SERIAL
+    depends on USB_CDC_ACM && (SHELL_BACKEND_SERIAL || AW2_SHELL_UART_RING)
     default y
     help
       Needs cdc_acm_uart1 and the zephyr,log-uart chosen node (board DTS).

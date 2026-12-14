@@ -18,13 +18,6 @@ list(APPEND EXTRA_ZEPHYR_MODULES ${CMAKE_CURRENT_SOURCE_DIR}/../lib)
 find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
 project(a2k_app VERSION 0.1 LANGUAGES C)
 
-# uart_stm32 override: drivers/uart_stm32/ is the in-tree driver + a reload-first RX DMA fix (awto-2000#250).
-# Copied from zephyr v4.4.0-18653-g02a337c21da (blob a4311ac831b); diff = uart_stm32_dma_rx_cb/replace_buffer only.
-get_target_property(_serial_srcs drivers__serial SOURCES)
-list(FILTER _serial_srcs EXCLUDE REGEX "uart_stm32\\.c$")
-set_property(TARGET drivers__serial PROPERTY SOURCES ${_serial_srcs})
-target_sources_ifdef(CONFIG_UART_STM32 app PRIVATE drivers/uart_stm32/uart_stm32.c)
-
 target_include_directories(app PRIVATE src)
 
 target_sources(app PRIVATE
