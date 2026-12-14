@@ -16,13 +16,14 @@
 	apb2-prescaler = <1>;               /* APB2 96 MHz */
 };
 
-/* console 1 Mbaud, clean with the circular RX ring, awto-2000#250.
- * APB2 96 MHz / 1 M = BRR 96, exact. */
+/* console 6 Mbaud: USART max at APB2 96 MHz / 16 (BRR 16, exact) and the PL2303 max, awto-2000#250. */
 &usart1 {
-	current-speed = <1000000>;
+	current-speed = <6000000>;
 	/* circular RX ring: very high priority so the bus never starves it, awto-2000#250 */
-	dmas = <&dma1 5 (STM32_DMA_PERIPH_RX | STM32_DMA_PRIORITY_VERY_HIGH)>;
-	dma-names = "rx";
+	/* TX normal-mode DMA, one priority below RX so a TX burst cannot starve it */
+	dmas = <&dma1 5 (STM32_DMA_PERIPH_RX | STM32_DMA_PRIORITY_VERY_HIGH)>,
+	       <&dma1 4 (STM32_DMA_PERIPH_TX | STM32_DMA_PRIORITY_HIGH)>;
+	dma-names = "rx", "tx";
 };
 
 /* SPI1 (FPGA + SSPI) on DMA1 ch2 RX / ch3 TX; HIGH = below the USART1 RX ring (ch5, VERY_HIGH).
