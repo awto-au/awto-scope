@@ -1,0 +1,398 @@
+/* MachXO2 SRAM loader over SSPI (TN-02155 s9.4) + aw2 probe-image runtime SPI helper.
+ * Only the const frames below can be sent: no CF/UFM/Feature Row write. Plan: awto-2000#257. */
+#include <zephyr/kernel.h>
+#include <zephyr/drivers/spi.h>
+#include <zephyr/sys/byteorder.h>
+#include <zephyr/sys/crc.h>
+#include <zephyr/logging/log.h>
+#include <zephyr/shell/shell.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define SSPI_NODE  DT_NODELABEL(machxo2_sspi)
+#define PROBE_NODE DT_NODELABEL(fpga_spi)
+#if DT_NODE_HAS_STATUS(SSPI_NODE, okay) && DT_NODE_HAS_STATUS(PROBE_NODE, okay) && \
+	defined(CONFIG_AW2_FPGA_LOAD)
+
+LOG_MODULE_REGISTER(a2k_xo2load, LOG_LEVEL_INF);
+
+static const struct spi_dt_spec s_sspi = SPI_DT_SPEC_GET(
+	SSPI_NODE, SPI_OP_MODE_CONTROLLER | SPI_WORD_SET(8) | SPI_TRANSFER_MSB);
+/* Runtime link (CS = PA4, pin 27 of the FPGA), same device as fpga.c / stock_fpga.c */
+static const struct spi_dt_spec s_rt = SPI_DT_SPEC_GET(
+	PROBE_NODE, SPI_OP_MODE_CONTROLLER | SPI_WORD_SET(8) | SPI_TRANSFER_MSB);
+
+static K_MUTEX_DEFINE(s_lock);
+
+/* Opcode whitelist: the only frames this file can put on the wire (TN-02155 Table 9.3). */
+#define OP_OK(o, b1, b2, b3)                                                                   \
+	((o) == 0x79 || ((o) == 0xC6 && ((b1) == 0x00 || (b1) == 0x08) && !(b2) && !(b3)) ||   \
+	 ((o) == 0x0E && (b1) == 0x01 && !(b2) && !(b3)) || (o) == 0x3C || (o) == 0x7A ||      \
+	 (o) == 0xC0 || (o) == 0xE0 || (o) == 0x19 || (o) == 0x26 || (o) == 0xFF)
+
+/* name, bytes sent, op, b1, b2, b3 */
+#define FRAMES(X)                                                                              \
+	X(REFRESH,        3, 0x79, 0x00, 0x00, 0x00)  /* IEEE 1532 REFRESH, reload from CF */  \
+	X(ENABLE_OFFLINE, 4, 0xC6, 0x00, 0x00, 0x00)                                           \
+	X(ENABLE_TRANSP,  4, 0xC6, 0x08, 0x00, 0x00)                                           \
+	X(ERASE_SRAM,     4, 0x0E, 0x01, 0x00, 0x00)  /* mask 01 = SRAM only */               \
+	X(STATUS,         4, 0x3C, 0x00, 0x00, 0x00)                                           \
+	X(BURST,          4, 0x7A, 0x00, 0x00, 0x00)  /* LSC_BITSTREAM_BURST */                \
+	X(USERCODE,       4, 0xC0, 0x00, 0x00, 0x00)                                           \
+	X(IDCODE,         4, 0xE0, 0x00, 0x00, 0x00)                                           \
+	X(TRACEID,        4, 0x19, 0x00, 0x00, 0x00)  /* read only */                         \
+	X(DISABLE,        3, 0x26, 0x00, 0x00, 0x00)                                           \
+	X(NOOP,           4, 0xFF, 0xFF, 0xFF, 0xFF)
+
+#define X_ENUM(n, l, o, a, b, c) F_##n,
+enum frame_id { FRAMES(X_ENUM) F_COUNT };
+
+struct frame {
+	uint8_t len;
+	uint8_t b[4];
+};
+#define X_TAB(n, l, o, a, b, c) [F_##n] = { l, { o, a, b, c } },
+static const struct frame s_frames[F_COUNT] = { FRAMES(X_TAB) };
+#define X_CHK(n, l, o, a, b, c) BUILD_ASSERT(OP_OK(o, a, b, c), "opcode not whitelisted: " #n);
+FRAMES(X_CHK)
+
+#define ST_DONE   BIT(8)
+#define ST_ISC_EN BIT(9)
+#define ST_BUSY   BIT(12)
+#define ST_FAIL   BIT(13)
+#define ST_ERASE_MASK (ST_DONE | ST_BUSY | ST_FAIL)   /* TN-02155 s9.4: expect all 0 */
+
+#define IDCODE_1200 0x012BA043U
+
+/* Waits. Sources: TN-02155 s9.4 flow chart (Wait 200 us after ISC_ERASE), TN-02155 ISC_ENABLE
+ * 5 us (as ufm.c), DS-02056 Table 3.33 tREFRESH MachXO2-1200 1.9 ms typ. Delay = source -10 %;
+ * limit = 1.25 x source, measured from the end of the command. Expiry: log op, limit, elapsed. */
+#define ENABLE_WAIT_US   4
+#define ENABLE_POLLS     8
+#define ERASE_WAIT_US    180
+#define ERASE_LIMIT_US   250
+#define BURST_DONE_LIMIT_US 250
+#define REFRESH_WAIT_US  1710
+#define REFRESH_LIMIT_US 2375
+
+/* One CS-framed transaction: whitelisted frame, then n bytes read. */
+static int xfer(enum frame_id id, uint8_t *rd, size_t n)
+{
+	const struct frame *f = &s_frames[id];
+	const struct spi_buf tb[2] = { { .buf = (void *)f->b, .len = f->len }, { .buf = NULL, .len = n } };
+	const struct spi_buf rb[2] = { { .buf = NULL, .len = f->len }, { .buf = rd, .len = n } };
+	const struct spi_buf_set txs = { .buffers = tb, .count = n ? 2 : 1 };
+	const struct spi_buf_set rxs = { .buffers = rb, .count = n ? 2 : 1 };
+
+	return spi_transceive_dt(&s_sspi, &txs, n ? &rxs : NULL);
+}
+
+static int read32(enum frame_id id, uint32_t *v)
+{
+	uint8_t r[4];
+	int rc = xfer(id, r, 4);
+
+	*v = sys_get_be32(r);
+	return rc;
+}
+
+static uint32_t us_since(uint32_t t0)
+{
+	return k_cyc_to_us_ceil32(k_cycle_get_32() - t0);
+}
+
+/* Poll STATUS until (st & mask) == want. */
+static int wait_status(const char *what, uint32_t mask, uint32_t want, uint32_t limit_us,
+		       uint32_t t0, uint32_t *st_out)
+{
+	uint32_t st;
+
+	for (;;) {
+		int rc = read32(F_STATUS, &st);
+
+		if (rc) {
+			return rc;
+		}
+		if ((st & mask) == want) {
+			break;
+		}
+		if (us_since(t0) > limit_us) {
+			LOG_ERR("%s: status 0x%08x want 0x%04x/mask 0x%04x after %u us, limit %u us",
+				what, st, want, mask, us_since(t0), limit_us);
+			return -ETIMEDOUT;
+		}
+	}
+	if (st_out) {
+		*st_out = st;
+	}
+	return 0;
+}
+
+static int refresh_locked(const struct shell *sh)
+{
+	int rc = xfer(F_REFRESH, NULL, 0);
+	uint32_t t0 = k_cycle_get_32(), st;
+
+	if (rc) {
+		return rc;
+	}
+	k_busy_wait(REFRESH_WAIT_US);
+	rc = wait_status("refresh DONE", ST_DONE | ST_FAIL, ST_DONE, REFRESH_LIMIT_US, t0, &st);
+	if (!rc && sh) {
+		shell_print(sh, "fpga: refresh done in %u us", us_since(t0));
+	}
+	return rc;
+}
+
+static void report_ids(const struct shell *sh)
+{
+	uint32_t id = 0, uc = 0, st = 0;
+
+	read32(F_IDCODE, &id);
+	read32(F_USERCODE, &uc);
+	read32(F_STATUS, &st);
+	shell_print(sh, "IDCODE 0x%08x (LCMXO2-1200 = 0x%08x)  USERCODE 0x%08x  status 0x%08x",
+		    id, IDCODE_1200, uc, st);
+}
+
+/* Failure path: REFRESH back to the CF image, then show who answers. */
+static void recover(const struct shell *sh)
+{
+	shell_error(sh, "fpga: load failed, sending REFRESH");
+	if (refresh_locked(sh)) {
+		shell_error(sh, "fpga: refresh did not reach DONE");
+	}
+	report_ids(sh);
+}
+
+static int cmd_status(const struct shell *sh, size_t argc, char **argv)
+{
+	ARG_UNUSED(argc); ARG_UNUSED(argv);
+	uint32_t id, uc, st;
+	uint8_t tr[8];
+
+	k_mutex_lock(&s_lock, K_FOREVER);
+	int rc = read32(F_IDCODE, &id) || read32(F_USERCODE, &uc) || xfer(F_TRACEID, tr, 8) ||
+		 read32(F_STATUS, &st);
+
+	k_mutex_unlock(&s_lock);
+	if (rc) {
+		shell_error(sh, "fpga: spi error");
+		return -EIO;
+	}
+	shell_print(sh, "IDCODE 0x%08x (LCMXO2-1200 = 0x%08x)  USERCODE 0x%08x", id, IDCODE_1200, uc);
+	shell_print(sh, "TraceID %02x%02x%02x%02x%02x%02x%02x%02x  status 0x%08x",
+		    tr[0], tr[1], tr[2], tr[3], tr[4], tr[5], tr[6], tr[7], st);
+	shell_print(sh, "  DONE=%d ISC=%d BUSY=%d FAIL=%d", !!(st & ST_DONE), !!(st & ST_ISC_EN),
+		    !!(st & ST_BUSY), !!(st & ST_FAIL));
+	return 0;
+}
+
+static int cmd_refresh(const struct shell *sh, size_t argc, char **argv)
+{
+	ARG_UNUSED(argc); ARG_UNUSED(argv);
+	k_mutex_lock(&s_lock, K_FOREVER);
+	int rc = refresh_locked(sh);
+
+	if (rc) {
+		shell_error(sh, "fpga: refresh failed (%d)", rc);
+	}
+	report_ids(sh);
+	k_mutex_unlock(&s_lock);
+	return rc;
+}
+
+#ifdef AW2_FPGA_IMAGE_FILE
+__asm__(".section .rodata.aw2_fpga_image,\"a\"\n.balign 4\n.global aw2_fpga_image\n"
+	"aw2_fpga_image:\n.incbin \"" AW2_FPGA_IMAGE_FILE "\"\n.previous\n");
+extern const uint8_t aw2_fpga_image[];
+static const struct { uint32_t len, crc; } s_img_hdr = { AW2_FPGA_IMAGE_LEN, AW2_FPGA_IMAGE_CRC };
+#endif
+
+static int load_sram(const struct shell *sh)
+{
+#ifndef AW2_FPGA_IMAGE_FILE
+	shell_error(sh, "fpga: no image linked; build with -DAW2_FPGA_IMAGE_PATH=<raw .bin>");
+	return -ENOENT;
+#else
+	const uint32_t t_all = k_cycle_get_32();
+	uint32_t id = 0, uc, st = 0, t0;
+	int rc;
+
+	if (crc32_ieee(aw2_fpga_image, s_img_hdr.len) != s_img_hdr.crc) {
+		shell_error(sh, "fpga: image CRC mismatch, nothing sent");
+		return -EBADMSG;
+	}
+	if (read32(F_IDCODE, &id) || id != IDCODE_1200) {
+		shell_error(sh, "fpga: IDCODE 0x%08x, want 0x%08x, nothing sent", id, IDCODE_1200);
+		return -ENODEV;
+	}
+	rc = xfer(F_ENABLE_OFFLINE, NULL, 0);
+	if (rc) {
+		goto fail;
+	}
+	k_busy_wait(ENABLE_WAIT_US);
+	for (int i = 0; i < ENABLE_POLLS; i++) {
+		rc = read32(F_STATUS, &st);
+		if (rc || (!(st & ST_BUSY) && (st & ST_ISC_EN))) {
+			break;
+		}
+		rc = -ETIMEDOUT;
+	}
+	if (rc) {
+		LOG_ERR("ISC_ENABLE: no ISC_EN/!BUSY after %d polls, status 0x%08x", ENABLE_POLLS, st);
+		goto fail;
+	}
+	rc = xfer(F_ERASE_SRAM, NULL, 0);
+	if (rc) {
+		goto fail;
+	}
+	t0 = k_cycle_get_32();
+	k_busy_wait(ERASE_WAIT_US);
+	rc = wait_status("SRAM erase", ST_ERASE_MASK, 0, ERASE_LIMIT_US, t0, &st);
+	if (rc) {
+		goto fail;
+	}
+	/* LSC_BITSTREAM_BURST + whole image under one SN assertion, TX straight from flash */
+	const struct spi_buf tb[2] = {
+		{ .buf = (void *)s_frames[F_BURST].b, .len = s_frames[F_BURST].len },
+		{ .buf = (void *)aw2_fpga_image, .len = s_img_hdr.len },
+	};
+	const struct spi_buf_set txs = { .buffers = tb, .count = 2 };
+
+	t0 = k_cycle_get_32();
+	rc = spi_write_dt(&s_sspi, &txs);
+	uint32_t burst_us = us_since(t0);
+
+	if (rc) {
+		LOG_ERR("burst: spi error %d after %u us", rc, burst_us);
+		goto fail;
+	}
+	t0 = k_cycle_get_32();
+	rc = wait_status("config DONE", ST_DONE | ST_FAIL, ST_DONE, BURST_DONE_LIMIT_US, t0, &st);
+	if (rc) {
+		goto fail;
+	}
+	rc = read32(F_USERCODE, &uc);
+	if (rc) {
+		goto fail;
+	}
+	if (CONFIG_AW2_FPGA_IMAGE_USERCODE && uc != CONFIG_AW2_FPGA_IMAGE_USERCODE) {
+		LOG_ERR("USERCODE 0x%08x, want 0x%08x", uc, (uint32_t)CONFIG_AW2_FPGA_IMAGE_USERCODE);
+		rc = -EBADMSG;
+		goto fail;
+	}
+	xfer(F_DISABLE, NULL, 0);
+	xfer(F_NOOP, NULL, 0);
+	shell_print(sh, "fpga: loaded %u B, burst %u us, total %u us, USERCODE 0x%08x status 0x%08x",
+		    s_img_hdr.len, burst_us, us_since(t_all), uc, st);
+	/* TODO #257: re-send the safe AFE front-end bytes (pads tri-state during config) */
+	return 0;
+fail:
+	recover(sh);
+	return rc;
+#endif
+}
+
+static int cmd_load_sram(const struct shell *sh, size_t argc, char **argv)
+{
+	if (argc < 2 || strcmp(argv[argc - 1], "--yes")) {
+		shell_error(sh, "refused: this reconfigures the FPGA SRAM (V07 is lost until refresh); add --yes");
+		return -EPERM;
+	}
+	k_mutex_lock(&s_lock, K_FOREVER);
+	int rc = load_sram(sh);
+
+	k_mutex_unlock(&s_lock);
+	return rc;
+}
+
+static int cmd_load_v07(const struct shell *sh, size_t argc, char **argv)
+{
+	return cmd_refresh(sh, argc, argv);
+}
+
+/* Probe image runtime frames on PA4 (docs: awto-2000#257 B3 comment).
+ * read [A0][reg], FF until the 00 marker, then data; write [A8][reg][d...]. */
+#define PROBE_MAX_DUMMY 16
+#define PROBE_MAX_N     32
+
+static int cmd_probe_rd(const struct shell *sh, size_t argc, char **argv)
+{
+	uint8_t reg = strtoul(argv[1], NULL, 16);
+	size_t n = argc > 2 ? strtoul(argv[2], NULL, 0) : 1;
+	uint8_t tx[2 + PROBE_MAX_DUMMY + PROBE_MAX_N], rx[sizeof(tx)];
+
+	if (n < 1 || n > PROBE_MAX_N) {
+		shell_error(sh, "fpga probe rd: n is 1..%d", PROBE_MAX_N);
+		return -EINVAL;
+	}
+	size_t total = 2 + PROBE_MAX_DUMMY + n;
+
+	memset(tx, 0xFF, total);
+	tx[0] = 0xA0;
+	tx[1] = reg;
+	const struct spi_buf tb = { .buf = tx, .len = total }, rb = { .buf = rx, .len = total };
+	const struct spi_buf_set txs = { .buffers = &tb, .count = 1 };
+	const struct spi_buf_set rxs = { .buffers = &rb, .count = 1 };
+
+	k_mutex_lock(&s_lock, K_FOREVER);
+	int rc = spi_transceive_dt(&s_rt, &txs, &rxs);
+
+	k_mutex_unlock(&s_lock);
+	if (rc) {
+		shell_error(sh, "fpga probe rd: spi error %d", rc);
+		return rc;
+	}
+	size_t m = 2;
+
+	while (m < 2 + PROBE_MAX_DUMMY && rx[m] != 0x00) {
+		m++;
+	}
+	if (m == 2 + PROBE_MAX_DUMMY) {
+		shell_error(sh, "fpga probe rd: no 00 marker in %d bytes (no probe image?)", PROBE_MAX_DUMMY);
+		shell_hexdump(sh, rx + 2, PROBE_MAX_DUMMY);
+		return -ENODEV;
+	}
+	shell_print(sh, "reg 0x%02x, marker after %u dummy bytes:", reg, (unsigned)(m - 2));
+	shell_hexdump(sh, &rx[m + 1], n);
+	return 0;
+}
+
+static int cmd_probe_wr(const struct shell *sh, size_t argc, char **argv)
+{
+	uint8_t tx[2 + PROBE_MAX_N];
+
+	if (argc - 2 > PROBE_MAX_N) {
+		return -EINVAL;
+	}
+	tx[0] = 0xA8;
+	tx[1] = strtoul(argv[1], NULL, 16);
+	for (size_t i = 2; i < argc; i++) {
+		tx[i] = strtoul(argv[i], NULL, 16);
+	}
+	const struct spi_buf tb = { .buf = tx, .len = argc };
+	const struct spi_buf_set txs = { .buffers = &tb, .count = 1 };
+
+	k_mutex_lock(&s_lock, K_FOREVER);
+	int rc = spi_write_dt(&s_rt, &txs);
+
+	k_mutex_unlock(&s_lock);
+	shell_print(sh, "fpga probe wr: reg 0x%02x, %u bytes, rc %d", tx[1], (unsigned)(argc - 2), rc);
+	return rc;
+}
+
+SHELL_STATIC_SUBCMD_SET_CREATE(sub_fpga_load,
+	SHELL_CMD_ARG(v07-refresh, NULL, "REFRESH: reload V07 from CF", cmd_load_v07, 1, 0),
+	SHELL_CMD_ARG(sram, NULL, "sram --yes: load the linked image into config SRAM", cmd_load_sram, 1, 1),
+	SHELL_SUBCMD_SET_END);
+SHELL_STATIC_SUBCMD_SET_CREATE(sub_fpga_probe,
+	SHELL_CMD_ARG(rd, NULL, "rd <reg hex> [n]: probe image read", cmd_probe_rd, 2, 1),
+	SHELL_CMD_ARG(wr, NULL, "wr <reg hex> <byte hex>...: probe image write", cmd_probe_wr, 3, 31),
+	SHELL_SUBCMD_SET_END);
+SHELL_SUBCMD_ADD((fpga), status, NULL, "SSPI: IDCODE, USERCODE, TraceID, status", cmd_status, 1, 0);
+SHELL_SUBCMD_ADD((fpga), refresh, NULL, "REFRESH (reload from CF), then IDs", cmd_refresh, 1, 0);
+SHELL_SUBCMD_ADD((fpga), load, &sub_fpga_load, "SRAM load: v07-refresh | sram --yes", NULL, 1, 0);
+SHELL_SUBCMD_ADD((fpga), probe, &sub_fpga_probe, "probe image runtime SPI: rd | wr", NULL, 1, 0);
+
+#endif

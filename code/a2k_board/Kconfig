@@ -40,6 +40,24 @@ config AW2_SSPI
     bool "MachXO2 SSPI config port shell (read-only IDs + flash dump); diag builds"
     depends on SPI && SHELL
 
+config AW2_FPGA_LOAD
+    bool "MachXO2 SRAM loader over SSPI (fpga status|refresh|load|probe shell); diag builds, awto-2000#257"
+    depends on AW2_FPGA && SPI && SHELL
+    select CRC
+    help
+      Opcode whitelist, no flash/UFM/Feature Row writes. Image for `fpga load sram --yes`
+      is build-time input only: -DAW2_FPGA_IMAGE_PATH=<raw .bin> (never committed).
+
+config AW2_FPGA_IMAGE_PATH
+    string "Raw MachXO2 bitstream linked into MCU flash (alternative to -DAW2_FPGA_IMAGE_PATH)"
+    depends on AW2_FPGA_LOAD
+    default ""
+
+config AW2_FPGA_IMAGE_USERCODE
+    hex "Expected USERCODE after load (0 = do not check)"
+    depends on AW2_FPGA_LOAD
+    default 0x0
+
 config AW2_UNIT_ID
     bool "Unit identity: Hantek serial (UFM, read-only), MCU UID, AWG flag; USB serial, *IDN?, `id`"
     depends on SPI
