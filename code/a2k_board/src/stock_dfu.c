@@ -152,6 +152,10 @@ int a2k_stock_dfu_enter(void)
 	if (!wait_bits(&RCC->CFGR, RCC_CFGR_SWS, RCC_CFGR_SWS_HSI, "SWS=HSI")) {
 		NVIC_SystemReset();   /* peripherals already reset: nothing to return to */
 	}
+	/* APM32 USBDPSC bit 23 survives the bootloader's SystemInit: back to /1.5 for its 72 MHz.
+	 * The USB clock must be off to change it. */
+	RCC->APB1ENR &= ~RCC_APB1ENR_USBEN;
+	RCC->CFGR &= ~(3U << 22);
 
 	SCB->VTOR = BOOT_BASE;
 	__DSB();

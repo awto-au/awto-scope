@@ -2,3 +2,14 @@
 &sram0 {
 	reg = <0x20000000 0x10000>;
 };
+
+/* APM32F103VET6 rated 96 MHz (Geehy datasheet V2.1); USB = PLL/2 via CONFIG_AW2_APM32_96MHZ. awto-2000#229 */
+&pll {
+	mul = <12>;
+};
+
+&rcc {
+	clock-frequency = <DT_FREQ_M(96)>;
+	apb1-prescaler = <2>;               /* APB1 48 MHz (APM32 max) */
+	apb2-prescaler = <1>;               /* APB2 96 MHz */
+};

@@ -62,10 +62,14 @@ static void lcd_bus_init(void)
 	pin_cfg(GPIOD, 0xc703 | BIT(4) | BIT(5) | BIT(7) | BIT(11), PIN_AF_PP);
 	pin_cfg(GPIOE, 0xff80, PIN_AF_PP);    /* PE7-15: D4-D12 */
 
-	FSMC_Bank1->BTCR[1] = (2u << FSMC_BTRx_ADDSET_Pos) | (5u << FSMC_BTRx_DATAST_Pos) |
+	/* EXTMOD: reads (panel ID) on BTR, writes on BWTR. Writes at the bench-clean
+	 * minimum ADDSET 0 / DATAST 1 (awto-2000#229); reads keep the slow bring-up timing. */
+	FSMC_Bank1->BTCR[1] = (2u << FSMC_BTRx_ADDSET_Pos) | (8u << FSMC_BTRx_DATAST_Pos) |
 			      FSMC_BTRx_ACCMOD_0;
+	FSMC_Bank1E->BWTR[0] = (0u << FSMC_BWTRx_ADDSET_Pos) | (1u << FSMC_BWTRx_DATAST_Pos) |
+			       FSMC_BWTRx_ACCMOD_0;
 	FSMC_Bank1->BTCR[0] = FSMC_BCRx_MTYP_1 | FSMC_BCRx_MWID_0 | FSMC_BCRx_FACCEN |
-			      FSMC_BCRx_WREN | FSMC_BCRx_MBKEN;
+			      FSMC_BCRx_WREN | FSMC_BCRx_EXTMOD | FSMC_BCRx_MBKEN;
 }
 
 static void lcd_reset_pulse(bool skip_delays)
@@ -527,9 +531,54 @@ static int cmd_lcd_madctl(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+/* `lcd timing [<addset> <datast>]`: rewrite the FSMC write timing (BWTR1, mode A) live. */
+static int cmd_lcd_timing(const struct shell *sh, size_t argc, char **argv)
+{
+	if (argc == 3) {
+		uint32_t as = strtoul(argv[1], NULL, 0) & 0xF, ds = strtoul(argv[2], NULL, 0) & 0xFF;
+
+		if (ds == 0) {
+			shell_error(sh, "DATAST must be >= 1");
+			return -EINVAL;
+		}
+		FSMC_Bank1E->BWTR[0] = (as << FSMC_BWTRx_ADDSET_Pos) | (ds << FSMC_BWTRx_DATAST_Pos) |
+				       FSMC_BWTRx_ACCMOD_0;
+	}
+	uint32_t w = FSMC_Bank1E->BWTR[0];
+
+	shell_print(sh, "lcd: write ADDSET=%u DATAST=%u (BWTR1=0x%08x, read BTR1=0x%08x) HCLK=%u MHz",
+		    (unsigned int)((w & FSMC_BWTRx_ADDSET_Msk) >> FSMC_BWTRx_ADDSET_Pos),
+		    (unsigned int)((w & FSMC_BWTRx_DATAST_Msk) >> FSMC_BWTRx_DATAST_Pos),
+		    (unsigned int)w, (unsigned int)FSMC_Bank1->BTCR[1],
+		    sys_clock_hw_cycles_per_sec() / 1000000U);
+	return 0;
+}
+
+/* `lcd bench`: 8 full-screen polled fills (alternating colours), time per frame. */
+static int cmd_lcd_bench(const struct shell *sh, size_t argc, char **argv)
+{
+	ARG_UNUSED(argc); ARG_UNUSED(argv);
+	static const uint16_t cols[] = { 0xF800, 0x07E0, 0x001F, 0xFFFF };
+	const uint32_t frames = 8, px = (uint32_t)LCD_W * LCD_H;
+	uint32_t t0 = k_cycle_get_32();
+
+	for (uint32_t f = 0; f < frames; f++) {
+		sh_fill(0, 0, LCD_W, LCD_H, cols[f % ARRAY_SIZE(cols)]);
+	}
+	uint32_t cy = k_cycle_get_32() - t0;
+	uint32_t us = (uint32_t)((uint64_t)cy * 1000000U / sys_clock_hw_cycles_per_sec());
+
+	shell_print(sh, "lcd bench: %u us/frame, %u ns/pixel, %u Mpx/s",
+		    us / frames, (uint32_t)((uint64_t)us * 1000U / (frames * px)),
+		    (uint32_t)((uint64_t)frames * px / us));
+	return 0;
+}
+
 SHELL_STATIC_SUBCMD_SET_CREATE(sub_lcd,
 	SHELL_CMD(test, NULL, "draw corner test pattern", cmd_lcd_test),
 	SHELL_CMD(madctl, NULL, "set MADCTL <hex>", cmd_lcd_madctl),
+	SHELL_CMD(timing, NULL, "FSMC write timing [<addset> <datast>]", cmd_lcd_timing),
+	SHELL_CMD(bench, NULL, "time 8 full-screen fills", cmd_lcd_bench),
 	SHELL_SUBCMD_SET_END);
 SHELL_CMD_REGISTER(lcd, &sub_lcd, "LCD bring-up", cmd_lcd_test);
 #endif /* CONFIG_AW2_LCD */

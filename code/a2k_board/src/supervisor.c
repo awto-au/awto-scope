@@ -66,7 +66,12 @@ static void log_environment(bool is_renode)
     LOG_INF("clk: src=%s  PLL=%ux%s  SYSCLK=%uMHz  HCLK=%uMHz",
             sws_str[sws], pllmul + 2, pllsrc ? "HSE" : "HSI/2",
             sysclk / 1000000U, hclk / 1000000U);
-    LOG_INF("clk: APB1=%uMHz(max36)  APB2=%uMHz(max72)  CFGR=0x%08x",
+#if defined(CONFIG_AW2_APM32_96MHZ)
+#define APB_MAX "(max48)  APB2=%uMHz(max96)"   /* APM32F103 datasheet V2.1 */
+#else
+#define APB_MAX "(max36)  APB2=%uMHz(max72)"   /* STM32F103 */
+#endif
+    LOG_INF("clk: APB1=%uMHz" APB_MAX "  CFGR=0x%08x",
             apb1 / 1000000U, apb2 / 1000000U, cfgr);
 
     uint32_t latency = AW2_FLASH_ACR & 0x7;

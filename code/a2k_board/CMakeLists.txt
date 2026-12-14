@@ -14,3 +14,8 @@ zephyr_library_sources_ifdef(CONFIG_AW2_KEYPAD    src/keypad.c)
 zephyr_library_sources_ifdef(CONFIG_AW2_STOCK_DFU src/stock_dfu.c)
 zephyr_library_sources(src/supervisor.c)
 zephyr_include_directories(include)
+
+if(CONFIG_AW2_APM32_96MHZ)
+  zephyr_library_sources(src/apm32_clock.c)
+  zephyr_ld_options(-Wl,--wrap=LL_SetFlashLatency)
+endif()
