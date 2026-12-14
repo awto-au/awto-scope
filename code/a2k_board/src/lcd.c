@@ -163,12 +163,10 @@ static void lcd_set_window(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1)
 	lcd_cmd(0x2C);              /* RAMWR */
 }
 
-/* ---- Transfer path selection --------------------------------------------
- * FSMC has no DMA request line: DMA2 runs M2M into the LCD data window, which acts
- * as a FIFO (the panel auto-advances its GRAM cursor). Below LCD_DMA_MINPX the
- * setup cost exceeds the transfer; polled wins. Crossover: lcd_transfer_bench().
- */
-#define LCD_DMA_MINPX  16
+/* Transfer path: DMA2 M2M into the LCD data window (FSMC has no request line).
+ * Below CONFIG_AW2_LCD_DMA_MINPX the CPU store loop is cheaper than DMA setup + IRQ.
+ * Derivation and crossover bench: awto-2000#235. */
+#define LCD_DMA_MINPX  CONFIG_AW2_LCD_DMA_MINPX
 
 #if defined(CONFIG_AW2_LCD_DEBUG)
 static void lcd_fill_polled(uint32_t n, uint16_t colour)
@@ -194,15 +192,16 @@ static void dma_cb(const struct device *dev, void *user_data, uint32_t channel, 
 	k_sem_give(&s_dma_done);
 }
 
-/* Push n units of `unit` bytes to the LCD data window; src_inc=false repeats *src.
- * Callers use unit 2: a 4-byte unit splits into back-to-back writes that lose pixels (#229). */
-static int lcd_dma_xfer(const void *src, uint32_t n, uint8_t unit, bool src_inc)
+/* Push n pixels to the LCD data window; src_inc=false repeats *src.
+ * 16-bit units only: 32-bit splits into back-to-back writes that lose pixels (#229). */
+#define UNIT 2U
+static int lcd_dma_xfer(const void *src, uint32_t n, bool src_inc)
 {
 	const struct device *dma = DEVICE_DT_GET(DT_NODELABEL(dma2));
 	struct dma_config cfg = {
 		.channel_direction    = MEMORY_TO_MEMORY,
-		.source_data_size     = unit,
-		.dest_data_size       = unit,
+		.source_data_size     = UNIT,
+		.dest_data_size       = UNIT,
 		.source_burst_length  = 1,
 		.dest_burst_length    = 1,
 		.dma_callback         = dma_cb,
@@ -211,11 +210,11 @@ static int lcd_dma_xfer(const void *src, uint32_t n, uint8_t unit, bool src_inc)
 	};
 
 	while (n) {
-		uint32_t chunk = MIN(n, 0xFFFFu / unit);
+		uint32_t chunk = MIN(n, 0xFFFFu / UNIT);
 		struct dma_block_config blk = {
 			.source_address  = (uint32_t)src,
 			.dest_address    = (uint32_t)LCD_DATA_ADDR,
-			.block_size      = chunk * unit,
+			.block_size      = chunk * UNIT,
 			.source_addr_adj = src_inc ? DMA_ADDR_ADJ_INCREMENT : DMA_ADDR_ADJ_NO_CHANGE,
 			.dest_addr_adj   = DMA_ADDR_ADJ_NO_CHANGE,
 		};
@@ -232,7 +231,7 @@ static int lcd_dma_xfer(const void *src, uint32_t n, uint8_t unit, bool src_inc)
 		}
 		/* worst case 158 ns/px (slowest bench FSMC timing, awto-2000#229) x1.25 = 0.2 us/px,
 		 * + 1 tick (100 us) of K_USEC rounding. Expiry: stop the channel, log, give up. */
-		uint32_t px = chunk * unit / 2U, limit_us = px / 5U + 100U;
+		uint32_t px = chunk, limit_us = px / 5U + 100U;
 
 		if (k_sem_take(&s_dma_done, K_USEC(limit_us)) != 0) {
 			dma_stop(dma, LCD_DMA_CH);
@@ -245,7 +244,7 @@ static int lcd_dma_xfer(const void *src, uint32_t n, uint8_t unit, bool src_inc)
 			return s_dma_status;
 		}
 		if (src_inc) {
-			src = (const uint8_t *)src + chunk * unit;
+			src = (const uint8_t *)src + chunk * UNIT;
 		}
 		n -= chunk;
 	}
@@ -257,15 +256,27 @@ static void lcd_fill_dma(uint32_t n, uint16_t colour)
 	static uint16_t s_colour;   /* static: DMA source must outlive this frame */
 
 	s_colour = colour;
-	(void)lcd_dma_xfer(&s_colour, n, 2, false);
+	(void)lcd_dma_xfer(&s_colour, n, false);
 }
 
-/* 16-bit units only: 32-bit writes lose pixels at the fast write timing (awto-2000#229) */
 static void lcd_blit_dma(const uint16_t *src, uint32_t n)
 {
-	(void)lcd_dma_xfer(src, n, 2, true);
+	(void)lcd_dma_xfer(src, n, true);
 }
 #endif /* CONFIG_AW2_LCD_DMA */
+
+/* Small runs stay polled; a DMA wait sleeps the calling thread, so the LVGL flush thread
+ * (LV_Z_FLUSH_THREAD) lets the main thread render the next band meanwhile. */
+static void lcd_blit(const uint16_t *p, uint32_t n)
+{
+#if defined(CONFIG_AW2_LCD_DMA)
+	if (n >= LCD_DMA_MINPX) {
+		lcd_blit_dma(p, n);
+		return;
+	}
+#endif
+	lcd_push_buf(p, n);
+}
 
 #if defined(CONFIG_AW2_LCD_DEBUG)
 static void lcd_fill_pixels(uint32_t n, uint16_t colour)
@@ -302,24 +313,12 @@ static int zd_write(const struct device *dev, const uint16_t x, const uint16_t y
 
 	lcd_set_window(x, y, x + w - 1, y + h - 1);   /* ends with RAMWR cmd */
 	if (pitch == w) {
-		/* Tightly packed — single bulk transfer. This is the path LVGL's
-		 * partial-render flush_cb takes (issue #125): one call per VDB
-		 * buffer (~4600px/9KB, LV_Z_VDB_SIZE=6 in prj.conf), tightly
-		 * packed since LVGL's own draw buffer has no row padding. */
-		uint32_t n = (uint32_t)w * h;
-#if defined(CONFIG_AW2_LCD_DMA)
-		if (n >= LCD_DMA_MINPX) {
-			lcd_blit_dma(p, n);
-		} else {
-			lcd_push_buf(p, n);
-		}
-#else
-		lcd_push_buf(p, n);
-#endif
+		/* LVGL partial-render flush: one tightly packed block per VDB buffer */
+		lcd_blit(p, (uint32_t)w * h);
 	} else {
 		/* Stride-aligned rows — skip padding between rows */
 		for (uint16_t row = 0; row < h; row++) {
-			lcd_push_buf(p, w);
+			lcd_blit(p, w);
 			p += pitch;
 		}
 	}
