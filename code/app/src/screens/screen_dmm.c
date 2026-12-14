@@ -46,7 +46,7 @@ static bool s_rebuild;
 #define T (&s_theme[s_light])
 
 static lv_obj_t *s_scr, *s_value;
-static lv_obj_t *s_tags, *s_unit, *s_bar, *s_minmax, *s_max, *s_info, *s_key[4], *s_keybg[4];
+static lv_obj_t *s_tags, *s_unit, *s_bar, *s_minmax, *s_maxl, *s_info, *s_key[4], *s_keybg[4];
 /* softkeys match the physical buttons: black on white in both themes (Dan, 2026-12-14) */
 #define KEY_BG   lv_color_make(0xFF, 0xFF, 0xFF)
 #define KEY_ON   lv_color_make(0x40, 0xD0, 0x60)
@@ -122,7 +122,7 @@ static void reset_stats(void)
 {
 	s_mm_valid = false;
 	lv_label_set_text(s_minmax, "");
-	lv_label_set_text(s_max, "");
+	lv_label_set_text(s_maxl, "");
 }
 
 static void show_func(void)
@@ -160,7 +160,7 @@ void screen_dmm_enter(void *ctx)
 	lv_obj_set_style_bg_color(s_bar, T->track, LV_PART_MAIN);
 	lv_obj_set_style_bg_color(s_bar, T->value, LV_PART_INDICATOR);
 	s_minmax = label(s_scr, T->text, LV_ALIGN_TOP_LEFT, 10, BARG_Y + 12, "");   /* MIN, left */
-	s_max = label(s_scr, T->text, LV_ALIGN_TOP_RIGHT, -10, BARG_Y + 12, "");    /* MAX, right */
+	s_maxl = label(s_scr, T->text, LV_ALIGN_TOP_RIGHT, -10, BARG_Y + 12, "");    /* MAX, right */
 	s_info = label(s_scr, T->text, LV_ALIGN_TOP_MID, 0, BARG_Y + 36, "waiting for meter");
 
 	sep(KEYS_Y - SEP_H);
@@ -262,7 +262,7 @@ static void update_minmax(double nv, const struct dmm_reading *r)
 	fmt_count(lo, sizeof(lo), to_count(s_min, r), r);
 	fmt_count(hi, sizeof(hi), to_count(s_max, r), r);
 	lv_label_set_text_fmt(s_minmax, "MIN %s", lo);
-	lv_label_set_text_fmt(s_max, "MAX %s", hi);
+	lv_label_set_text_fmt(s_maxl, "MAX %s", hi);
 }
 
 void screen_dmm_render(void *ctx)
