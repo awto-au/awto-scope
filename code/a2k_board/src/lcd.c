@@ -599,17 +599,34 @@ static uint32_t bench_frames(const char *mode, uint32_t frames)
 }
 
 #if defined(CONFIG_AW2_BENCH_LOAD)
-/* Lowest-priority counter thread: its count rate is the CPU left over. The shell thread is
- * raised above it for the run so polled stores starve it, DMA waits let it run. */
-static K_THREAD_STACK_DEFINE(s_cnt_stack, 256);
+/* Counter thread below every other thread (idle level; shell, usb, acq are at <= 14), started
+ * only for a run and told to exit after it. Its count rate is the CPU left over. */
+static K_THREAD_STACK_DEFINE(s_cnt_stack, 384);
 static struct k_thread s_cnt_thr;
 static volatile uint32_t s_cnt;
+static volatile bool s_cnt_stop;
 
 static void cnt_entry(void *a, void *b, void *c)
 {
 	ARG_UNUSED(a); ARG_UNUSED(b); ARG_UNUSED(c);
-	for (;;) {
+	while (!s_cnt_stop) {
 		s_cnt++;
+	}
+}
+
+static void cnt_start(void)
+{
+	s_cnt_stop = false;
+	k_thread_create(&s_cnt_thr, s_cnt_stack, K_THREAD_STACK_SIZEOF(s_cnt_stack), cnt_entry,
+			NULL, NULL, NULL, K_IDLE_PRIO, 0, K_NO_WAIT);
+}
+
+/* The thread exits on its next pass once scheduled; join 10 ms, expiry: abort */
+static void cnt_stop(void)
+{
+	s_cnt_stop = true;
+	if (k_thread_join(&s_cnt_thr, K_MSEC(10)) != 0) {
+		k_thread_abort(&s_cnt_thr);
 	}
 }
 
@@ -617,14 +634,9 @@ static void cnt_entry(void *a, void *b, void *c)
 static int cmd_lcd_bench_load(const struct shell *sh, size_t argc, char **argv)
 {
 	const uint32_t frames = (argc > 2) ? strtoul(argv[2], NULL, 0) : 8;
-	const int prio = k_thread_priority_get(k_current_get());
 	const uint32_t idle_ms = 100;
 
-	k_thread_create(&s_cnt_thr, s_cnt_stack, K_THREAD_STACK_SIZEOF(s_cnt_stack), cnt_entry,
-			NULL, NULL, NULL, K_LOWEST_APPLICATION_THREAD_PRIO, 0, K_NO_WAIT);
-	if (prio >= K_LOWEST_APPLICATION_THREAD_PRIO) {
-		k_thread_priority_set(k_current_get(), K_LOWEST_APPLICATION_THREAD_PRIO - 1);
-	}
+	cnt_start();
 
 	uint32_t c0 = s_cnt;
 
@@ -635,8 +647,7 @@ static int cmd_lcd_bench_load(const struct shell *sh, size_t argc, char **argv)
 	uint32_t us = bench_frames(argv[1], frames);
 	uint32_t busy = s_cnt - c0;
 
-	k_thread_priority_set(k_current_get(), prio);
-	k_thread_abort(&s_cnt_thr);
+	cnt_stop();
 	if (!us) {
 		shell_error(sh, "usage: lcd bench load <poll|pblit|dma|blit> [frames]");
 		return -EINVAL;
