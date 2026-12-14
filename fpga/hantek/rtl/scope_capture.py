@@ -26,9 +26,12 @@ EDGE_RISING, EDGE_FALLING, EDGE_ANY = 0, 1, 2
 class ScopeCapture(Elaboratable):
     LATENCY = 3   # input pair -> ring write (2 compare stages + Schmitt/edge stage)
 
-    def __init__(self, depth=256, sw=8, rd_domain="sync", split_mem=False):
-        # split_mem: one sw-wide memory per slot, plain write enable (Diamond LSE infers EBR from this, not from byte enables)
+    def __init__(self, depth=256, sw=8, rd_domain="sync", split_mem=False, wr_domain="bus"):
+        # split_mem: 4 byte-lane memories written one 4-sample word per wr_domain clock (half the
+        # pair rate, EBR clock limit); words are staged in sync and held for one wr_domain period.
         self.split_mem = split_mem
+        self.wr_domain = wr_domain
+        assert not split_mem or sw == 8
         assert depth & (depth - 1) == 0 and depth >= 4    # power of 2: fill saturates on its top bit
         self.depth = depth
         self.rd_domain = rd_domain
@@ -60,12 +63,17 @@ class ScopeCapture(Elaboratable):
         rd_hi = Signal()
         m.d[self.rd_domain] += rd_hi.eq(self.rd_addr[0])
         if self.split_mem:
-            m.submodules.mem_lo = mem_lo = Memory(shape=sw, depth=self.depth // 2, init=[])
-            m.submodules.mem_hi = mem_hi = Memory(shape=sw, depth=self.depth // 2, init=[])
-            wlo, whi = mem_lo.write_port(), mem_hi.write_port()
-            rlo, rhi = mem_lo.read_port(domain=self.rd_domain), mem_hi.read_port(domain=self.rd_domain)
-            m.d.comb += [rlo.addr.eq(self.rd_addr[1:]), rhi.addr.eq(self.rd_addr[1:]),
-                         self.rd_data.eq(Mux(rd_hi, rhi.data, rlo.data))]
+            mems = [Memory(shape=sw, depth=self.depth // 4, init=[]) for _ in range(4)]
+            for i, mm in enumerate(mems):
+                m.submodules[f"mem{i}"] = mm
+            wports = [mm.write_port(domain=self.wr_domain) for mm in mems]
+            rports = [mm.read_port(domain=self.rd_domain) for mm in mems]
+            rd_sel = Signal(2)
+            m.d[self.rd_domain] += rd_sel.eq(self.rd_addr[:2])
+            m.d.comb += [r.addr.eq(self.rd_addr[2:]) for r in rports]
+            with m.Switch(rd_sel):
+                for i in range(4):
+                    with m.Case(i): m.d.comb += self.rd_data.eq(rports[i].data)
         else:
             m.submodules.mem = mem = Memory(shape=2 * sw, depth=self.depth // 2, init=[])
             wrp = mem.write_port(granularity=sw)
@@ -119,8 +127,33 @@ class ScopeCapture(Elaboratable):
         wr = Signal(pw)                      # pair address
         en_a = Signal(); en_b = Signal()
         if self.split_mem:
-            m.d.comb += [wlo.addr.eq(wr), wlo.data.eq(a2), wlo.en.eq(en_a & v2),
-                         whi.addr.eq(wr), whi.data.eq(b2), whi.en.eq(en_b & v2)]
+            # stage pairs into a 32-bit word (lane = 2*(pair&1) + slice); commit on the odd pair,
+            # or flush a lone even pair once frozen. Committed word/enables hold for 2 sync clocks
+            # = one wr_domain period (same-PLL clocks), so each commit is sampled exactly once.
+            wd = Signal(32); he = Signal(4); wadr = Signal(pw - 1)
+            cw = Signal(32); cadr = Signal(pw - 1); cen = Signal(4); hc = Signal(2)
+            odd_done = Signal(); wr_ev = Signal()
+            m.d.comb += wr_ev.eq(v2 & (en_a | en_b))
+            m.d.sync += odd_done.eq(wr_ev & wr[0])
+            with m.If(wr_ev):
+                m.d.sync += wadr.eq(wr[1:])
+                with m.If(wr[0]):
+                    m.d.sync += [wd[16:24].eq(a2), wd[24:32].eq(b2), he[2].eq(en_a), he[3].eq(en_b)]
+                with m.Else():
+                    m.d.sync += [wd[0:8].eq(a2), wd[8:16].eq(b2), he[0].eq(en_a), he[1].eq(en_b)]
+            with m.If(odd_done):
+                # a new even pair may land on this edge: keep its enables
+                m.d.sync += [cw.eq(wd), cadr.eq(wadr), cen.eq(he), hc.eq(2), he[2:].eq(0),
+                             he[:2].eq(Mux(wr_ev, Cat(en_a, en_b), 0))]
+            with m.Elif(self.frozen & (he != 0)):
+                m.d.sync += [cw.eq(wd), cadr.eq(wadr), cen.eq(he), he.eq(0), hc.eq(2)]
+            with m.Elif(hc != 0):
+                m.d.sync += hc.eq(hc - 1)
+            with m.If(self.arm):
+                m.d.sync += [he.eq(0), hc.eq(0)]
+            for i, wp_ in enumerate(wports):
+                m.d.comb += [wp_.addr.eq(cadr), wp_.data.eq(cw[8 * i:8 * i + 8]),
+                             wp_.en.eq(cen[i] & (hc != 0))]
         else:
             m.d.comb += [wrp.addr.eq(wr), wrp.data.eq(Cat(a2, b2)),
                          wrp.en.eq(Cat(en_a & v2, en_b & v2))]

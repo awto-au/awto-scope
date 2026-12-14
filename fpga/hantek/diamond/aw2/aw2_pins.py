@@ -13,7 +13,7 @@ from pathlib import Path
 
 # port, pin, dir, drive, pull
 IN, OUT = "in", "out"
-PINS = [("clk_in", 1, IN, None, "NONE"), ("spi_cs_n", 27, IN, None, "UP"),
+PINS = [("clk_in", 1, IN, None, "NONE"), ("spi_cs_n", 27, IN, None, None),
         ("pin2_in", 2, IN, None, "NONE"),              # input-only until awto-2000#27 is settled
         ("pwm_ch1", 3, OUT, 8, "NONE"), ("fast_ch1", 4, OUT, 8, "NONE"), ("fast_ch2", 99, OUT, 8, "NONE"),
         ("awg_mute", 60, OUT, 8, "NONE"), ("dac_pd", 35, OUT, 8, "NONE"),
@@ -28,7 +28,7 @@ PINS += [(f"dac_d[{i}]", p, OUT, 4, "NONE") for i, p in enumerate(DAC)]
 PINS += [(f"da[{i}]", p, IN, None, "UP") for i, p in enumerate(DA)]
 PINS += [(f"db[{i}]", p, IN, None, "UP") for i, p in enumerate(DB)]
 # EFB user SPI: hard-wired to the sysCONFIG pins, placed by PAR (LOCATE refused under SLAVE_SPI_PORT=ENABLE)
-SPI_PADS = {"spi_sck": (31, "UP"), "spi_miso": (32, "NONE"), "spi_mosi": (49, "NONE")}
+SPI_PADS = {"spi_sck": (31, None), "spi_miso": (32, None), "spi_mosi": (49, "UP")}   # pulls as benched probe6
 INPUT_ON_OUT_OK = {2}      # V07 drives pin 2; we only read it
 RESERVED = set(range(11, 27)) | {44, 46, 47, 48, 50}
 USERCODE = "AW2G"
@@ -69,9 +69,10 @@ def lpf():
     for port, pin, d, drive, pull in PINS:
         drv = f" DRIVE={drive}" if drive else ""
         iot = "LVTTL33"
-        o.append(f'IOBUF PORT "{port}" IO_TYPE={iot}{drv} PULLMODE={pull};')
+        pm = f" PULLMODE={pull}" if pull else ""
+        o.append(f'IOBUF PORT "{port}" IO_TYPE={iot}{drv}{pm};')
     for port, (_, pull) in SPI_PADS.items():
-        o.append(f'IOBUF PORT "{port}" IO_TYPE=LVCMOS33 PULLMODE={pull};')
+        o.append(f'IOBUF PORT "{port}" IO_TYPE=LVCMOS33' + (f" PULLMODE={pull};" if pull else ";"))
     return "\n".join(o) + "\n"
 
 

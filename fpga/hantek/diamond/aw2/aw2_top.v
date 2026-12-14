@@ -33,6 +33,9 @@ module aw2_top #(
 
     // ---- PLL: 25 MHz -> VCO 500 -> 250 / 125 / 62.5 MHz ----
     wire clkop, clkos, clkos2, clkintfb, pll_lock;
+    wire [7:0] pllc_dato, pll_dati;
+    wire [4:0] pllc_adr;
+    wire pllc_clk, pllc_rst, pllc_stb, pllc_we, pll_ack;
     EHXPLLJ #(
         .CLKI_DIV(1), .CLKFB_DIV(10),
         .CLKOP_DIV(2), .CLKOS_DIV(4), .CLKOS2_DIV(8), .CLKOS3_DIV(2),
@@ -40,7 +43,7 @@ module aw2_top #(
         .CLKOS2_ENABLE("ENABLED"), .CLKOS3_ENABLE("ENABLED"),
         .CLKOP_CPHASE(1), .CLKOS_CPHASE(3), .CLKOS2_CPHASE(7), .CLKOS3_CPHASE(1),
         .CLKOP_FPHASE(0), .CLKOS_FPHASE(0), .CLKOS2_FPHASE(0), .CLKOS3_FPHASE(0),
-        .FEEDBK_PATH("INT_DIVD"), .PLL_USE_WB("DISABLED"), .STDBY_ENABLE("DISABLED"),
+        .FEEDBK_PATH("INT_DIVD"), .PLL_USE_WB("ENABLED"), .STDBY_ENABLE("DISABLED"),
         .PLLRST_ENA("DISABLED"), .MRST_ENA("DISABLED"), .DPHASE_SOURCE("DISABLED"),
         .PLL_LOCK_MODE(0), .INTFB_WAKE("DISABLED")
     ) pll (
@@ -48,9 +51,17 @@ module aw2_top #(
         .PHASEDIR(1'b0), .PHASESTEP(1'b0), .LOADREG(1'b0),
         .STDBY(1'b0), .PLLWAKESYNC(1'b0), .RST(1'b0), .RESETM(1'b0), .RESETC(1'b0),
         .RESETD(1'b0), .ENCLKOP(1'b1), .ENCLKOS(1'b1), .ENCLKOS2(1'b1), .ENCLKOS3(1'b1),
+        .PLLCLK(pllc_clk), .PLLRST(pllc_rst), .PLLSTB(pllc_stb), .PLLWE(pllc_we),
+        .PLLADDR4(pllc_adr[4]), .PLLADDR3(pllc_adr[3]), .PLLADDR2(pllc_adr[2]),
+        .PLLADDR1(pllc_adr[1]), .PLLADDR0(pllc_adr[0]),
+        .PLLDATI7(pllc_dato[7]), .PLLDATI6(pllc_dato[6]), .PLLDATI5(pllc_dato[5]), .PLLDATI4(pllc_dato[4]),
+        .PLLDATI3(pllc_dato[3]), .PLLDATI2(pllc_dato[2]), .PLLDATI1(pllc_dato[1]), .PLLDATI0(pllc_dato[0]),
+        .PLLDATO7(pll_dati[7]), .PLLDATO6(pll_dati[6]), .PLLDATO5(pll_dati[5]), .PLLDATO4(pll_dati[4]),
+        .PLLDATO3(pll_dati[3]), .PLLDATO2(pll_dati[2]), .PLLDATO1(pll_dati[1]), .PLLDATO0(pll_dati[0]),
+        .PLLACK(pll_ack),
         .CLKOP(clkop), .CLKOS(clkos), .CLKOS2(clkos2), .CLKOS3(),
         .LOCK(pll_lock), .INTLOCK(), .REFCLK(), .CLKINTFB(clkintfb)
-    ) /* synthesis FREQUENCY_PIN_CLKI="25.000000" FREQUENCY_PIN_CLKOP="250.000000" FREQUENCY_PIN_CLKOS="125.000000" FREQUENCY_PIN_CLKOS2="62.500000" FREQUENCY_PIN_CLKOS3="250.000000" */;
+    ) /* synthesis FREQUENCY_PIN_CLKI="25.000000" FREQUENCY_PIN_CLKOP="250.000000" FREQUENCY_PIN_CLKOS="125.000000" FREQUENCY_PIN_CLKOS2="62.500000" FREQUENCY_PIN_CLKOS3="250.000000" ICP_CURRENT="7" LPF_RESISTOR="8" */;
 
     // ENCA/ENCB 125 MHz, 180 deg apart (ODDR); DAC_CLK repeats ENCB (same board net)
     ODDRXE oddr_a (.D0(1'b1), .D1(1'b0), .SCLK(clkos), .RST(1'b0), .Q(enca));
@@ -79,7 +90,9 @@ module aw2_top #(
         .clk(bus_clk), .rst(rst_bus), .spi_cs_n(spi_cs_n),
         .spi_sck(spi_sck), .spi_miso(spi_miso), .spi_mosi(spi_mosi),
         .frame_end(frame_end), .rx_valid(rx_valid), .rx_data(rx_data),
-        .tx_en(tx_en), .tx_data(tx_data), .tx_pop(tx_pop)
+        .tx_en(tx_en), .tx_data(tx_data), .tx_pop(tx_pop),
+        .pll_dati(pll_dati), .pll_ack(pll_ack), .pllc_clk(pllc_clk), .pllc_rst(pllc_rst),
+        .pllc_stb(pllc_stb), .pllc_we(pllc_we), .pllc_adr(pllc_adr), .pllc_dato(pllc_dato)
     );
 
     aw2_gateware core (

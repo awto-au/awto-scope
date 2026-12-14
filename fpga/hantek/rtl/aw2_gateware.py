@@ -406,30 +406,31 @@ def simulate_byte():
 
     async def feeder(ctx):
         ctx.set(dut.adc_a, 60); ctx.set(dut.adc_b, 66)
-        while not flags["go"]: await ctx.tick()
-        edge_at = flags["edge"]
-        for k in range(edge_at + 200):
-            hi = 2 * k >= edge_at
-            ctx.set(dut.adc_a, 200 if hi else 60); ctx.set(dut.adc_b, (200 if hi else 60) + 6)
-            await ctx.tick()
-        ctx.set(dut.adc_a, 200); ctx.set(dut.adc_b, 206)
-        flags["go"] = False
+        while not flags.get("done"):
+            if not flags["go"]:
+                await ctx.tick(); continue
+            edge_at = flags["edge"]
+            for k in range(edge_at + 200):
+                hi = 2 * k >= edge_at
+                ctx.set(dut.adc_a, 200 if hi else 60); ctx.set(dut.adc_b, (200 if hi else 60) + 6)
+                await ctx.tick()
+            ctx.set(dut.adc_a, 60); ctx.set(dut.adc_b, 66)
+            flags["go"] = False
 
     async def tb(ctx):
         ctx.set(dut.pll_lock, 1)
         await bus_tick(ctx, 4)
-        for reg, v in ((0x1C11, 128), (0x1C12, 8), (0x1C10, 0), (0x1C18, 30), (0x1C14, 0)):
-            await frame(ctx, CMD_WRITE, reg, data=[v])
-        await frame(ctx, CMD_WRITE, 0x1C01, data=[1])    # arm
-        flags["edge"] = 300; flags["go"] = True
-        status = 0
-        for _ in range(200):
-            await bus_tick(ctx, 20)
+        for case, (post, dec, edge) in enumerate(((30, 0, 300), (31, 0, 301), (30, 2, 300), (0, 0, 300))):
+            for reg, v in ((0x1C11, 128), (0x1C12, 8), (0x1C10, 0), (0x1C18, post), (0x1C14, dec)):
+                await frame(ctx, CMD_WRITE, reg, data=[v])
+            await frame(ctx, CMD_WRITE, 0x1C01, data=[1])    # arm
+            await bus_tick(ctx, 8)                           # arm toggle crosses into sync
+            flags["edge"] = edge << dec; flags["go"] = True
+            while flags["go"]: await bus_tick(ctx, 20)       # feeder runs the edge + 200 clocks
             status = (await frame(ctx, CMD_READ, 0x1C00, reads=1))[0]
-            if status & 0b100: break
-        wp = (await frame(ctx, CMD_READ, 0x1C04, reads=1))[0]
-        win = await frame(ctx, CMD_READ, wp - 3, reads=8)
-        res["cap"] = (status, wp, win)
+            wp = (await frame(ctx, CMD_READ, 0x1C04, reads=1))[0]
+            win = await frame(ctx, CMD_READ, wp - 3, reads=8)
+            res.setdefault("cap", []).append((case, status, wp, win))
         await frame(ctx, CMD_WRITE, 0x1D10, data=[0x34, 0x12])
         await frame(ctx, CMD_WRITE, 0x1D20, data=[0x02])
         res["pwm"] = await frame(ctx, CMD_READ, 0x1D10, reads=4)
@@ -437,6 +438,7 @@ def simulate_byte():
         res["ident"] = await frame(ctx, CMD_READ, 0x1F08, reads=2) + await frame(ctx, CMD_READ, 0x1F10, reads=4)
         await frame(ctx, CMD_WRITE, 0x1D00, data=[0x81])
         await bus_tick(ctx, 200)
+        flags["done"] = True
 
     hc = [Hc595Model(), Hc595Model()]
     async def watch_595(ctx):
@@ -446,14 +448,15 @@ def simulate_byte():
                 hc[c].step(*v[3 * c:3 * c + 3])
 
     s = Simulator(dut)
-    s.add_clock(8e-9); s.add_clock(16e-9, domain="bus")
+    s.add_clock(8e-9, phase=4e-9); s.add_clock(16e-9, phase=4e-9, domain="bus")
     s.add_testbench(tb); s.add_testbench(feeder); s.add_process(watch_595); s.run()
-    st, wp, win = res.get("cap", (0, None, []))
-    ok_cap = bool(st & 0b100) and len(win) == 8 and max(win[:3]) < 128 and min(win[3:]) > 128
+    caps = res.get("cap", [])
+    ok_cap = len(caps) == 4 and all(bool(st & 0b100) and len(win) == 8 and max(win[:3]) < 128 and min(win[3:(4 if c == 3 else 8)]) > 128
+                                    for c, st, wp, win in caps)
     ok_pwm = res.get("pwm") == [0x34, 0x12, 0x00, 0x80] and res.get("fast") == (0, 1)
     ok_id = res.get("ident") == [0x01, 0x01, *b"AW2G"]
     ok_afe = hc[0].q == 0x81
-    for name, ok, info in (("capture", ok_cap, (st, wp, win)), ("pwm/fast", ok_pwm, (res.get("pwm"), res.get("fast"))),
+    for name, ok, info in (("capture", ok_cap, [c[1:] for c in caps]), ("pwm/fast", ok_pwm, (res.get("pwm"), res.get("fast"))),
                            ("ver/pll/ident", ok_id, res.get("ident")), ("afe", ok_afe, hc[0].q)):
         print(f"  byte frontend {name:<14}: {info}  {'PASS' if ok else 'FAIL'}")
     return ok_cap and ok_pwm and ok_id and ok_afe
