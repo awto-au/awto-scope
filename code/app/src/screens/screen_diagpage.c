@@ -15,7 +15,7 @@
 #include <lvgl.h>
 
 #define REFRESH_MS 250   /* 4 Hz: registers change at human speed */
-#define LINE_H     8     /* unscii_8 */
+#define LINE_H     9     /* unscii_8 line height in LVGL */
 #define COLS       DIAG_LOG_COLS
 #define LCD_H      240   /* 2D82 panel: 320x240 */
 #define LINES      (LCD_H / LINE_H)
@@ -237,7 +237,7 @@ static void pg_stock_ch(struct emit *e)
 	bool ok = stock_fpga_shadow(0x0e, &v);
 	unsigned int mode = ok && (v & 4) && (v & 8) ? 1 : 0;   /* dual = both channels on */
 
-	row(e, "STOCK V07 2/3  CHANNELS   cal mode %s", mode ? "dual" : "single");
+	row(e, "STOCK V07 2/3  CHANNELS  cal %s", mode ? "dual" : "single");
 	stock_channel(e, 0, mode);
 	stock_channel(e, 1, mode);
 }
@@ -415,6 +415,7 @@ static void diagpage_enter(void *ctx)
 	ARG_UNUSED(ctx);
 	s_scr = lv_obj_create(NULL);
 	lv_obj_set_style_bg_color(s_scr, lv_color_black(), LV_PART_MAIN);
+	lv_obj_remove_flag(s_scr, LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_set_style_pad_all(s_scr, 0, LV_PART_MAIN);
 	lv_obj_set_style_border_width(s_scr, 0, LV_PART_MAIN);
 	for (int i = 0; i < N_BLK; i++) {
