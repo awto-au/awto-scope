@@ -71,8 +71,7 @@ config AW2_USB_DIAG_OEM_DEFAULT
       When enabled, USB diagnostic logging starts in OEM-compatible mode.
 
 config AW2_BATTERY
-    bool "Battery voltage ADC"
-    depends on ADC
+    bool "Battery voltage, VDDA and die temp (ADC1 by register)"
 
 config AW2_CALIBRATION
     bool "Calibration NVS load/save"

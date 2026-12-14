@@ -1,37 +1,138 @@
+/* Battery, supply and die temperature from ADC1, plus USB/charge pins (awto-2000#239).
+ * - ADC1 driven by register here (single conversions, bounded polls); no Zephyr ADC driver.
+ * - Scaling per stock fw: Vbat = 1.8 * ch15 / VREFINT (+103 mV off USB). */
 #include <zephyr/kernel.h>
 
 #if defined(CONFIG_AW2_BATTERY)
 
+#include <stdlib.h>
+#include <soc.h>
 #include <zephyr/logging/log.h>
+#include <zephyr/shell/shell.h>
 #include "a2k_board/drv.h"
 #include "a2k_board/battery.h"
 
 LOG_MODULE_REGISTER(a2k_battery, LOG_LEVEL_INF);
 
+#define CH_BAT     15     /* PC5 */
+#define CH_TEMP    16
+#define CH_VREF    17
+#define VREF_MV    1200   /* VREFINT typ (RM0008) */
+#define BAT_X10    18     /* x1.8, stock fw (PCB rev 3 uses x1.2) */
+#define OFF_USB_MV 103    /* stock fw adds this when PC2 ("VBUS") is low */
+#define V25_MV     1430   /* temp sensor at 25 C, STM32F103 typ; APM32 not characterised */
+#define SLOPE_UV   4300   /* uV/C, same source */
+
+/* fADC = 96 MHz / 8 = 12 MHz (rated max 14). Conversion 239.5 + 12.5 cycles = 21 us; x1.25. */
+#define CONV_TIMEOUT_US 27
+#define TS_START_US     9   /* temp sensor tSTART max 10 us, -10 % */
+#define GPIO_IDR(base)  (*(volatile uint32_t *)((base) + 0x08u))
+
 static a2k_drv_t s_status = { .name = "battery" };
+
+#define N_AVG 8   /* single reads too noisy for 10 mV display (awto-2000#239) */
+
+static int conv(uint8_t ch, uint16_t *out)
+{
+	uint32_t sum = 0;
+
+	ADC1->SQR3 = ch;
+	for (int i = 0; i < N_AVG; i++) {
+		int us = 0;
+
+		ADC1->SR = 0;
+		ADC1->CR2 |= ADC_CR2_SWSTART;
+		while (!(ADC1->SR & ADC_SR_EOC)) {
+			if (++us > CONV_TIMEOUT_US) {
+				LOG_ERR("adc ch%u: no EOC in %u us", ch, CONV_TIMEOUT_US);
+				return -ETIMEDOUT;
+			}
+			k_busy_wait(1);
+		}
+		sum += ADC1->DR;
+	}
+	*out = (uint16_t)(sum / N_AVG);
+	return 0;
+}
 
 int battery_init(void)
 {
 	s_status.enabled = true;
+	RCC->CFGR = (RCC->CFGR & ~RCC_CFGR_ADCPRE) | RCC_CFGR_ADCPRE_DIV8;
+	RCC->APB2ENR |= RCC_APB2ENR_ADC1EN;
+	unsigned int key = irq_lock();
 
-#if defined(CONFIG_AW2_HW_VALIDATED)
-	/* Battery voltage read via ADC1 — channel TBD (not yet traced).
-	 * OEM fw reads two ADC channels: one for battery, one for supply rail.
-	 * Auto-zero / calibration offset applied before reporting mV. */
-	LOG_INF("battery: HW_VALIDATED: ADC1 battery channel not yet traced");
-#endif
-
-	s_status.ok = true;
-	LOG_INF("battery: ADC1 placeholder");
-	return 0;
+	GPIOC->CRL &= ~(0xFu << (5 * 4));   /* PC5 analog input */
+	irq_unlock(key);
+	ADC1->SMPR1 = ADC_SMPR1_SMP15 | ADC_SMPR1_SMP16 | ADC_SMPR1_SMP17;   /* 239.5 cycles */
+	ADC1->CR2 = ADC_CR2_ADON | ADC_CR2_TSVREFE | ADC_CR2_EXTTRIG | ADC_CR2_EXTSEL;
+	k_busy_wait(TS_START_US);   /* also covers ADC tSTAB (1 us) */
+	ADC1->CR2 |= ADC_CR2_RSTCAL;
+	ADC1->CR2 |= ADC_CR2_CAL;   /* 83 ADC cycles = 7 us */
+	for (int us = 0; us < CONV_TIMEOUT_US && (ADC1->CR2 & ADC_CR2_CAL); us++) {
+		k_busy_wait(1);
+	}
+	s_status.ok = !(ADC1->CR2 & ADC_CR2_CAL);
+	if (!s_status.ok) {
+		LOG_ERR("adc: calibration not done in %u us", CONV_TIMEOUT_US);
+	}
+	return s_status.ok ? 0 : -EIO;
 }
 
 const a2k_drv_t *battery_status(void) { return &s_status; }
 
-int battery_read_mv(uint32_t *mv)
+int battery_sample(struct battery_info *bi)
 {
-	*mv = 3700; /* nominal LiPo — replace when ADC channel traced */
+	uint16_t bat, ts, vref;
+
+	bi->pc2 = !!(GPIO_IDR(GPIOC_BASE) & BIT(2));
+	bi->pb7 = !!(GPIO_IDR(GPIOB_BASE) & BIT(7));
+	if (!s_status.ok || conv(CH_VREF, &vref) || conv(CH_BAT, &bat) || conv(CH_TEMP, &ts)) {
+		return -EIO;
+	}
+	if (vref == 0) {
+		return -ERANGE;
+	}
+	bi->raw_bat = bat;
+	bi->raw_vref = vref;
+	bi->raw_temp = ts;
+	bi->vdda_mv = VREF_MV * 4095 / vref;
+	bi->bat_mv = VREF_MV * BAT_X10 * bat / (10 * vref) + (bi->pc2 ? 0 : OFF_USB_MV);
+	int32_t ts_mv = VREF_MV * ts / vref;
+
+	bi->temp_c10 = 250 + (V25_MV - ts_mv) * 10000 / SLOPE_UV;
 	return 0;
 }
+
+int battery_read_mv(uint32_t *mv)
+{
+	struct battery_info bi;
+	int rc = battery_sample(&bi);
+
+	if (rc == 0) {
+		*mv = bi.bat_mv;
+	}
+	return rc;
+}
+
+#if defined(CONFIG_SHELL)
+static int cmd_bat(const struct shell *sh, size_t argc, char **argv)
+{
+	struct battery_info bi;
+	int rc = battery_sample(&bi);
+
+	ARG_UNUSED(argc);
+	ARG_UNUSED(argv);
+	if (rc) {
+		shell_error(sh, "bat: %d (pc2 %d pb7 %d)", rc, bi.pc2, bi.pb7);
+		return rc;
+	}
+	shell_print(sh, "bat %d mV vdda %d mV temp %s%d.%d C pc2 %d pb7 %d raw %u/%u/%u",
+		    bi.bat_mv, bi.vdda_mv, bi.temp_c10 < 0 ? "-" : "", abs(bi.temp_c10) / 10,
+		    abs(bi.temp_c10) % 10, bi.pc2, bi.pb7, bi.raw_bat, bi.raw_vref, bi.raw_temp);
+	return 0;
+}
+SHELL_CMD_REGISTER(bat, NULL, "battery mV, VDDA, die temp, USB pins", cmd_bat);
+#endif
 
 #endif /* CONFIG_AW2_BATTERY */

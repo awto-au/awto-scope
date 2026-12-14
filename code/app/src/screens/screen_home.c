@@ -3,6 +3,7 @@
  * "--" = source not wired up yet (awto-2000#239). */
 #include "screens/screen_home.h"
 #include "a2k/ui/screen_mgr.h"
+#include "a2k_board/battery.h"
 #include "a2k_board/dmm.h"
 #include "a2k_board/fpga.h"
 #include <errno.h>
@@ -27,10 +28,12 @@ static char s_val[N_ROWS][VAL_LEN];
 static lv_obj_t *s_scr, *s_vlbl[N_ROWS];
 static int64_t s_next;
 
-/* Diag: fixed-width fonts throughout, so values and hex line up (Dan, 2026-12-14). */
+/* Diag: fixed-width fonts throughout, so values and hex line up (Dan, 2026-12-14).
+ * Noto Sans Mono 12 (7 px cells, 45 cols): unscii_16's 8 px cells ran off the right edge. */
 #if defined(CONFIG_AW2_STOCK_FPGA)
-#define ROW_FONT (&lv_font_unscii_16)
-#define VAL_X    (9 * 8)   /* 8 px cells: 8-char names + a space */
+LV_FONT_DECLARE(font_mono_12);
+#define ROW_FONT (&font_mono_12)
+#define VAL_X    (9 * 7)   /* 8-char names + a space */
 #else
 #define ROW_FONT LV_FONT_DEFAULT
 #define VAL_X    96
@@ -176,7 +179,20 @@ static void fill_values(void)
 	}
 	snprintf(s_val[R_CH], VAL_LEN, "-- / --");
 	snprintf(s_val[R_AWG], VAL_LEN, "--");
-	snprintf(s_val[R_PWR], VAL_LEN, "--   USB --");
+	struct battery_info bi = { 0 };
+	int brc = -ENOTSUP;
+#if defined(CONFIG_AW2_BATTERY)
+	brc = battery_sample(&bi);
+#endif
+	/* USB/charge pin roles unresolved (stock drives PC2 as an output): show raw, awto-2000#239 */
+	char usb[16];
+
+	snprintf(usb, sizeof(usb), "PC2 %d PB7 %d", bi.pc2, bi.pb7);
+	if (brc == 0) {
+		snprintf(s_val[R_PWR], VAL_LEN, "%d.%02d V  %s", bi.bat_mv / 1000, bi.bat_mv % 1000 / 10, usb);
+	} else {
+		snprintf(s_val[R_PWR], VAL_LEN, "--  %s", usb);
+	}
 #if defined(CONFIG_AW2_STOCK_FPGA)
 	if (s_ident_rc == 0 && s_ident[6]) {
 		snprintf(s_val[R_FPGA], VAL_LEN, "Hantek V%02u (stock)", s_ident[6]);
@@ -189,7 +205,12 @@ static void fill_values(void)
 	snprintf(s_val[R_CAL], VAL_LEN, "--");
 	uint32_t s = k_uptime_seconds();
 
-	snprintf(s_val[R_MCU], VAL_LEN, "--C  up %u:%02u:%02u", s / 3600, s / 60 % 60, s % 60);
+	if (brc == 0) {
+		snprintf(s_val[R_MCU], VAL_LEN, "%dC %d.%02dV up %u:%02u:%02u", bi.temp_c10 / 10,
+			 bi.vdda_mv / 1000, bi.vdda_mv % 1000 / 10, s / 3600, s / 60 % 60, s % 60);
+	} else {
+		snprintf(s_val[R_MCU], VAL_LEN, "--C  up %u:%02u:%02u", s / 3600, s / 60 % 60, s % 60);
+	}
 	for (int i = 0; i < N_ROWS; i++) {
 		lv_label_set_text_static(s_vlbl[i], s_val[i]);
 	}

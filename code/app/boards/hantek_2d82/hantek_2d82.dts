@@ -259,10 +259,8 @@
 	};
 };
 
-&adc1 {                   /* [V] local ADC (battery/supply sense); scope ADC is the AD9288 on the FPGA */
-	/* pinctrl-0 not set yet — ADC channel pins need tracing before enabling */
-	status = "okay";
-};
+/* ADC1 (battery PC5 ch15, VREFINT, die temp) is driven by register in a2k_board/battery.c,
+ * not the Zephyr ADC driver. Scope ADC is the AD9288 on the FPGA. awto-2000#239 */
 
 &dma1 {                   /* [V] used by the capture path (ADC->mem) */
 	status = "okay";
