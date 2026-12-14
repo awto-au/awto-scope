@@ -1,6 +1,7 @@
 /* Battery, supply and die temperature from ADC1, plus USB/charge pins (awto-2000#239).
  * - ADC1 driven by register here (single conversions, bounded polls); no Zephyr ADC driver.
- * - Scaling per stock fw: Vbat = 1.8 * ch15 / VREFINT (+103 mV off USB). */
+ * - Scaling per stock fw: Vbat = 1.8 * ch15 / VREFINT. Stock's +103 mV "off USB" term is not applied:
+ *   it keys on PC2, whose VBUS role is unproven (awto-2000#239). */
 #include <zephyr/kernel.h>
 
 #if defined(CONFIG_AW2_BATTERY)
@@ -19,7 +20,6 @@ LOG_MODULE_REGISTER(a2k_battery, LOG_LEVEL_INF);
 #define CH_VREF    17
 #define VREF_MV    1200   /* VREFINT typ (RM0008) */
 #define BAT_X10    18     /* x1.8, stock fw (PCB rev 3 uses x1.2) */
-#define OFF_USB_MV 103    /* stock fw adds this when PC2 ("VBUS") is low */
 #define V25_MV     1430   /* temp sensor at 25 C, STM32F103 typ; APM32 not characterised */
 #define SLOPE_UV   4300   /* uV/C, same source */
 
@@ -97,7 +97,7 @@ int battery_sample(struct battery_info *bi)
 	bi->raw_vref = vref;
 	bi->raw_temp = ts;
 	bi->vdda_mv = VREF_MV * 4095 / vref;
-	bi->bat_mv = VREF_MV * BAT_X10 * bat / (10 * vref) + (bi->pc2 ? 0 : OFF_USB_MV);
+	bi->bat_mv = VREF_MV * BAT_X10 * bat / (10 * vref);
 	int32_t ts_mv = VREF_MV * ts / vref;
 
 	bi->temp_c10 = 250 + (V25_MV - ts_mv) * 10000 / SLOPE_UV;
@@ -132,7 +132,7 @@ static int cmd_bat(const struct shell *sh, size_t argc, char **argv)
 		    abs(bi.temp_c10) % 10, bi.pc2, bi.pb7, bi.raw_bat, bi.raw_vref, bi.raw_temp);
 	return 0;
 }
-SHELL_CMD_REGISTER(bat, NULL, "battery mV, VDDA, die temp, USB pins", cmd_bat);
+SHELL_CMD_REGISTER(bat, NULL, "PC5 battery divider mV, VDDA, die temp, raw PC2/PB7 (roles unresolved)", cmd_bat);
 #endif
 
 #endif /* CONFIG_AW2_BATTERY */
