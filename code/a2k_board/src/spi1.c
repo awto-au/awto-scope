@@ -17,21 +17,29 @@ static size_t set_len(const struct spi_buf_set *s)
 	return n;
 }
 
-int aw2_spi1_transceive(const struct spi_dt_spec *spec, const struct spi_buf_set *tx,
-			const struct spi_buf_set *rx)
+int aw2_spi1_xfer(const struct spi_dt_spec *spec, const struct spi_buf_set *tx,
+		  const struct spi_buf_set *rx, bool dma)
 {
 	struct spi_dt_spec use = *spec;
 
 #if DT_NODE_HAS_STATUS(DMA_NODE, okay)
-	if (MAX(set_len(tx), set_len(rx)) >= AW2_SPI1_DMA_MINBYTES) {
+	if (dma) {
 		use.bus = DEVICE_DT_GET(DMA_NODE);
 	}
+#else
+	ARG_UNUSED(dma);
 #endif
 	k_mutex_lock(&s_lock, K_FOREVER);
 	int rc = spi_transceive_dt(&use, tx, rx);
 
 	k_mutex_unlock(&s_lock);
 	return rc;
+}
+
+int aw2_spi1_transceive(const struct spi_dt_spec *spec, const struct spi_buf_set *tx,
+			const struct spi_buf_set *rx)
+{
+	return aw2_spi1_xfer(spec, tx, rx, MAX(set_len(tx), set_len(rx)) >= AW2_SPI1_DMA_MINBYTES);
 }
 
 int aw2_spi1_write(const struct spi_dt_spec *spec, const struct spi_buf_set *tx)
