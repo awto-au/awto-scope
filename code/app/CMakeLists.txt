@@ -46,4 +46,4 @@ file(GLOB SCPI_SRCS ${SCPI_DIR}/src/*.c)
 target_sources(app PRIVATE ${SCPI_SRCS})
 target_include_directories(app PRIVATE ${SCPI_DIR}/inc)
 # USE_CUSTOM_DTOSTRE: the library formats floats itself; picolibc printf here has no %g.
-target_compile_definitions(app PRIVATE USE_FULL_ERROR_LIST=1 USE_CUSTOM_DTOSTRE=1)
+target_compile_definitions(app PRIVATE USE_FULL_ERROR_LIST=0 USE_CUSTOM_DTOSTRE=1)

@@ -54,8 +54,9 @@ static lv_obj_t *s_tb;
 static lv_obj_t *s_vdiv;
 static lv_obj_t *s_meas;
 static lv_obj_t *s_run;
-static lv_point_precise_t s_pts[FPGA_CAPTURE_DEPTH];
-static struct scope_frame s_frame;
+/* heap-allocated while the screen is open; lv_line takes lv_point_precise_t, no narrower type */
+static lv_point_precise_t *s_pts;
+static struct scope_frame *s_frame;
 static uint32_t s_seen;
 
 /* ADC code -> graticule y: A2K_ZERO_CODE at the centre, A2K_CODES_PER_DIV per division,
@@ -199,6 +200,8 @@ void screen_waveform_enter(void *ctx)
 {
     ARG_UNUSED(ctx);
 
+    s_pts = lv_malloc(FPGA_CAPTURE_DEPTH * sizeof(*s_pts));
+    s_frame = lv_malloc_zeroed(sizeof(*s_frame));
     s_scr = lv_obj_create(NULL);
     lv_obj_set_style_bg_color(s_scr, COL_BG, LV_PART_MAIN);
     lv_obj_set_style_bg_opa(s_scr, LV_OPA_COVER, LV_PART_MAIN);
@@ -237,6 +240,7 @@ void screen_waveform_enter(void *ctx)
     lv_obj_set_style_border_width(measbar, 0, LV_PART_MAIN);
     lv_obj_set_style_radius(measbar, 0, LV_PART_MAIN);
     lv_obj_set_style_pad_all(measbar, 2, LV_PART_MAIN);
+    lv_obj_set_scrollable(measbar, false);   /* two text lines overflow it; no scrollbar */
 
     /* CH1 measurements left */
     s_meas = lv_label_create(measbar);
@@ -271,7 +275,14 @@ void screen_waveform_exit(void *ctx)
 {
     ARG_UNUSED(ctx);
     scope_acq_stop();
-    if (s_scr) { lv_obj_delete(s_scr); s_scr = NULL; }
+    if (s_scr) {
+        lv_obj_delete(s_scr);
+        s_scr = NULL;
+        lv_free(s_pts);
+        lv_free(s_frame);
+        s_pts = NULL;
+        s_frame = NULL;
+    }
 }
 
 void screen_waveform_key(void *ctx, uint8_t key)
@@ -319,11 +330,11 @@ void screen_waveform_key(void *ctx, uint8_t key)
 static void show_meas(void)
 {
     a2k_measure_t m;
-    float vpc = a2k_volts_per_code(s_frame.mv_per_div);
-    float ts = a2k_sample_s(s_frame.decim);
+    float vpc = a2k_volts_per_code(s_frame->mv_per_div);
+    float ts = a2k_sample_s(s_frame->decim);
     char pp[12], rms[12], f[12] = "---";
 
-    a2k_measure(s_frame.s, FPGA_CAPTURE_DEPTH, &m);
+    a2k_measure(s_frame->s, FPGA_CAPTURE_DEPTH, &m);
     a2k_fmt_si(pp, sizeof(pp), m.pp * vpc, "V");
     a2k_fmt_si(rms, sizeof(rms), m.ac_rms * vpc, "V");
     if (m.period_valid) {
@@ -341,10 +352,10 @@ static void show_meas(void)
 void screen_waveform_render(void *ctx)
 {
     ARG_UNUSED(ctx);
-    if (!s_scr || !scope_acq_latest(&s_frame, &s_seen)) {
+    if (!s_scr || !scope_acq_latest(s_frame, &s_seen)) {
         return;
     }
-    float w = (float)A2K_HDIV * a2k_tb_ns[s_frame.tb] * 1e-9f / a2k_sample_s(s_frame.decim);
+    float w = (float)A2K_HDIV * a2k_tb_ns[s_frame->tb] * 1e-9f / a2k_sample_s(s_frame->decim);
     float first = SCOPE_ACQ_TRIG_INDEX - w / 2.0f;
     int i0 = MAX(0, (int)ceilf(first));
     int i1 = MIN(FPGA_CAPTURE_DEPTH - 1, (int)floorf(first + w));
@@ -352,7 +363,7 @@ void screen_waveform_render(void *ctx)
 
     for (int i = i0; i <= i1; i++, n++) {
         s_pts[n].x = (lv_value_precise_t)((i - first) * (GRAT_W - 1) / w);
-        s_pts[n].y = code_to_y(s_frame.s[i]);
+        s_pts[n].y = code_to_y(s_frame->s[i]);
     }
     lv_line_set_points(s_trace, s_pts, n);   /* re-set to invalidate */
     show_meas();
