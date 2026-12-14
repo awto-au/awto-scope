@@ -5,6 +5,9 @@
 #include <a2k_board/spi1.h>
 #include <zephyr/sys/byteorder.h>
 #include <zephyr/sys/crc.h>
+#include <zephyr/drivers/clock_control.h>
+#include <zephyr/drivers/clock_control/stm32_clock_control.h>
+#include <stm32_ll_spi.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/shell/shell.h>
 #include <stdlib.h>
@@ -100,6 +103,52 @@ static int read32(enum frame_id id, uint32_t *v)
 static uint32_t us_since(uint32_t t0)
 {
 	return k_cyc_to_us_ceil32(k_cycle_get_32() - t0);
+}
+
+/* Burst timing split (awto-2000#257): wire time from the SPI prescaler actually programmed vs the
+ * time the loader thread ran, the CPU was idle, and everything else (other threads, ISRs, SPI lock). */
+struct burst_probe {
+#ifdef CONFIG_SCHED_THREAD_USAGE
+	k_thread_runtime_stats_t me, all;
+#endif
+};
+
+static void burst_probe_start(struct burst_probe *bp)
+{
+#ifdef CONFIG_SCHED_THREAD_USAGE
+	k_thread_runtime_stats_get(k_current_get(), &bp->me);
+	k_thread_runtime_stats_all_get(&bp->all);
+#else
+	ARG_UNUSED(bp);
+#endif
+}
+
+static void burst_probe_report(const struct shell *sh, const struct burst_probe *bp,
+			       uint32_t bytes, uint32_t burst_us)
+{
+	static const struct stm32_pclken pclk = STM32_CLOCK_INFO(0, DT_NODELABEL(spi1));
+	SPI_TypeDef *spi = (SPI_TypeDef *)DT_REG_ADDR(DT_NODELABEL(spi1));
+	uint32_t apb = 0, div = 2U << ((spi->CR1 & SPI_CR1_BR_Msk) >> SPI_CR1_BR_Pos);
+	uint32_t wire_us;
+
+	(void)clock_control_get_rate(DEVICE_DT_GET(DT_NODELABEL(rcc)), (clock_control_subsys_t)&pclk, &apb);
+	wire_us = apb ? (uint32_t)(((uint64_t)bytes * 8 * div * 1000000ULL) / apb) : 0;
+	shell_print(sh, "fpga: burst spi1 %u Hz (APB %u / %u, dma %s), wire %u us, measured %u us, prio %d",
+		    apb / div, apb, div, IS_ENABLED(CONFIG_SPI_STM32_DMA) ? "cfg" : "off", wire_us, burst_us,
+		    k_thread_priority_get(k_current_get()));
+#ifdef CONFIG_SCHED_THREAD_USAGE
+	k_thread_runtime_stats_t me, all;
+
+	k_thread_runtime_stats_get(k_current_get(), &me);
+	k_thread_runtime_stats_all_get(&all);
+	uint32_t own = k_cyc_to_us_ceil32(me.execution_cycles - bp->me.execution_cycles);
+	uint32_t idle = k_cyc_to_us_ceil32(all.idle_cycles - bp->all.idle_cycles);
+
+	shell_print(sh, "fpga: burst own cpu %u us, idle %u us, other threads/ISR/lock wait %u us",
+		    own, idle, burst_us > own + idle ? burst_us - own - idle : 0);
+#else
+	ARG_UNUSED(bp);
+#endif
 }
 
 /* Poll STATUS until (st & mask) == want. */
@@ -261,6 +310,9 @@ static int load_sram(const struct shell *sh)
 	};
 	const struct spi_buf_set txs = { .buffers = tb, .count = 2 };
 
+	struct burst_probe bp;
+
+	burst_probe_start(&bp);
 	t0 = k_cycle_get_32();
 	rc = aw2_spi1_write(&s_sspi, &txs);
 	uint32_t burst_us = us_since(t0);
@@ -287,6 +339,7 @@ static int load_sram(const struct shell *sh)
 	xfer(F_NOOP, NULL, 0);
 	shell_print(sh, "fpga: loaded %u B, burst %u us, total %u us, USERCODE 0x%08x status 0x%08x",
 		    s_img_hdr.len, burst_us, us_since(t_all), uc, st);
+	burst_probe_report(sh, &bp, s_img_hdr.len + s_frames[F_BURST].len, burst_us);
 	/* TODO #257: re-send the safe AFE front-end bytes (pads tri-state during config) */
 	return 0;
 fail:

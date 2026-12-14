@@ -127,6 +127,21 @@ config AW2_SHELL_UART_RING_INIT_PRIORITY
     depends on AW2_SHELL_UART_RING
     default 90
 
+config AW2_LOG_CONSOLE
+    bool "Log backend through the console TX ring (USART1 + USB CDC mirror)"
+    depends on AW2_SHELL_UART_RING && LOG_MODE_IMMEDIATE && !LOG_BACKEND_UART
+    select LOG_OUTPUT
+    default y
+    help
+      Replaces LOG_BACKEND_UART so log bytes never splice into a TX DMA chunk. awto-2000#250.
+
+config AW2_LOG_CONSOLE_BUF
+    int "Log line formatting buffer in bytes"
+    depends on AW2_LOG_CONSOLE
+    default 64
+    help
+      One TX ring pass per flush of this size; the TX ring is 96 B.
+
 config AW2_CONSOLE_USB
     bool "Shell and logs on USB CDC ACM port 1 as well as USART1"
     depends on USB_CDC_ACM && (SHELL_BACKEND_SERIAL || AW2_SHELL_UART_RING)
