@@ -14,7 +14,7 @@
 LOG_MODULE_REGISTER(unit_id, LOG_LEVEL_INF);
 
 #define SSPI_NODE DT_NODELABEL(machxo2_sspi)
-#define HAVE_SSPI (DT_NODE_HAS_STATUS(SSPI_NODE, okay) && defined(CONFIG_AW2_HW_VALIDATED))
+#define HAVE_SSPI DT_NODE_HAS_STATUS(SSPI_NODE, okay)   /* IDCODE check gates the read (Renode fails it) */
 
 #define IDCODE_LCMXO2_1200 0x012ba043u
 
@@ -167,7 +167,7 @@ void unit_id_init(void)
 #else
 	ARG_UNUSED(ufm);
 #endif
-#if defined(CONFIG_AW2_STOCK_FPGA) && defined(CONFIG_AW2_HW_VALIDATED)
+#if defined(CONFIG_AW2_STOCK_FPGA)
 	s_awg = stock_fpga_awg_present();
 #endif
 	for (int i = 0; i < UNIT_UID_LEN; i++) {
