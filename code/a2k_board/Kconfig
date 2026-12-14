@@ -56,6 +56,13 @@ config AW2_USB
     bool "USB scope protocol (a2k bulk)"
     depends on USB_DEVICE_STACK
 
+config AW2_CONSOLE_USB
+    bool "Shell and logs on USB CDC ACM port 1 as well as USART1"
+    depends on USB_CDC_ACM && SHELL_BACKEND_SERIAL
+    default y
+    help
+      Needs cdc_acm_uart1 and the zephyr,log-uart chosen node (board DTS).
+
 config AW2_USB_DIAG
     bool "USB CDC diagnostic serial logger"
     depends on AW2_USB && USB_CDC_ACM && SHELL

@@ -34,6 +34,7 @@
 		/* console: a TTL/UART debug port exists (the 'Program Arm1' 3.3V header) [V] */
 		zephyr,console = &usart1;
 		zephyr,shell-uart = &usart1;
+		zephyr,log-uart = &log_uarts;
 		zephyr,keyboard-scan = &kscan0;
 	};
 
@@ -238,6 +239,20 @@
 	cdc_acm_uart0: cdc_acm_uart0 {
 		compatible = "zephyr,cdc-acm-uart";
 		label = "CDC_ACM_0";
+	};
+
+	/* console port: logs + shell mirror (a2k_board console_usb.c); SCPI stays on port 0 */
+	cdc_acm_uart1: cdc_acm_uart1 {
+		compatible = "zephyr,cdc-acm-uart";
+		label = "CDC_ACM_1";
+	};
+};
+
+/ {
+	/* log backend per UART: every log line goes to USART1 and USB */
+	log_uarts: log_uarts {
+		compatible = "zephyr,log-uart";
+		uarts = <&usart1 &cdc_acm_uart1>;
 	};
 };
 
