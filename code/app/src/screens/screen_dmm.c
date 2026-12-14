@@ -13,32 +13,32 @@
 
 #define SCR_W   320
 #define SCR_H   240
-#define BAR_H   20
+#define BAR_H   22
 #define SEP_H   2
 #define KEYS_H  26
 #define KEYS_Y  (SCR_H - KEYS_H)
-#define BARG_Y  165
+#define BARG_Y  138
 #define FULL    4000   /* CS7721 4000-count: bar full scale */
 
 /* Readout fonts, Noto Sans Condensed Bold, " -.0-9L" only (code/scripts/font_to_lvgl.py,
  * --tight ".-" --pad 3 --digits-pad 1): "0.000" fills 320 px at 150; "-0.000" needs 128.
- * Label y puts the ink at 54..161 (pos) and centred on it (neg). */
+ * Label y puts the ink at 24..131 (pos) and centred on it (neg). */
 LV_FONT_DECLARE(font_dmm_pos);
 LV_FONT_DECLARE(font_dmm_neg);
 LV_FONT_DECLARE(font_dmm_small);   /* Noto Sans Bold 16, subset: montserrat_14 too thin (Dan) */
-#define POS_Y   (54 - 52)   /* generator: ink top 52 px below the label top */
-#define NEG_Y   (62 - 45)
+#define POS_Y   (24 - 52)   /* ink right under the top bar; generator: ink top 52 px below label top */
+#define NEG_Y   (32 - 45)
 
 static const struct theme {
-	lv_color_t bg, bar, sep, value, text, accent, on, track;
+	lv_color_t bg, bar, sep, value, text, on, track;
 } s_theme[2] = {
 	/* dark: all text bright on black (Dan, 2026-12-14) */
 	{ LV_COLOR_MAKE(0x00, 0x00, 0x00), LV_COLOR_MAKE(0x18, 0x18, 0x18), LV_COLOR_MAKE(0x50, 0x50, 0x50),
-	  LV_COLOR_MAKE(0xFF, 0xFF, 0xFF), LV_COLOR_MAKE(0xFF, 0xFF, 0xFF), LV_COLOR_MAKE(0x60, 0xE0, 0xFF),
+	  LV_COLOR_MAKE(0xFF, 0xFF, 0xFF), LV_COLOR_MAKE(0xFF, 0xFF, 0xFF),
 	  LV_COLOR_MAKE(0x40, 0xFF, 0x60), LV_COLOR_MAKE(0x30, 0x30, 0x30) },
 	/* light */
 	{ LV_COLOR_MAKE(0xFF, 0xFF, 0xFF), LV_COLOR_MAKE(0xD8, 0xD8, 0xD8), LV_COLOR_MAKE(0x90, 0x90, 0x90),
-	  LV_COLOR_MAKE(0x00, 0x00, 0x00), LV_COLOR_MAKE(0x00, 0x00, 0x00), LV_COLOR_MAKE(0x00, 0x40, 0xC0),
+	  LV_COLOR_MAKE(0x00, 0x00, 0x00), LV_COLOR_MAKE(0x00, 0x00, 0x00),
 	  LV_COLOR_MAKE(0x00, 0x80, 0x00), LV_COLOR_MAKE(0xC8, 0xC8, 0xC8) },
 };
 static uint8_t s_light;   /* kept across visits */
@@ -46,7 +46,7 @@ static bool s_rebuild;
 #define T (&s_theme[s_light])
 
 static lv_obj_t *s_scr, *s_value;
-static lv_obj_t *s_func, *s_auto, *s_tags, *s_unit, *s_bar, *s_minmax, *s_info, *s_key[4], *s_keybg[4];
+static lv_obj_t *s_tags, *s_unit, *s_bar, *s_minmax, *s_info, *s_key[4], *s_keybg[4];
 /* softkeys match the physical buttons: black on white in both themes (Dan, 2026-12-14) */
 #define KEY_BG   lv_color_make(0xFF, 0xFF, 0xFF)
 #define KEY_ON   lv_color_make(0x40, 0xD0, 0x60)
@@ -126,7 +126,7 @@ static void reset_stats(void)
 
 static void show_func(void)
 {
-	lv_label_set_text(s_func, dmm_func_name(dmm_func_get()));
+	lv_label_set_text(s_info, dmm_func_name(dmm_func_get()));   /* until the first frame */
 	s_rel = s_rel_arm = false;
 	reset_stats();
 	show_keys();
@@ -134,7 +134,7 @@ static void show_func(void)
 
 void screen_dmm_enter(void *ctx)
 {
-	static const char *const keys[4] = { "FUNC", "REL", "HOLD", "CLR" };
+	static const char *const keys[4] = { "FUNC", "REL", "HOLD", "CLEAR" };
 
 	ARG_UNUSED(ctx);
 	s_scr = lv_obj_create(NULL);
@@ -142,16 +142,13 @@ void screen_dmm_enter(void *ctx)
 	lv_obj_set_style_bg_opa(s_scr, LV_OPA_COVER, LV_PART_MAIN);
 
 	rect(s_scr, 0, 0, SCR_W, BAR_H, T->bar);
-	label(s_scr, T->text, LV_ALIGN_TOP_LEFT, 4, -1, "DMM");
-	s_func = label(s_scr, T->text, LV_ALIGN_TOP_MID, 0, -1, "");
-	s_auto = label(s_scr, T->accent, LV_ALIGN_TOP_RIGHT, -4, -1, "");
+	/* top bar: meter annunciators left, unit right; the function shows as unit + AC/DC */
+	s_tags = label(s_scr, T->text, LV_ALIGN_TOP_LEFT, 4, 0, "");
+	s_unit = label(s_scr, T->text, LV_ALIGN_TOP_RIGHT, -4, 0, "");
 	sep(BAR_H);
 
-	s_tags = label(s_scr, T->accent, LV_ALIGN_TOP_LEFT, 6, BAR_H + 4, "");
 	s_value = label(s_scr, T->value, LV_ALIGN_TOP_MID, 0, POS_Y, "----");
 	lv_obj_set_style_text_font(s_value, &font_dmm_pos, LV_PART_MAIN);
-	s_unit = label(s_scr, T->text, LV_ALIGN_TOP_RIGHT, -6, BAR_H + 2, "");
-	lv_obj_set_style_text_font(s_unit, &lv_font_montserrat_28, LV_PART_MAIN);
 
 	s_bar = lv_bar_create(s_scr);
 	lv_obj_set_pos(s_bar, 10, BARG_Y);
@@ -262,13 +259,12 @@ static void update_minmax(double nv, const struct dmm_reading *r)
 	s_max = MAX(s_max, nv);
 	fmt_count(lo, sizeof(lo), to_count(s_min, r), r);
 	fmt_count(hi, sizeof(hi), to_count(s_max, r), r);
-	lv_label_set_text_fmt(s_minmax, "MIN %s  MAX %s %s%s", lo, hi, prefix(r->prefix_exp10),
-			      r->unit == DMM_UNIT_OHM ? "Ohm" : dmm_unit_name(r->unit));
+	lv_label_set_text_fmt(s_minmax, "MIN %s   MAX %s", lo, hi);
 }
 
 void screen_dmm_render(void *ctx)
 {
-	static const char *const tag_names[] = { "AC", "DC", NULL, "DIODE", "BEEP", NULL, NULL, "BAT" };
+	static const char *const tag_names[] = { "AC", "DC", "AUTO", "DIODE", "BEEP", NULL, NULL, "BAT" };
 	struct dmm_reading r;
 	uint32_t seq = 0;
 	char tags[48] = "";
@@ -328,7 +324,6 @@ void screen_dmm_render(void *ctx)
 		n += snprintf(&tags[n], sizeof(tags) - n, "%sREL", n ? "  " : "");
 	}
 	lv_label_set_text(s_tags, tags);
-	lv_label_set_text(s_auto, (r.flags & DMM_FLAG_AUTO) ? "AUTO" : "");
 	lv_label_set_text(s_info, "");
 	s_last = r;
 }
