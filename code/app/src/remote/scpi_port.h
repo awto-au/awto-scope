@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include "scpi/scpi.h"
 #include "scope_acq.h"
+#include "a2k_board/usb_cdc_stats.h"
 
 #define SCPI_PORT_INPUT_LEN 256   /* longest command line */
 #define SCPI_PORT_ERRQ_LEN  16    /* SYST:ERR? queue depth */
@@ -23,5 +24,6 @@ extern const scpi_command_t scpi_cmds[];
 void scpi_port_init(struct scpi_port *p, void (*out)(void *arg, const char *data, size_t len));
 /* Start the USB CDC ACM transport; the `scpi` shell command needs no start. */
 int scpi_usb_init(void);
+const struct usb_cdc_stats *scpi_usb_stats(void);
 
 #endif /* SCPI_PORT_H */
