@@ -25,6 +25,7 @@ static struct persist_settings  s_saved;   /* last loaded or saved; skips saves 
 static uint8_t  s_have;                    /* bit per ufm_id: a record exists */
 static bool     s_armed, s_pending;
 static int64_t  s_deadline;
+static uint8_t  s_boot_to, s_last_mode;   /* live copies of the settings fields */
 
 static int load_blob(uint8_t id, uint8_t ver, void *dst, size_t len)
 {
@@ -49,6 +50,8 @@ static void collect(struct persist_settings *s)
 	memset(s, 0, sizeof(*s));
 	s->ver = PERSIST_VER_SET;
 	s->dmm_func = dmm_func_get();
+	s->boot_to = s_boot_to;
+	s->last_mode = s_last_mode;
 	#ifdef CONFIG_AW2_AWG
 	s->awg_hz = awg_freq_get();
 #endif
@@ -87,6 +90,8 @@ void persist_apply_settings(void)
 	if (s_saved.ver != PERSIST_VER_SET) {
 		return;
 	}
+	s_boot_to = s_saved.boot_to;
+	s_last_mode = s_saved.last_mode;
 	for (unsigned int ch = 0; ch < 2; ch++) {
 		struct fpga_afe a = {
 			.mv_per_div = s_saved.afe_mv[ch],
@@ -120,6 +125,25 @@ void persist_settings_touch(void)
 	if (s_armed) {
 		s_deadline = k_uptime_get() + SAVE_DELAY_MS;
 		s_pending = true;
+	}
+}
+
+uint8_t persist_boot_get(void) { return s_boot_to; }
+uint8_t persist_last_mode_get(void) { return s_last_mode; }
+
+void persist_boot_set(uint8_t boot_to)
+{
+	if (boot_to != s_boot_to) {
+		s_boot_to = boot_to;
+		persist_settings_touch();
+	}
+}
+
+void persist_last_mode_set(uint8_t mode)
+{
+	if (mode != s_last_mode) {
+		s_last_mode = mode;
+		persist_settings_touch();
 	}
 }
 
