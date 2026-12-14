@@ -54,6 +54,10 @@ struct dmm_stats {
 };
 
 int dmm_init(void);
+/* Front end (hardware builds): 74HC595 register n (0, 1) write/shadow; DC volts setup. */
+void dmm_sr_write(unsigned int n, uint8_t v);
+uint8_t dmm_sr_get(unsigned int n);
+void dmm_dc_volts(void);
 const a2k_drv_t *dmm_status(void);
 
 /* Newest complete frame decoded. Returns 0, -EAGAIN (no frame yet) or the decode result:

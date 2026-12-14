@@ -7,6 +7,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <zephyr/device.h>
+#include <zephyr/drivers/gpio.h>
+#include <zephyr/drivers/pwm.h>
 #include <zephyr/drivers/uart.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/shell/shell.h>
@@ -195,6 +197,104 @@ static void uart_isr(const struct device *dev, void *user_data)
 	}
 }
 
+/* ── front end: isolated-side drive + 74HC595 function/range registers ──────────
+ * Stock bring-up on first DMM entry (fw_dmm_tim4_tone_init, fw_dmm_pulse_bit7,
+ * fw_dmm_range_set; awto-2000#239). No CS7721 frames arrive without it. */
+
+#define DMM_NODE DT_NODELABEL(dmm)
+
+#if DT_NODE_HAS_PROP(DMM_NODE, sr_data_gpios) && DT_NODE_HAS_PROP(DMM_NODE, pwms) && defined(CONFIG_PWM)
+static const struct gpio_dt_spec s_sr_d = GPIO_DT_SPEC_GET(DMM_NODE, sr_data_gpios);
+static const struct gpio_dt_spec s_sr_c = GPIO_DT_SPEC_GET(DMM_NODE, sr_clk_gpios);
+static const struct gpio_dt_spec s_sr_l[2] = {
+	GPIO_DT_SPEC_GET(DMM_NODE, sr1_latch_gpios), GPIO_DT_SPEC_GET(DMM_NODE, sr2_latch_gpios),
+};
+static const struct pwm_dt_spec s_drive = PWM_DT_SPEC_GET(DMM_NODE);
+static uint8_t s_sr[2] = { 0xFF, 0xFF };   /* stock shadows start 0xFF (.data) */
+
+/* Stock waits between register writes; the analog reason is unknown, so keep them. */
+#define STEP_MS   50
+#define SETTLE_MS 300
+/* Stock pace: 100 us per clock phase, 200 us latch pulse. At 1 us no frames arrive
+ * (bench 2026-12-14); the 595s likely sit behind slow optocouplers (U600). */
+#define SR_PHASE_US 100
+#define SR_LATCH_US 200
+
+/* MSB first; data taken on the clock's rising edge (clock idles high); latch = high pulse. */
+void dmm_sr_write(unsigned int n, uint8_t v)
+{
+	if (n > 1) {
+		return;
+	}
+	for (int b = 7; b >= 0; b--) {
+		gpio_pin_set_dt(&s_sr_d, (v >> b) & 1);
+		gpio_pin_set_dt(&s_sr_c, 0);
+		k_busy_wait(SR_PHASE_US);
+		gpio_pin_set_dt(&s_sr_c, 1);
+		k_busy_wait(SR_PHASE_US);
+	}
+	gpio_pin_set_dt(&s_sr_l[n], 1);
+	k_busy_wait(SR_LATCH_US);
+	gpio_pin_set_dt(&s_sr_l[n], 0);
+	s_sr[n] = v;
+}
+
+uint8_t dmm_sr_get(unsigned int n) { return n > 1 ? 0 : s_sr[n]; }
+
+static int front_init(void)
+{
+	const struct gpio_dt_spec *pins[] = { &s_sr_d, &s_sr_c, &s_sr_l[0], &s_sr_l[1] };
+
+	for (int i = 0; i < ARRAY_SIZE(pins); i++) {
+		int rc = gpio_pin_configure_dt(pins[i], GPIO_OUTPUT_INACTIVE);   /* stock: all low */
+
+		if (rc) {
+			return rc;
+		}
+	}
+	if (!pwm_is_ready_dt(&s_drive)) {
+		return -ENODEV;
+	}
+	/* 54 % high: stock CCR3 = 300 of ARR 650 in PWM2 mode -> high for 351 / 651 counts */
+	int rc = pwm_set_dt(&s_drive, s_drive.period, s_drive.period / 651 * 351);
+
+	if (rc) {
+		return rc;
+	}
+	k_msleep(SETTLE_MS);
+	dmm_sr_write(0, 0xFF); k_msleep(STEP_MS);   /* fw_dmm_pulse_bit7 */
+	dmm_sr_write(0, 0x7F); k_msleep(STEP_MS);
+	dmm_sr_write(0, 0xFF); k_msleep(STEP_MS);
+	k_msleep(SETTLE_MS);
+	dmm_dc_volts();
+	return 0;
+}
+
+/* fw_dmm_range_set: DC volts, auto-ranging (stock power-on default) */
+void dmm_dc_volts(void)
+{
+	dmm_sr_write(0, 0xF5); k_msleep(STEP_MS);
+	dmm_sr_write(1, 0xCF); k_msleep(STEP_MS);
+	dmm_sr_write(1, 0xC1); k_msleep(STEP_MS);
+}
+
+static void front_work_fn(struct k_work *w)
+{
+	ARG_UNUSED(w);
+	int rc = front_init();
+
+	if (rc) {
+		LOG_ERR("dmm: front end bring-up failed (%d)", rc);
+	} else {
+		LOG_INF("dmm: front end up, DC volts (SR1 0x%02x SR2 0x%02x)", s_sr[0], s_sr[1]);
+	}
+}
+static K_WORK_DEFINE(s_front_work, front_work_fn);
+#define FRONT_START() k_work_submit(&s_front_work)   /* ~1 s of stock waits: off the boot path */
+#else
+#define FRONT_START() do { } while (0)
+#endif
+
 int dmm_init(void)
 {
 	const struct device *uart = DEVICE_DT_GET(DT_NODELABEL(usart2));
@@ -211,6 +311,7 @@ int dmm_init(void)
 		return s_status.err = rc;
 	}
 	uart_irq_rx_enable(uart);
+	FRONT_START();
 	s_status.ok = true;
 	LOG_INF("dmm: CS7721 receiver on usart2 (2400 8N1, 14-byte frames)");
 	return 0;
@@ -288,7 +389,33 @@ static int cmd_dmm(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
-SHELL_CMD_REGISTER(dmm, NULL, "Latest CS7721 DMM reading, flags, counters, raw frame", cmd_dmm);
+#if DT_NODE_HAS_PROP(DMM_NODE, sr_data_gpios) && DT_NODE_HAS_PROP(DMM_NODE, pwms) && defined(CONFIG_PWM)
+/* dmm sr [<1|2> <byte>]: show or write a 74HC595 function/range register */
+static int cmd_sr(const struct shell *sh, size_t argc, char **argv)
+{
+	if (argc == 3) {
+		dmm_sr_write(strtoul(argv[1], NULL, 0) - 1, strtoul(argv[2], NULL, 16));
+	}
+	shell_print(sh, "SR1 0x%02x  SR2 0x%02x", dmm_sr_get(0), dmm_sr_get(1));
+	return 0;
+}
+
+static int cmd_dcv(const struct shell *sh, size_t argc, char **argv)
+{
+	dmm_dc_volts();
+	shell_print(sh, "DC volts: SR1 0x%02x  SR2 0x%02x", dmm_sr_get(0), dmm_sr_get(1));
+	return 0;
+}
+
+SHELL_STATIC_SUBCMD_SET_CREATE(sub_dmm,
+	SHELL_CMD_ARG(sr, NULL, "sr [<1|2> <hex>]: show/write 74HC595 register", cmd_sr, 1, 2),
+	SHELL_CMD(dcv, NULL, "select DC volts (stock fw_dmm_range_set)", cmd_dcv),
+	SHELL_SUBCMD_SET_END);
+#define DMM_SUB &sub_dmm
+#else
+#define DMM_SUB NULL
+#endif
+SHELL_CMD_REGISTER(dmm, DMM_SUB, "Latest CS7721 DMM reading, flags, counters, raw frame", cmd_dmm);
 
 #endif /* CONFIG_SHELL */
 

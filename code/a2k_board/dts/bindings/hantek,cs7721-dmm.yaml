@@ -1,0 +1,27 @@
+description: |
+  Hantek 2D82 DMM front end: CS7721 meter chip (serial result on a UART) behind
+  two 74HC595 function/range registers and a PWM-driven isolated side
+  (stock bring-up, awto-2000#239).
+
+compatible: "hantek,cs7721-dmm"
+
+properties:
+  sr-data-gpios:
+    type: phandle-array
+    required: true
+    description: 74HC595 serial data, shared by both registers (stock PE0)
+  sr-clk-gpios:
+    type: phandle-array
+    required: true
+    description: 74HC595 shift clock, shared, idles high, rising edge (stock PC4)
+  sr1-latch-gpios:
+    type: phandle-array
+    required: true
+    description: register 1 latch (stock PE6)
+  sr2-latch-gpios:
+    type: phandle-array
+    required: true
+    description: register 2 (U600 side) latch (stock PB0)
+  pwms:
+    type: phandle-array
+    description: drive for the isolated DMM side (stock TIM1 CH3N PB15, 110.6 kHz, 54 % high)

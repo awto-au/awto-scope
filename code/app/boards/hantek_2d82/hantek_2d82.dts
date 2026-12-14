@@ -18,6 +18,7 @@
  */
 
 /dts-v1/;
+#include <zephyr/dt-bindings/pwm/stm32_pwm.h>
 #include <st/f1/stm32f103Xe.dtsi>
 #include <st/f1/stm32f103v(c-d-e)tx-pinctrl.dtsi>
 #include <zephyr/dt-bindings/gpio/gpio.h>
@@ -41,7 +42,7 @@
 	pwm_leds: pwm-leds {
 		compatible = "pwm-leds";
 		backlight: backlight {
-			pwms = <&pwm1 1 PWM_MSEC(1) PWM_POLARITY_NORMAL>;
+			pwms = <&pwm1 1 PWM_NSEC(9042) PWM_POLARITY_NORMAL>;   /* TIM1 period shared with the DMM drive */
 			label = "LCD_BACKLIGHT";
 		};
 	};
@@ -89,9 +90,13 @@
 
 	/* DMM front-end (CS7721, ICL7106-class). Slow serial result + range/func GPIOs.
 	 * [V: low-traffic serial; ?: which bus/pins] */
-	dmm: cs7721 {
-		compatible = "hantek,cs7721-dmm";    /* custom driver to write */
-		/* if on SPI1: make it a spi child instead; if bit-bang, list gpios here */
+	dmm: cs7721 {             /* [V] stock fw_dmm_gpio_init / fw_dmm_sr1_shift_out (awto-2000#239) */
+		compatible = "hantek,cs7721-dmm";
+		sr-data-gpios = <&gpioe 0 GPIO_ACTIVE_HIGH>;
+		sr-clk-gpios = <&gpioc 4 GPIO_ACTIVE_HIGH>;
+		sr1-latch-gpios = <&gpioe 6 GPIO_ACTIVE_HIGH>;
+		sr2-latch-gpios = <&gpiob 0 GPIO_ACTIVE_HIGH>;
+		pwms = <&pwm1 3 PWM_NSEC(9042) (PWM_POLARITY_NORMAL | STM32_PWM_COMPLEMENTARY)>;
 		status = "okay";
 	};
 
@@ -174,8 +179,8 @@
 	status = "okay";
 };
 
-&usart2 {                 /* [V] CS7721 DMM serial: PA3 RX @ 2400 8N1 (PA2 TX optional) */
-	pinctrl-0 = <&usart2_tx_pa2 &usart2_rx_pa3>;
+&usart2 {                 /* [V] CS7721 DMM serial: PA3 RX only @ 2400 8N1; stock leaves PA2 an input (awto-2000#238) */
+	pinctrl-0 = <&usart2_rx_pa3>;
 	pinctrl-names = "default";
 	current-speed = <2400>;
 	status = "okay";
@@ -267,14 +272,14 @@
 	status = "okay";
 };
 
-&timers1 {                /* [V] TIM1_CH1 → PA8 LCD backlight PWM */
+&timers1 {                /* [V] TIM1: CH1 PA8 backlight, CH3N PB15 DMM drive; 110.6 kHz as stock */
 	status = "okay";
-	st,prescaler = <1>;   /* PSC=1 → 36MHz tick; 1ms period = 36000 counts < 65535 */
+	st,prescaler = <0>;
 	pwm1: pwm {
 		compatible = "st,stm32-pwm";
 		/* clocks come from the parent &timers1 node (already has bus +
 		 * TIMPCLK2 in stm32f1.dtsi) — child clocks are ignored by the driver */
-		pinctrl-0 = <&tim1_ch1_pwm_out_pa8>;
+		pinctrl-0 = <&tim1_ch1_pwm_out_pa8 &tim1_ch3n_pwm_out_pb15>;
 		pinctrl-names = "default";
 		#pwm-cells = <3>;
 		status = "okay";
