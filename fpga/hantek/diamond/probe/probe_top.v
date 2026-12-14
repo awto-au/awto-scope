@@ -1,4 +1,4 @@
-// B3 probe: EFB hardened user-SPI slave + PLL + safe idle pads for Hantek 2D82 (MachXO2-1200HC).
+// B3 probe: EFB hardened user-SPI slave (WB clock = pin 1, no PLL dependence) + PLL for ENC + safe idle pads for Hantek 2D82 (MachXO2-1200HC).
 // SPI frame (mode 0, MSB first, CS = pin 27, SDBRE on):
 //   read : [A0][reg] then clock dummy bytes until MISO != FF; 00 marker, then data from reg, reg+1, ...
 //   write: [A8][reg][data0][data1]...  (writes to reg, reg+1, ...)
@@ -45,42 +45,42 @@ module probe_top (
     assign dac_d     = 12'h800;
 
     // ---- PLL: 25 MHz -> VCO 500 -> 250 / 125 / 62.5 ----
-    wire clkop, clkos, clkos2, pll_lock;
+    wire clkop, clkos, clkos2, clkintfb, pll_lock;
     EHXPLLJ #(
         .CLKI_DIV(1), .CLKFB_DIV(10),
-        .CLKOP_DIV(2), .CLKOS_DIV(4), .CLKOS2_DIV(8), .CLKOS3_DIV(1),
+        .CLKOP_DIV(2), .CLKOS_DIV(4), .CLKOS2_DIV(8), .CLKOS3_DIV(2),
         .CLKOP_ENABLE("ENABLED"), .CLKOS_ENABLE("ENABLED"),
-        .CLKOS2_ENABLE("ENABLED"), .CLKOS3_ENABLE("DISABLED"),
-        .CLKOP_CPHASE(1), .CLKOS_CPHASE(3), .CLKOS2_CPHASE(7), .CLKOS3_CPHASE(0),
+        .CLKOS2_ENABLE("ENABLED"), .CLKOS3_ENABLE("ENABLED"),
+        .CLKOP_CPHASE(1), .CLKOS_CPHASE(3), .CLKOS2_CPHASE(7), .CLKOS3_CPHASE(1),
         .CLKOP_FPHASE(0), .CLKOS_FPHASE(0), .CLKOS2_FPHASE(0), .CLKOS3_FPHASE(0),
-        .FEEDBK_PATH("CLKOP"),         .PLL_USE_WB("DISABLED"), .STDBY_ENABLE("DISABLED"),
+        .FEEDBK_PATH("INT_DIVD"),         .PLL_USE_WB("DISABLED"), .STDBY_ENABLE("DISABLED"),
         .PLLRST_ENA("DISABLED"), .MRST_ENA("DISABLED"), .DPHASE_SOURCE("DISABLED"),
         .PLL_LOCK_MODE(0), .INTFB_WAKE("DISABLED")
     ) pll (
-        .CLKI(clk_in), .CLKFB(clkop), .PHASESEL1(1'b0), .PHASESEL0(1'b0),
+        .CLKI(clk_in), .CLKFB(clkintfb), .PHASESEL1(1'b0), .PHASESEL0(1'b0),
         .PHASEDIR(1'b0), .PHASESTEP(1'b0), .LOADREG(1'b0),
         .STDBY(1'b0), .PLLWAKESYNC(1'b0), .RST(1'b0), .RESETM(1'b0), .RESETC(1'b0),
-        .RESETD(1'b0), .ENCLKOP(1'b1), .ENCLKOS(1'b1), .ENCLKOS2(1'b1), .ENCLKOS3(1'b0),
+        .RESETD(1'b0), .ENCLKOP(1'b1), .ENCLKOS(1'b1), .ENCLKOS2(1'b1), .ENCLKOS3(1'b1),
         .PLLCLK(1'b0), .PLLRST(1'b0), .PLLSTB(1'b0), .PLLWE(1'b0),
         .PLLADDR4(1'b0), .PLLADDR3(1'b0), .PLLADDR2(1'b0), .PLLADDR1(1'b0), .PLLADDR0(1'b0),
         .PLLDATI7(1'b0), .PLLDATI6(1'b0), .PLLDATI5(1'b0), .PLLDATI4(1'b0),
         .PLLDATI3(1'b0), .PLLDATI2(1'b0), .PLLDATI1(1'b0), .PLLDATI0(1'b0),
         .CLKOP(clkop), .CLKOS(clkos), .CLKOS2(clkos2), .CLKOS3(),
-        .LOCK(pll_lock), .INTLOCK(), .REFCLK(), .CLKINTFB()
-    ) /* synthesis FREQUENCY_PIN_CLKI="25.000000" FREQUENCY_PIN_CLKOP="250.000000" FREQUENCY_PIN_CLKOS="125.000000" FREQUENCY_PIN_CLKOS2="62.500000" */;
+        .LOCK(pll_lock), .INTLOCK(), .REFCLK(), .CLKINTFB(clkintfb)
+    ) /* synthesis FREQUENCY_PIN_CLKI="25.000000" FREQUENCY_PIN_CLKOP="250.000000" FREQUENCY_PIN_CLKOS="125.000000" FREQUENCY_PIN_CLKOS2="62.500000" FREQUENCY_PIN_CLKOS3="250.000000" */;
 
 
     // ENCA/ENCB: 125 MHz, 180 deg apart, via output DDR.
     ODDRXE oddr_a (.D0(1'b1), .D1(1'b0), .SCLK(clkos), .RST(1'b0), .Q(enca));
     ODDRXE oddr_b (.D0(1'b0), .D1(1'b1), .SCLK(clkos), .RST(1'b0), .Q(encb));
 
-    // ---- reset sync on 62.5 MHz ----
-    wire clk = clkos2;
-    reg [2:0] rst_sr = 3'b111;
-    always @(posedge clk or negedge pll_lock)
-        if (!pll_lock) rst_sr <= 3'b111;
-        else           rst_sr <= {rst_sr[1:0], 1'b0};
-    wire rst = rst_sr[2];
+    // ---- WB/engine clock = pin 1 directly; reset from a power-on counter (no PLL dependence) ----
+    wire clk = clk_in;
+    reg [3:0] por = 4'd0;
+    always @(posedge clk) if (!por[3]) por <= por + 4'd1;
+    wire rst = ~por[3];
+    reg [1:0] lock_s = 2'b00;
+    always @(posedge clk) lock_s <= {lock_s[0], pll_lock};
 
     // ---- register file ----
     reg [15:0] pwm1_w, pwm2_w;
@@ -97,7 +97,7 @@ module probe_top (
 
     function [7:0] rd_byte(input [5:0] a);
         case (a)
-            6'h00: rd_byte = {~rst, 7'h00};
+            6'h00: rd_byte = {lock_s[1], 7'h00};
             6'h05: rd_byte = "A";
             6'h06: rd_byte = "W";
             6'h07: rd_byte = "2";
@@ -120,13 +120,13 @@ module probe_top (
         endcase
     endfunction
 
-    // ---- offset PWMs: 16-bit phase counter, step 4 at 62.5 MHz = 250 MHz count rate ----
+    // ---- offset PWMs: 16-bit phase counter, step 10 at 25 MHz = 250 MHz count rate ----
     reg [15:0] pcnt;
     always @(posedge clk) begin
         if (rst) begin
             pcnt <= 16'h0000; pwm_ch1 <= 1'b0;
         end else begin
-            pcnt    <= pcnt + 16'd4;
+            pcnt    <= pcnt + 16'd10;
             pwm_ch1 <= (pcnt >= pwm1_w);
         end
     end
@@ -254,11 +254,11 @@ module probe_top (
     EFB #(
         .EFB_I2C1("DISABLED"), .EFB_I2C2("DISABLED"), .EFB_SPI("ENABLED"),
         .EFB_TC("DISABLED"), .EFB_UFM("DISABLED"),
-        .EFB_WB_CLK_FREQ("62.5"), .DEV_DENSITY("1200L"),
+        .EFB_WB_CLK_FREQ("25"), .DEV_DENSITY("1200L"),
         .SPI_MODE("SLAVE"), .SPI_LSB_FIRST("DISABLED"), .SPI_CLK_INV("DISABLED"),
         .SPI_PHASE_ADJ("DISABLED"), .SPI_SLAVE_HANDSHAKE("DISABLED"), .SPI_CLK_DIVIDER(1)
     ) efb (
-        .WBCLKI(clk), .WBRSTI(rst), .WBCYCI(wb_cyc), .WBSTBI(wb_cyc), .WBWEI(wb_we),
+        .WBCLKI(clk), .WBRSTI(1'b0), .WBCYCI(wb_cyc), .WBSTBI(wb_cyc), .WBWEI(wb_we),
         .WBADRI7(wb_adr[7]), .WBADRI6(wb_adr[6]), .WBADRI5(wb_adr[5]), .WBADRI4(wb_adr[4]),
         .WBADRI3(wb_adr[3]), .WBADRI2(wb_adr[2]), .WBADRI1(wb_adr[1]), .WBADRI0(wb_adr[0]),
         .WBDATI7(wb_dato[7]), .WBDATI6(wb_dato[6]), .WBDATI5(wb_dato[5]), .WBDATI4(wb_dato[4]),

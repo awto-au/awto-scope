@@ -28,7 +28,7 @@ module tb;
     end
   endtask
   initial begin
-    wait (dut.pll_lock); repeat (200) @(posedge dut.clk);
+    wait (!dut.rst); repeat (200) @(posedge dut.clk);
     chk(dut.efb.cr1, 8'h80, "cr1 SPE"); chk(dut.efb.cr2, 8'h20, "cr2 SDBRE");
     readreg(8'h05, 8);
     chk(rd[0], "A", "id0"); chk(rd[1], "W", "id1"); chk(rd[2], "2", "id2"); chk(rd[6], 8'h01, "idver");
