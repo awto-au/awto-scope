@@ -36,6 +36,14 @@ config AW2_LCD_DMA
             Enables DMA-backed LCD flush/fill transfers in the ILI9341 FSMC driver.
             Use on real hardware; Renode remains on polled transfers by default.
 
+config AW2_LCD_DMA_MINPX
+        int "Smallest pixel run sent by DMA; shorter runs are polled"
+        default 64
+        range 1 65535
+        depends on AW2_LCD_DMA
+        help
+            Crossover of DMA setup + IRQ CPU cost vs polled store loop (awto-2000#235).
+
 config AW2_BENCH_LOAD
     bool "Counter-thread CPU-free benches (lcd bench load, fpga bench spi); bench builds only"
 
