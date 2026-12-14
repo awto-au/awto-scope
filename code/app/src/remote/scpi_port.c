@@ -42,7 +42,7 @@ void scpi_port_init(struct scpi_port *p, void (*out)(void *arg, const char *data
 
 /* ── USB CDC ACM ─────────────────────────────────────────────────────── */
 
-#define USB_STACK_SIZE 2048
+#define USB_STACK_SIZE 1536   /* 1.25 x measured peak, awto-2000#235 */
 #define USB_PRIORITY   K_LOWEST_APPLICATION_THREAD_PRIO
 
 static const struct device *const s_cdc = DEVICE_DT_GET(DT_NODELABEL(cdc_acm_uart0));

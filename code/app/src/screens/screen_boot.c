@@ -86,9 +86,56 @@ static __maybe_unused void nav_key(uint8_t key)
     }
 }
 
+/* Shared styles: one copy in .bss instead of a heap-allocated local style per object
+ * (boot grid was the LVGL heap peak, awto-2000#235). */
+static lv_style_t st_box, st_bg_mode, st_bg_grey, st_bg_dark, st_bg_arm, st_txt_w, st_txt_b;
+
+static void styles_init(void)
+{
+    static bool done;
+    if (done) { return; }
+    done = true;
+    lv_style_init(&st_box);
+    lv_style_set_bg_opa(&st_box, LV_OPA_COVER);
+    lv_style_set_border_width(&st_box, 0);
+    lv_style_set_pad_all(&st_box, 0);
+    lv_style_set_radius(&st_box, 3);
+    lv_style_init(&st_bg_mode);
+    lv_style_set_bg_color(&st_bg_mode, lv_color_make(0x60, 0xA0, 0xD0));
+    lv_style_init(&st_bg_grey);
+    lv_style_set_bg_color(&st_bg_grey, lv_color_make(0xB0, 0xB0, 0xB0));
+    lv_style_init(&st_bg_dark);
+    lv_style_set_bg_color(&st_bg_dark, lv_color_make(0x08, 0x08, 0x08));
+    lv_style_init(&st_bg_arm);
+    lv_style_set_bg_color(&st_bg_arm, lv_color_make(0x28, 0x28, 0x28));
+    lv_style_init(&st_txt_w);
+    lv_style_set_text_color(&st_txt_w, lv_color_white());
+    lv_style_init(&st_txt_b);
+    lv_style_set_text_color(&st_txt_b, lv_color_black());
+}
+
+/* Plain box: no theme styles, shared box + background style */
+static lv_obj_t *box_create(lv_obj_t *parent, lv_style_t *bg)
+{
+    lv_obj_t *o = lv_obj_create(parent);
+    lv_obj_remove_style_all(o);
+    lv_obj_add_style(o, &st_box, LV_PART_MAIN);
+    lv_obj_add_style(o, bg, LV_PART_MAIN);
+    return o;
+}
+
+static lv_obj_t *label_create(lv_obj_t *parent, const char *txt, lv_style_t *col)
+{
+    lv_obj_t *l = lv_label_create(parent);
+    lv_label_set_text_static(l, txt);
+    lv_obj_add_style(l, col, LV_PART_MAIN);
+    return l;
+}
+
 void screen_boot_enter(void *ctx)
 {
     ARG_UNUSED(ctx);
+    styles_init();
 
     s_scr = lv_obj_create(NULL);
     lv_obj_set_style_bg_color(s_scr, lv_color_make(0x10, 0x10, 0x10), LV_PART_MAIN);
@@ -97,10 +144,7 @@ void screen_boot_enter(void *ctx)
     lv_obj_set_style_border_width(s_scr, 0, LV_PART_MAIN);
 
     /* Title */
-    lv_obj_t *title = lv_label_create(s_scr);
-    lv_label_set_text(title, "KEY TEST");
-    lv_obj_set_style_text_color(title, lv_color_white(), LV_PART_MAIN);
-    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 4);
+    lv_obj_align(label_create(s_scr, "KEY TEST", &st_txt_w), LV_ALIGN_TOP_MID, 0, 4);
 
     /* Key grid — 4 rows × 5 cols */
     int top    = 22;
@@ -129,19 +173,10 @@ void screen_boot_enter(void *ctx)
     int dpad_h  = 2 * cell_h;
     int arm_w   = dpad_w / 3;
     int arm_h   = dpad_h / 3;
-    lv_color_t dpad_bg  = lv_color_make(0x08, 0x08, 0x08);
-    lv_color_t dpad_arm = lv_color_make(0x28, 0x28, 0x28);
-    lv_color_t dpad_txt = lv_color_white();
-
     /* background square */
-    lv_obj_t *dpad_zone = lv_obj_create(s_scr);
+    lv_obj_t *dpad_zone = box_create(s_scr, &st_bg_dark);
     lv_obj_set_pos(dpad_zone, dpad_x + 1, dpad_y + 1);
     lv_obj_set_size(dpad_zone, dpad_w - 2, dpad_h - 2);
-    lv_obj_set_style_bg_color(dpad_zone, dpad_bg, LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(dpad_zone, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_radius(dpad_zone, 4, LV_PART_MAIN);
-    lv_obj_set_style_border_width(dpad_zone, 0, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(dpad_zone, 0, LV_PART_MAIN);
 
     /* Helper: create one cross-arm cell relative to dpad_zone */
     struct { int key; int x; int y; int w; int h; } arms[4] = {
@@ -152,29 +187,16 @@ void screen_boot_enter(void *ctx)
     };
     for (int i = 0; i < 4; i++) {
         int k = arms[i].key;
-        lv_obj_t *arm = lv_obj_create(dpad_zone);
+        lv_obj_t *arm = box_create(dpad_zone, &st_bg_arm);
         lv_obj_set_pos(arm, arms[i].x, arms[i].y);
         lv_obj_set_size(arm, arms[i].w - 2, arms[i].h - 2);
-        lv_obj_set_style_bg_color(arm, dpad_arm, LV_PART_MAIN);
-        lv_obj_set_style_bg_opa(arm, LV_OPA_COVER, LV_PART_MAIN);
-        lv_obj_set_style_radius(arm, 2, LV_PART_MAIN);
-        lv_obj_set_style_border_width(arm, 0, LV_PART_MAIN);
-        lv_obj_set_style_pad_all(arm, 0, LV_PART_MAIN);
-        lv_obj_t *al = lv_label_create(arm);
-        lv_label_set_text(al, key_labels[k]);
-        lv_obj_set_style_text_color(al, dpad_txt, LV_PART_MAIN);
-        lv_obj_center(al);
+        lv_obj_center(label_create(arm, key_labels[k], &st_txt_w));
         s_cells[k - 1] = arm;
     }
     /* centre dot — no key */
-    lv_obj_t *ctr = lv_obj_create(dpad_zone);
+    lv_obj_t *ctr = box_create(dpad_zone, &st_bg_arm);
     lv_obj_set_pos(ctr, (dpad_w-arm_w)/2-1, (dpad_h-arm_h)/2-1);
     lv_obj_set_size(ctr, arm_w-2, arm_h-2);
-    lv_obj_set_style_bg_color(ctr, lv_color_make(0x18,0x18,0x18), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(ctr, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_border_width(ctr, 0, LV_PART_MAIN);
-    lv_obj_set_style_radius(ctr, 8, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(ctr, 0, LV_PART_MAIN);
 
     /* All other keys as normal cells — skip the d-pad zone (rows 2-3, cols 1-2) */
     for (int r = 0; r < KP_ROWS; r++) {
@@ -183,32 +205,13 @@ void screen_boot_enter(void *ctx)
             /* skip cells covered by the d-pad cross */
             if ((r == 2 || r == 3) && (c == 1 || c == 2)) { continue; }
 
-            lv_obj_t *cell = lv_obj_create(s_scr);
+            key_group_t grp = (key <= KP_KEYS) ? s_nav[key].group : KG_GREY;
+            lv_style_t *bg = grp == KG_MODE ? &st_bg_mode : grp == KG_DPAD ? &st_bg_dark : &st_bg_grey;
+            lv_obj_t *cell = box_create(s_scr, bg);
             lv_obj_set_pos(cell, c * cell_w + 1, top + r * cell_h + 1);
             lv_obj_set_size(cell, cell_w - 2, cell_h - 2);
-
-            key_group_t grp = (key <= KP_KEYS) ? s_nav[key].group : KG_GREY;
-            lv_color_t bg_col, txt_col;
-            if (grp == KG_MODE) {
-                bg_col  = lv_color_make(0x60, 0xA0, 0xD0);
-                txt_col = lv_color_white();
-            } else if (grp == KG_DPAD) {
-                bg_col  = lv_color_make(0x08, 0x08, 0x08);
-                txt_col = lv_color_white();
-            } else {
-                bg_col  = lv_color_make(0xB0, 0xB0, 0xB0);
-                txt_col = lv_color_black();
-            }
-            lv_obj_set_style_bg_color(cell, bg_col, LV_PART_MAIN);
-            lv_obj_set_style_bg_opa(cell, LV_OPA_COVER, LV_PART_MAIN);
-            lv_obj_set_style_radius(cell, 3, LV_PART_MAIN);
-            lv_obj_set_style_border_width(cell, 0, LV_PART_MAIN);
-            lv_obj_set_style_pad_all(cell, 0, LV_PART_MAIN);
-
-            lv_obj_t *lbl = lv_label_create(cell);
-            lv_label_set_text(lbl, key_labels[key]);
-            lv_obj_set_style_text_color(lbl, txt_col, LV_PART_MAIN);
-            lv_obj_center(lbl);
+            lv_obj_center(label_create(cell, key_labels[key],
+                                       grp == KG_GREY ? &st_txt_b : &st_txt_w));
 
             s_cells[key - 1] = cell;
         }

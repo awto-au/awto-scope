@@ -71,8 +71,8 @@ config AW2_CALIBRATION
     depends on NVS
 
 config AW2_KEYPAD
-    bool "5×4 GPIO key matrix (gpio-kbd-matrix)"
-    depends on INPUT_GPIO_KBD_MATRIX
+    bool "5×4 GPIO key matrix, scanned from a k_timer (pins from DT kscan0)"
+    depends on GPIO
 
 config AW2_STOCK_DFU
     bool "Jump to the stock bootloader's USB DFU (shell: dfu, SCPI: SYST:DFU)"

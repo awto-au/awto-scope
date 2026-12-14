@@ -5,6 +5,25 @@
 #ifdef CONFIG_LVGL
 #include <lvgl.h>
 #endif
+#if defined(CONFIG_LV_Z_MEM_POOL_SYS_HEAP) && defined(CONFIG_SYS_HEAP_RUNTIME_STATS) && \
+	defined(CONFIG_SHELL)
+#include <lvgl_mem.h>
+#include <zephyr/shell/shell.h>
+
+/* `lvmem`: LVGL heap use now and peak since boot, against the pool size */
+static int cmd_lvmem(const struct shell *sh, size_t argc, char **argv)
+{
+	ARG_UNUSED(argc); ARG_UNUSED(argv);
+	struct sys_memory_stats st;
+
+	lvgl_heap_stats(&st);
+	shell_print(sh, "lvgl heap: used %u, peak %u, free %u, pool %u",
+		    (unsigned int)st.allocated_bytes, (unsigned int)st.max_allocated_bytes,
+		    (unsigned int)st.free_bytes, CONFIG_LV_Z_MEM_POOL_SIZE);
+	return 0;
+}
+SHELL_CMD_REGISTER(lvmem, NULL, "LVGL heap used/peak/free", cmd_lvmem);
+#endif
 
 LOG_MODULE_REGISTER(a2k_lvgl, LOG_LEVEL_INF);
 

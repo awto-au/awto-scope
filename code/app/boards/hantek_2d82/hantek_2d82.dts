@@ -54,23 +54,9 @@
 		};
 	};
 
-	/* 5×4 scanned key matrix = 20 keys.  All pins CONFIRMED from firmware.
-	 *
-	 * Zephyr gpio-kbd-matrix drives col-gpios as outputs (one low at a time)
-	 * and reads row-gpios as inputs.  The OEM does the opposite (rows=outputs,
-	 * cols=inputs) — so we swap here: OEM rows → col-gpios, OEM cols → row-gpios.
-	 *
-	 * OEM rows (now col-gpios, scan outputs, active-low, no pull):
-	 *   PD13  PD12  PC3  PB14  PB13
-	 * OEM cols (now row-gpios, read inputs, active-low, pull-up to detect press):
-	 *   PB6   PB5   PC6   PB12
-	 *
-	 * Physical key → (row,col) mapping CONFIRMED from vendor-firmware RE.
-	 * See docs/hantek/gpio-pinout.md, "Keypad matrix (full)" table, and
-	 * key = OEM_row*4 + OEM_col + 1, decoded from ABS_X=col-gpio-idx=OEM row,
-	 * ABS_Y=row-gpio-idx=OEM col. Pin
-	 * ordering below (col-gpios = Row1..Row5, row-gpios = ColA..ColD) has
-	 * been cross-checked against that table and is consistent. */
+	/* 5x4 key matrix, pins from stock fw_keypad_scan_matrix. col-gpios = scan outputs
+	 * (panel rows, PD13 PD12 PC3 PB14 PB13), row-gpios = read inputs with pull-up
+	 * (panel columns, PB6 PB5 PC6 PB12; PB12 leftmost). Map: docs/hantek/gpio-pinout.md. */
 	kscan0: kscan {
 		compatible = "gpio-kbd-matrix";
 		status = "okay";
@@ -83,20 +69,7 @@
 		            <&gpiob 5  (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>,
 		            <&gpioc 6  (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>,
 		            <&gpiob 12 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>;
-		no-ghostkey-check;
-		/* idle-mode defaults to "interrupt", which requires EVERY row-gpio to
-		 * arm its own EXTI line. STM32 EXTI lines are shared by pin NUMBER
-		 * across all ports (only one port can own EXTIn at a time). PB6 and
-		 * PC6 both use bit 6, so the driver's per-row interrupt-configure loop
-		 * (input_gpio_kbd_matrix.c: gpio_kbd_matrix_set_detect_mode) succeeds
-		 * on PB6 then fails with -EBUSY on PC6 — confirmed via Renode boot log
-		 * ("input_gpio_kbd_matrix: Pin 2 interrupt configuration failed: -16").
-		 * Net effect: once the matrix goes idle (100ms, poll-timeout-ms
-		 * default), only the PB6 row can wake it via interrupt — presses on
-		 * the PB5/PC6/PB12 rows would never be detected again after the first
-		 * idle timeout. "poll" mode sidesteps EXTI entirely (periodic
-		 * re-check via k_work_delayable) and needs no pin-level change. */
-		idle-mode = "poll";
+		/* pins only: a2k keypad.c scans them; the Zephyr driver is not built (CONFIG_INPUT=n) */
 	};
 
 	/* MachXO2 FPGA control lines (GPIO bit-bang, NOT FSMC). [V: heavy GPIO; ?: pins]

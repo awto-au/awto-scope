@@ -15,7 +15,7 @@ LOG_MODULE_REGISTER(scope_acq, LOG_LEVEL_INF);
 
 /* Background producer: never starves the UI (main, priority 0) or the shell. */
 #define ACQ_PRIORITY   K_LOWEST_APPLICATION_THREAD_PRIO
-#define ACQ_STACK_SIZE 1024
+#define ACQ_STACK_SIZE 512    /* 1.25 x measured peak, awto-2000#235 */
 
 /* Frozen ring, oldest first: oldest = wp + post + 2, trigger at DEPTH - post - 2
  * (rtl/scope_capture.py: trigger cycle writes 1 sample, POST writes post + 1). */

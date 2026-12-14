@@ -17,6 +17,9 @@ void a2k_screen_push(const a2k_screen_ops_t *ops, void *ctx)
         LOG_ERR("screen stack full");
         return;
     }
+    /* Only the top screen holds LVGL objects: tear down the one below first, so the
+     * heap peak is one screen, not the whole stack (20 KB pool, awto-2000#235). */
+    if (s_top >= 0 && s_stack[s_top]->on_exit) { s_stack[s_top]->on_exit(s_ctx[s_top]); }
     s_top++;
     s_stack[s_top] = ops;
     s_ctx[s_top]   = ctx;
@@ -28,6 +31,7 @@ void a2k_screen_pop(void)
     if (s_top < 0) { return; }
     if (s_stack[s_top]->on_exit) { s_stack[s_top]->on_exit(s_ctx[s_top]); }
     s_top--;
+    if (s_top >= 0 && s_stack[s_top]->on_enter) { s_stack[s_top]->on_enter(s_ctx[s_top]); }
 }
 
 void a2k_screen_key(uint8_t key)
