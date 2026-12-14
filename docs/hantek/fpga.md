@@ -281,6 +281,7 @@ The MachXO2 has three configuration storage areas:
 
 - Validity flags at `+0x2f4..+0x2f6` (one per sub-block). Layouts: [firmware-calibration.md](firmware-calibration.md).
 - The distributed V07.bin is a bitstream only; cal exists only in a calibrated unit's UFM.
+- Stock reads nothing else from the FPGA: no USERCODE, TraceID, IDCODE or other EFB registers (awto-2000#183, #185, #236 review). They are readable over SSPI before `ISC_ENABLE` if we want a board/bitstream ID.
 - To read cal without a full dump: `LSC_INIT_ADDR_UFM` (0x47 + 3 x 0x00), then `LSC_READ_UFM` (0xCA + 0x10 + 0x00 + 0x31) via SSPI.
 - Decoder for a UFM image: `vendors/hantek/2d82/scripts/ufm_cal_decode.py` (awto-2000).
 

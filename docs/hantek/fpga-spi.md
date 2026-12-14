@@ -122,23 +122,26 @@ voffset voltage itself (mechanism unconfirmed — possibly PWM on an undocumente
 `fw_fpga_ch2_voffset` @ `0x0801f766` · 2 bytes LE · same encoding as REG 0x0a
 
 ### REG 0x0e — Timebase Mode Flags
-`fw_fpga_timebase_mode` @ `0x0801f7a8` · 1 byte
+`fw_fpga_timebase_mode` @ `0x0801f7a8` · 1 byte · writer `fw_apply_ch_display_mode` (0x080104a0)
 
 | Bit | Field | Description |
 |-----|-------|-------------|
-| [5:4] | `FAST_CH_SELECT` | `0x10`=CH1-fast, `0x20`=CH2-fast, `0x00`=dual/interleaved. Writer `fw_apply_ch_display_mode` (0x080104a0) clears bits 4-5 (`flags & 0xcf`), then sets `0x10` for CH1-only + fast-rate, `0x20` for CH2-only + fast-rate, else leaves `0x00`. Only applies when `FAST_RATE=1` and the sample rate exceeds the ~200 MHz fast-rate threshold. Matches `fpga_spi.h` (FPGA_TB_FAST_CH1=0x10 / FPGA_TB_FAST_CH2=0x20). |
-| [3:2] | `ACTIVE_CH` | 0x04=CH1 only, 0x08=CH2 only, 0x0c=dual [?] |
-| [1] | `FAST_DUAL` | Fast + dual-channel interleave |
-| [0] | `FAST_RATE` | Fast sample rate mode (set when timebase index < 6) |
+| [5:4] | `FAST_CH_SELECT` | `0x10` = CH1 fast, `0x20` = CH2 fast, `0x00` = neither. Set only for single channel + `FAST_RATE`. |
+| [3] | `CH2_ON` | CH2 ADC captured. Bench-verified (awto-2000#237). |
+| [2] | `CH1_ON` | CH1 ADC captured. Bench-verified. |
+| [1] | `FAST_RATE` | Set when timebase index < 6. |
+| [0] | single channel | Single-channel (interleave) mode; untested on the bench. |
 
-Boot default: 0x04 (CH1-only active, confirmed via Renode trace).
+Ring contents by bits [3:2] (bench, stock V07): `0x0c` → even bytes CH1, odd bytes CH2; `0x08` → every byte CH2; `0x00` → constant 123.
 
 ### REG 0x0f — Timebase Divisor
-`fw_fpga_timebase_div` @ `0x0801f7e4` · 4 bytes LE (uint32)  
-`effective_sample_rate = 250_000_000 / (divisor + 1)` — the firmware adds 1 before converting to double (`fw_apply_timebase_freq`). The base rate is the interleaved ADC sample rate (**250 MSPS**; see [fpga.md](fpga.md) §"ADC capture architecture").  
-Boot default: 0x31=49 → 250 MSPS / 50 = 5.0 MS/s. Timebase index association unknown without Renode sweep (divisor table lives in SRAM 0x20001fc0, not flash).
+`fw_fpga_timebase_div` @ `0x0801f7e4` · 4 bytes LE (uint32)
 
-**All 2000-series models share the same FPGA bitstream.** Per-model bandwidth limits (2D42=40 MHz, 2D72=70 MHz, 2D82=80 MHz) are enforced by the MCU writing a higher minimum divisor — the FPGA PLL is identical across all.
+- `sample_rate = 500 MHz / (arm + 1) / (div + 1)`. `arm` = the CTRL `0x07` byte (§4), a clock pre-divider. Bench-measured (awto-2000#237, `stock_rate_probe.py`).
+- Measured bases: arm `0x03` → 125 MS/s, `0x04` → 100, `0x09` → 50, `0x31` → 10. Arm `0x01` (250 MS/s) gives inconsistent data and stock never uses it.
+- Per-timebase tables: [divisor.md](divisor.md).
+
+**All 2000-series models share the same FPGA bitstream.** Per-model bandwidth limits (2D42=40 MHz, 2D72=70 MHz, 2D82=80 MHz): mechanism unverified (see [divisor.md](divisor.md)).
 
 ### REG 0x17 — Trigger Edge / Source
 
@@ -174,8 +177,11 @@ A full firmware sweep found no writer for: **0x04, 0x05, 0x07, 0x09, 0x0b, 0x0d,
 
 ## 4. Control Registers — `0xc8` bank
 
-### CTRL REG 0x00 — Capture Arm
-`fw_fpga_arm_capture` @ `0x0801f846` · always `0x07` (ENABLE_ACQ | ARM_TRIGGER | RUN)
+### CTRL REG 0x07 — Capture Arm + Clock Pre-divider
+`fw_fpga_arm_capture(7, arm)` @ `0x0801f846` · frame `[0xc8][0x07][arm]`
+
+- `arm` = `g_timebase_fpga_arm_table[tb]`: tb 0–5 `0x03`, tb 6–9 `0x04`, tb 10+ `0x31` (live SRAM read of stock build 2021090901).
+- `arm` is the sample-clock pre-divider (see REG 0x0f). An arm byte taken from another build (`0x81`) left the ring never refilling.
 
 See [trigger.md](trigger.md) for arm/poll sequence detail.
 
@@ -341,7 +347,7 @@ After calibration: `corrected = clamp(raw − zero_offset − 0x80, 0, 0xFF)`
 | 0x18 | 4 | AWG DDS frequency word | 36–53 (DAC D0-D11), 54 (CLK) |
 | 0x1c | 2 | AWG amplitude | 36–53 (DAC bus) |
 | 0x1e | 2 | AWG duty cycle / symmetry | 36–53 (DAC bus) |
-| CTRL 0x00 | 1 | Capture arm (0x07) | 65 (ENCA), 98 (ENCB), EBR R6Cx |
+| CTRL 0x07 | 1 | Capture arm; data = clock pre-divider | 65 (ENCA), 98 (ENCB), EBR R6Cx |
 | READ 0x00 | 1 | Status BUSY bit | (readback) |
 | READ 0x01 | 2 | Ring-buffer write-pointer (arm-time baseline) | EBR ring pointer |
 | READ 0x03 | 2 | Ring-buffer end address | EBR ring pointer |
@@ -455,7 +461,7 @@ All 28 FPGA SPI transactions during emulated boot:
 | 14–16 | REG 0x02 | 0x01 | Trigger mode (3 writes) |
 | 17 | REG 0x03 | lo=0x76 ctr=0x80 hi=0x8a | DC trigger at midscale, ±10 band |
 | 18 | CTRL 0x00 | 0x07 | Arm capture |
-| 19 | REG 0x0f | 0x31 0x00 0x00 0x00 | Divisor=49 → 250 MSPS/50 = 5.0 MS/s |
+| 19 | REG 0x0f | 0x31 0x00 0x00 0x00 | Divisor 49 → 500 MHz/(arm+1)/50 |
 | 20–22 | REG 0x0e | 0x04 | (2 more writes) |
 | 23 | REG 0x06 | lo=0x00 hi=0x0c | CH1 trigger level = 0x0c00 |
 | 24 | REG 0x08 | lo=0x00 hi=0x06 | CH2 trigger level = 0x0600 |
