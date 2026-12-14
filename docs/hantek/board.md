@@ -274,11 +274,13 @@ ADC1 purpose [V], HSE = 8 MHz [V].
   scope channels. Use the DMM for *values*, the scope for *shape*.
 
 ### What the vendor firmware does (and why it's not enough)
-A **static, one-shot factory DC calibration** stored in flash:
-- `volt_cali_data[ch][range][N]` -- per-channel/range **gain** factors;
-- `bias_up/bias_dn/bias_zero[ch]` -- per-channel **offset** at high/low/zero;
-- `A_Cal_Factor`/`ACMA_Cal_Factor` -- global gain; `Serial_Number`; a manual "Cal mode
-  for DC A" wizard run once at the factory.
+A **static calibration** persisted in the MachXO2 UFM (read at every boot; STM32-flash
+fallback copies, see [firmware-calibration.md](firmware-calibration.md)):
+- `volt_cali_data[ch][range][N]` -- per-ADC-slice/range **gain** factors;
+- `bias_up/bias_dn/bias_zero` -- offset-DAC codes for +100 / -100 / 0 ADC counts per
+  channel and gain step, produced by the on-device `fw_calibrate` sweep;
+- `DCMA_Cal_Factor`/`ACMA_Cal_Factor` -- DMM current factors; `Serial_Number`; a manual
+  "Cal mode for DC A" wizard.
 This is **per-unit but static** -- calibrated at one supply condition with **no live
 Vref**, so it can't track the rail moving (the battery<->USB jump). Hence the wander.
 

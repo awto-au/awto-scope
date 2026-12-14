@@ -1,498 +1,202 @@
-
 # Calibration Data Format — 2D82AUTO Firmware
 
-> Reversed from `fw_calibrate` (0x08018c18) and related functions.  
-> All offsets in the main block are confirmed from code; gaps are marked [?].
+- Reversed from stock `fw_calibrate` (0x08018c18), `fw_fpga_write_config` (0x08016c70), `fw_fpga_config_restore` (0x08016dc8) and related functions.
+- Layouts only: no values from any unit are recorded here.
+- Runtime flow: [calibration-process.md](calibration-process.md). Registers, serial/model string, bandwidth-limiter test: [hardware-calibration.md](hardware-calibration.md).
 
 ---
 
-## Overview
-
-There are four distinct calibration data regions. Three live in STM32 internal flash,
-one exists only in RAM (written from PC via USB).
-
-| Name | Size | Flash (runtime ptr) | SRAM | Save function |
-|------|------|---------------------|------|---------------|
-| Scope cali block | 0x2f8 | `g_scope_flash_start` (ptr@`0x08019100`) | `0x080190f4` | `fw_scope_config_save_flash` |
-| Cal RAM block | 0x130 | `g_cali_flash_start` (`DAT_08016218`) | `g_cali_ram_buf` (`DAT_08016b90`) | `fw_cali_save_to_flash` |
-| Volt cal floats | 0x0ec | `g_volt_cali_flash_start` (`DAT_08016220`) | `g_volt_cali_ram_buf` (`DAT_08016228`) | (written by USB/FPGA path) |
-| USB cali table | 0x1e0 | none (RAM only) | `g_cali_table` (`DAT_08032f7c`) | none (PC recalibrates on reconnect) |
-
-Flash calibration sector: `0x0805c000` (factory slot, product-specific — usually 0xFF/erased on consumer units).
-
----
-
-## 1. Scope Calibration Block (`g_scope_cali_block`) — 0x2f8 bytes
-
-This is the primary calibration output. Written by `fw_calibrate` (on-device interactive calibration)
-and by `fw_scope_config_save_flash` which saves scope config + calibration together.
-
-### 1a. Voffset DAC calibration table — offsets 0x000..0x1df
-
-`fw_calibrate` binary-searches the FPGA vertical offset DAC (`fw_fpga_ch1/ch2_voffset`) for each
-voltage range step. It finds three DAC values per step: the value that produces ADC readings
-of 0, +100, and −100 counts. These three points define a linear transfer function for the ADC path.
-
-**Storage formula:** `g_scope_cali_block + ref_base + pass*0x50 + ch*0x28 + step*4`
-
-| Symbol | Range | Meaning |
-|--------|-------|---------|
-| `ref_base` | 0x000 / 0x0a0 / 0x140 | Zero-ref / Pos-ref (+100) / Neg-ref (−100) DAC values |
-| `pass` | 0 / 1 | Path=0: `fw_usb_gpio_init` path (AC-path cal); Path=1: `fw_scope_timebase_config_init` (DC-path cal) |
-| `ch` | 0 / 1 | CH1 / CH2 |
-| `step` | 0..9 | Gain step (10 steps = 10 V/div ranges: step 0 = lowest gain, step 9 = highest) |
-
-Each value is a **uint32** FPGA DAC word. The DAC word is split when sent over SPI:
-```c
-fw_fpga_ch1_voffset(dac & 0xff, dac >> 8 & 0xff);  // 16-bit LE pair
-```
-
-Full layout of the 0x1e0-byte table:
-
-```
-+0x000..+0x027  pass=0, ch=0 (CH1), zero-ref DAC:  uint32[10]  (step 0..9)
-+0x028..+0x04f  pass=0, ch=1 (CH2), zero-ref DAC:  uint32[10]
-+0x050..+0x077  pass=1, ch=0 (CH1), zero-ref DAC:  uint32[10]
-+0x078..+0x09f  pass=1, ch=1 (CH2), zero-ref DAC:  uint32[10]
-
-+0x0a0..+0x0c7  pass=0, ch=0 (CH1), pos-ref  DAC:  uint32[10]   (+100 ADC counts target)
-+0x0c8..+0x0ef  pass=0, ch=1 (CH2), pos-ref  DAC:  uint32[10]
-+0x0f0..+0x117  pass=1, ch=0 (CH1), pos-ref  DAC:  uint32[10]
-+0x118..+0x13f  pass=1, ch=1 (CH2), pos-ref  DAC:  uint32[10]
-
-+0x140..+0x167  pass=0, ch=0 (CH1), neg-ref  DAC:  uint32[10]   (−100 ADC counts target)
-+0x168..+0x18f  pass=0, ch=1 (CH2), neg-ref  DAC:  uint32[10]
-+0x190..+0x1b7  pass=1, ch=0 (CH1), neg-ref  DAC:  uint32[10]
-+0x1b8..+0x1df  pass=1, ch=1 (CH2), neg-ref  DAC:  uint32[10]
-```
-
-**Convergence:** binary-search stops when `|measured - target| <= threshold`, where threshold=2
-for steps 0–2 (low-gain, noisiest), threshold=0 (exact) for steps 3–9. Anti-oscillation: if
-the midpoint repeats 5 consecutive times, the search is forced to converge.
-
-**Step ordering:** `fw_calibrate` iterates steps 9 down to 0 (high gain first), but array indexing
-is step 0 = index 0, so step 9 is written to index 9 regardless.
-
-### 1b. Final zero measurements — offsets 0x1e0..0x1e7
-
-Post-calibration verification: `fw_scope_wave_process` is called at the end to measure residual
-DC offset. These are integer ADC-count readings.
-
-```
-+0x1e0  int32   CH1 final zero measurement  (ADC counts after calibration)
-+0x1e4  int32   CH2 final zero measurement
-```
-
-### 1c. Padding — offsets 0x1e8..0x1f7
-
-24 bytes. **Confirmed: no firmware code reads or writes these bytes. They are actively zeroed on every flash write cycle.**
-
-Proof from `fw_fpga_write_config` (23251):
-```c
-fw_memset_word(buf, 0x2f8, 0);   // zeros entire 0x2f8 buffer
-// sel=0: fills buf+0x000..+0x1f7  (0x1f8 bytes)
-// sel=1: fills buf+0x1f8..+0x2e3  (0xec bytes)
-// sel=2: fills buf+0x2e4..+0x2f3  (0x10 bytes)
-// +0x1e8..+0x1f7 is always left as 0x00 before write to FPGA flash
-```
-
-Proof from `fw_fpga_config_restore` (23347):
-```c
-fw_memcpy_fast(g_cali_default_buf_ptr, buf, 0x1f8);       // reads +0x000..+0x1f7
-fw_memcpy_fast(g_cali_zero_sub_buf_ptr, buf + 0x1f8, 0xec); // reads +0x1f8..+0x2e3
-fw_memcpy_fast(g_cali_gpio_nibble_ptr, buf + 0x2e4, 0x10);  // reads +0x2e4..+0x2f3
-// +0x1e8..+0x1f7 is read into buf but never distributed — silently discarded
-```
-
-**This range is not a candidate for a firmware-read capability field.** The firmware erases it to zero on every cal flash write and ignores it on read. A factory-written value here would be destroyed the first time the scope runs `fw_calibrate` or any USB cali save command that triggers `fw_fpga_write_config`.
-
-### 1d. Voltage calibration float table — offsets 0x1f8..0x2e3 (0xec bytes)
-
-Also stored separately as `g_volt_cali_ram_buf` (see §3 below). This copy at +0x1f8 is written
-by `fw_fpga_write_config(sel=1)` (memcpy from `DAT_080170f0`) and read back by `fw_fpga_config_restore`.
-
-```c
-// Storage formula (from fw_cali_volt_data_dump):
-//   base = &g_scope_cali_block[0x1f8]
-//   &entry = base + mode*0x50 + adc_ch*0x28 + step*4 + 4
-
-+0x1f8          uint32    header   (version/type tag)  [?]
-+0x1fc..+0x29b  float[2][2][10]
-                  [mode=0..1][adc_ch=0..1][step=0..9]
-+0x29c..+0x2e3  0x48 bytes  unknown / unused  [?]
-```
-
-**Dimensions confirmed from `fw_cali_capture_samples`:**
-
-| Dimension | Value | Meaning |
-|-----------|-------|---------|
-| `mode=0` | outer=0 | Single-channel interleaved (250 MSPS) — both ADC slices sampling one input |
-| `mode=1` | outer=1 | Dual-channel (125 MSPS per channel) — ADC-A=CH1, ADC-B=CH2 |
-| `adc_ch=0` | inner=0 | ADC physical channel A gain factor |
-| `adc_ch=1` | inner=1 | ADC physical channel B gain factor |
-| `step` | 0..9 | Gain step (0=lowest gain/highest V/div, 9=highest gain) |
-
-Access pattern (confirmed from code):
-- Single-ch, count=1, arg=0 (ADC-A): `volt_cal[0][0][step]` at offset 4
-- Single-ch, count=1, arg=1 (ADC-B): `volt_cal[0][1][step]` at offset 0x2c
-- Dual-ch, even sample (ADC-A = CH1): `volt_cal[1][0][step]` at offset 0x54
-- Dual-ch, odd sample  (ADC-B = CH2): `volt_cal[1][1][step]` at offset 0x7c
-
-**Physical meaning:** The AD9288 dual ADC has two independently-characterised 8-bit slices (A and B).
-In 250 MSPS interleaved mode they sample the same input on alternate clocks; their gain mismatch
-creates interleave spurs without correction. In 125 MSPS dual mode, A handles CH1 and B handles CH2.
-These float factors are per-step gain multipliers applied to raw ADC counts before display.
-
-### 1e. DMM calibration block — offsets 0x2e4..0x2f3 (0x10 bytes)
-
-Written by `fw_fpga_write_config(sel=2)` (memcpy from `g_cali_gpio_nibble_ptr` → SRAM `0x2000D268`)
-and restored by `fw_fpga_config_restore` → `fw_memcpy_fast(g_cali_gpio_nibble_ptr, buf+0x2e4, 0x10)`.
-Applied by `fw_cali_apply_ch2()` which copies 0x10 bytes from flash into the DMM CaliParam struct.
-
-**This is the DMM CaliParam calibration block** — DC/AC milliamp scaling factors for the CS7721 DMM
-chip. Previously mislabelled "AWG CH2 calibration". Written by USB cali commands:
-- sub `0x0e`: DC milliamp cal factor → `CaliParam+4` (float), sets `CaliParam[0]=1`, then `fw_fpga_write_config(2)`
-- sub `0x0f`: AC milliamp cal factor → `CaliParam+0xc` (float), sets `CaliParam[8]=1`, then `fw_fpga_write_config(2)`
-
-Debug format strings confirm: `ptr_usb_fmt_dcma_cal` (sub 0x0e), `ptr_usb_fmt_acma_cal` (sub 0x0f).
-
-```
-+0x2e4  uint32   dcma_enable    (set to 1 by USB cali cmd 0x0e)
-+0x2e8  float    DCMA_Cal_Factor  (DC milliamp calibration — uint16 pkt value / 4.5)
-+0x2ec  uint32   acma_enable    (set to 1 by USB cali cmd 0x0f)
-+0x2f0  float    ACMA_Cal_Factor  (AC milliamp calibration — uint16 pkt value / 4.5)
-```
-
-The pointer `g_awg2_param_ptr` (`DAT_08032fa0`) in the TSV was **misnamed** — it points to this same
-DMM CaliParam struct at `0x2000D268`, not to any AWG parameter block.
-
-Scaling constants (confirmed from binary):
-- `flt_usb_cali_1p0` @ `0x080329E0` = 1.0
-- `flt_usb_cali_4p5` @ `0x080329E4` = 4.5
-- Formula: `factor = uint16_from_pc / 4.5`
-
-### 1f. Validity flags — offsets 0x2f4..0x2f7
-
-```
-+0x2f4  uint8   volt_cali_valid   (set by fw_fpga_write_config(sel=1); checked by fw_cali_other_flag_get)
-+0x2f5  uint8   scope_cali_valid  (set by fw_fpga_write_config(sel=0); checked by fw_cali_zero_flag_get)
-+0x2f6  uint8   dmm_cali_valid    (set by fw_fpga_write_config(sel=2); checked by fw_cali_htx1_write_flag_get)
-+0x2f7  uint8   padding
-```
-
-`fw_fpga_write_config` sel→flag mapping (confirmed from code:23264):
-- sel=0 (DAC table): sets `+0x2f5` (scope_cali_valid)
-- sel=1 (volt floats): sets `+0x2f4` (volt_cali_valid)
-- sel=2 (AWG/misc):   sets `+0x2f6` (misc_cali_valid)
-
-**Boot sequence:** On power-up, firmware checks each flag and restores the calibration region
-if the flag is **not yet set** (`!= 1`). A unit with all flags = 1 skips restoration (cal already
-applied from flash). A unit with flags = 0 or 0xFF (erased) runs the full restore sequence from
-defaults.
-
----
-
-## 2. Cal RAM Block (`g_cali_ram_buf`) — 0x130 bytes
-
-Loaded by `fw_cali_apply_ch1()` from flash at `g_cali_flash_start`.  
-Saved by `fw_cali_save_to_flash()` (USB cali cmd 0x0c sub=6).
-
-```
-+0x000  uint8   valid_flag   (0x01 = block valid; checked by fw_cali_verify_checksum at buf[0])
-+0x001  uint8   written_flag (0x01 = data written; set by fw_cali_save_to_flash before write;
-                             checked by fw_cali_apply_ch1 at buf[1] — NOTE: apply_ch1 checks
-                             buf[1], not buf[0]; verify_checksum checks buf[0])
-                             Also first byte of GPIO nibble data (overlaps):
-                             nibble_0 = buf[1] & 0x07 | (buf[2] << 4)
-                             nibble_1 = buf[3] & 0x07 | (buf[4] << 4)
-                             nibble_2 = buf[5] & 0x07 | (buf[6] << 4)
-                             nibble_3 = buf[7] & 0x07 | (buf[8] << 4)
-                             Validated by fw_cali_gpio_nibble_validate() against 12 allowed
-                             MachXO2 FPGA status codes: 0xd7 0x50 0xb5 0xf1 0x72 0xe3 0xe7
-                             0x51 0xf7 0xf3 0x86 0x00
-+0x001..+0x008  uint8[8]   FPGA GPIO nibble bytes (packed MachXO2 status codes)
-+0x009..+0x12f  scope config state (0x127 bytes)
-```
-
-**Scope config serialisation** (written by `fw_cali_load_channel`, restored by `fw_cali_verify_checksum`):
-
-| Buf offset | Size | Source RAM | Content |
-|-----------|------|-----------|---------|
-| +0x001 | 1 | scope param cur | `fw_scope_param_get_cur()` |
-| +0x002 | 1 | scope param cur1b | `fw_scope_param_get_cur1b()` |
-| +0x004 | 0x10 | `DAT_080161e4` | scope param table A |
-| +0x014 | 0xb8 | `DAT_080161e0` | main scope param struct |
-| +0x0cc | 0x18 | `DAT_080161dc` | secondary scope param struct |
-| +0x0e4 | 0x24 | `DAT_0801620c` | scope config ext |
-| +0x108 | 0x94 | `DAT_080161d8` | primary scope config |
-| +0x152 | 0x94 | `DAT_080161d8+0x4a` | secondary scope config (overlaps above) |
-| +0x19c | 0x2a | `DAT_08016210` | scope config C |
-| +0x1c8 | 0x30 | `DAT_08016214` | scope config D |
-
-When restored (`fw_cali_verify_checksum` with ch=1/2/3), the firmware applies all hardware settings:
-timebase, coupling, frontend gain, trigger, bandwidth limit, vertical offset, backlight PWM.
-
----
-
-## 3. Voltage Cal Float Table (`g_volt_cali_ram_buf`) — 0xec bytes
-
-Loaded at boot from `g_volt_cali_flash_start` by `fw_cali_volt_data()` if `volt_cali_valid` is set.  
-Printed by `fw_cali_volt_data_dump()` as a 2×2×10 float table.
-
-```c
-// Address formula (from fw_cali_volt_data_dump decompile):
-//   &entry = g_volt_cali_ram_buf + mode*0x50 + adc_ch*0x28 + step*4 + 4
-
-+0x000          uint32    header                (version/type tag)  [?]
-+0x004..+0x02b  float[10] mode=0, adc_ch=0     ADC-A gain, interleaved single-ch mode
-+0x02c..+0x053  float[10] mode=0, adc_ch=1     ADC-B gain, interleaved single-ch mode
-+0x054..+0x07b  float[10] mode=1, adc_ch=0     ADC-A gain, dual-ch mode (CH1)
-+0x07c..+0x0a3  float[10] mode=1, adc_ch=1     ADC-B gain, dual-ch mode (CH2)
-+0x0a4..+0x0eb  0x48 bytes   unknown / unused  [?]
-```
-
-This is a mirror of the float table embedded in `g_scope_cali_block+0x1f8`.
-See §1d for the confirmed meaning of `mode` and `adc_ch`.
-
----
-
-## 4. USB Calibration Table (`g_cali_table`) — 0x1e0 bytes
-
-RAM only. Written from PC calibration software via USB cmd 0x0b (sub codes 1–6).
-Not persisted to flash independently; PC tool must resend on reconnect.
-
-Stored at SRAM `0x08032f7c` (aliased via `g_usb_cali_databuf_ptr` at `0x080329A0`).
-
-The struct fields are confirmed from `fw_usb_cali_read_handler` format strings (`ptr_usb_fmt_bias_*`):
-```
-CaliResult.bias_up  [ch=0..1][volt_range=0..9][step=0..9]   — DAC that yields +100 ADC counts
-CaliResult.bias_dn  [ch=0..1][volt_range=0..9][step=0..9]   — DAC that yields −100 ADC counts
-CaliResult.bias_zero[ch=0..1][volt_range=0..9][step=0..9]   — DAC that yields 0 ADC counts
-```
-
-```c
-// Address formula:
-//   &entry = g_cali_table + band_offset + ch*0x28 + step*4
-
-int32_t g_cali_table[6_bands × 2_ch × 10_steps];   // 0x1e0 = 480 bytes
-```
-
-| USB sub code | Band offset | Band name |
-|-------------|-------------|-----------|
-| 0x05 | +0x000 | DC 1× probe |
-| 0x06 | +0x050 | DC 10× probe |
-| 0x01 | +0x0a0 | AC low freq |
-| 0x02 | +0x0f0 | AC mid freq |
-| 0x03 | +0x140 | AC high freq 1 |
-| 0x04 | +0x190 | AC high freq 2 |
-
-Each entry is int32. Read back by USB cmd 0x0b readback path (returns as int16 — low 16 bits only).
-
-**Note:** The band names (AC low/mid/high-1/high-2) likely correspond to frequency ranges for
-the gain-error correction vs frequency. The exact frequency breakpoints are not yet determined. [?]
-
----
-
-## 5. DMM Calibration Parameters
-
-The DMM has its own calibration parameter struct at SRAM `0x2000D268` (pointed to by
-`g_dmm_cali_param_ptr` @ `0x0802AD04`). Printed by `fw_dmm_screen_refresh` and read back
-by `fw_usb_cali_read_handler`.
-
-Confirmed field names from format strings:
-```
-CaliParam.A_Cal_Factor     float   — DC current (A) calibration scaling factor
-CaliParam.DCMA_Cal_Factor  float   — DC milliamp calibration scaling factor
-CaliParam.ACMA_Cal_Factor  float   — AC milliamp calibration scaling factor
-```
-Written via USB cali commands; the exact struct layout and flash save address are not yet determined. [?]
-
-**Serial number:** `CaliParam.Serial_Number` is a **separate 32-byte field** stored in
-`g_serial_number_buf` (RAM `0x08032f74`). It is written by USB cali sub-cmd `0x09`
-(`fw_usb_cali_write_handler`, pkt byte[4]=`\t`):
-```c
-fw_memcpy_fast(g_serial_number_buf, pkt + 5, 0x20);   // 32 bytes from PC
-fw_fpga_write_config(1);                               // → MachXO2 FPGA flash (volt-cal block)
-```
-The serial number is stored in **MachXO2 FPGA flash** (embedded in the volt-cal block),
-not in STM32 internal flash. It is read back via the same sub-cmd in `fw_usb_cali_read_handler`.
-
----
-
-## 6. DDS Calibration Values
-
-The `fw_usb_cali_write_handler` contains the format string
-`"dds_horiz_cali_data = %f, dds_cali_data = %f\r\n"` (`ptr_usb_fmt_dds_cal` @ `0x08032F6C`),
-indicating two DDS-related calibration floats:
-
-- `dds_horiz_cali_data` — horizontal (timebase) calibration factor for the DDS path
-- `dds_cali_data` — DDS vertical/amplitude calibration factor
-
-These are printed after the scope vertical calibration data in the cali read-back sequence.
-Their storage location (flash offset or SRAM address) is not yet determined. [?]
-
----
-
-## PC calibration tool vs on-device: who writes what
-
-This maps `HTHardDll.dll` exported functions to cal block fields.
-
-| HTHardDll export | USB pkt (class=3) | Sub-cmd | Target | Notes |
+## Where calibration is stored
+
+- **Primary store: the MachXO2 FPGA's UFM** (User Flash Memory, non-volatile block inside the FPGA).
+  - Read at every boot over SSPI (CS = PB4) by `fw_fpga_config_restore`: `0x74 08` enable, busy poll, `0x47` LSC_INIT_ADDR_UFM, `0xCA` LSC_READ_UFM x 0x31 pages (16 B each), `0x26` disable.
+  - Written by `fw_fpga_write_config(sel)`: read all 0x31 pages, patch one sub-block, `0x0E` ISC_ERASE with mask `0x08` (UFM only), `0x47`, then 0x30 x `0xC9` page program (`fw_machxo2_prog_ufm_page`, 768 B).
+  - The bitstream (config flash) is never touched by either path.
+  - No FPGA fitted (no daughterboard): the SSPI reads return no data (flags observed 0xFF on a bench unit, gain floats NaN), so all flags are != 1 and stock falls back to the MCU-flash copies below.
+- **MCU flash (STM32F103 internal) holds fallback copies**, used only when the UFM validity flag for that sub-block is not 1.
+- Sub-block map (UFM offset = offset in the 0x2f8 RAM image `g_cali_main_struct_ptr`, SRAM `0x2000BA5C`):
+
+| Sub-block | UFM range | SRAM destination | MCU-flash copy | MCU-flash writer |
 |---|---|---|---|---|
-| `dsoZeroCali` (write) | dir=0, sub=`0x0b` | 0x0b | `g_cali_table` RAM only (§4) | Chunked 0x28B/pkt; 6 bands × 2ch × 10 steps; not persisted — PC resends on reconnect |
-| `dsoWriteDeviceCali` case 0 | dir=0, sub=`0x06` | 0x06 | `g_cali_ram_buf` (§2) → flash via `fw_cali_save_to_flash` | 8×int16 cal factors |
-| `dsoWriteDeviceCali` case 1 | dir=0, sub=`0x07` | 0x07 | `g_scope_cali_block+0x2e8` via `fw_fpga_write_config(2)` | AWG freq cal (int16 pair + sign) |
-| `dsoWriteDeviceCali` case 2 | dir=0, sub=`0x08` | 0x08 | `g_cali_ram_buf` region | Scope cal factor (1×int16) |
-| `dsoWriteDeviceCali` case 3 | dir=0, sub=`0x0e` | 0x0e | `g_scope_cali_block+0x2e8` (=`g_dmm_cali_param_ptr+4`, DCMA_Cal_Factor) via `fw_fpga_write_config(2)` | DMM DC milliamp cal factor (1×int16) — CORRECTED GH #158, was mislabelled "AWG2 offset cal" at wrong offset +0x2f0 (that offset is actually ACMA_Cal_Factor, written by sub 0x0f) |
-| `dsoDeviceSN` (write) | dir=0, sub=`0x09` | 0x09 | `g_serial_number_buf` RAM only | 32-byte SN string; `fw_fpga_write_config(1)` then re-flushes volt cal floats (not SN) |
-| `dsoGetDeviceCali` (ch=1) | dir=1, sub=`0x0d` | 0x0d | readback | Returns 2×float (scaled ×0.0001) |
-| `dsoGetDeviceCali` (ch=2) | dir=1, sub=`0x0e` | 0x0e | readback | Returns 2×float (scaled ×1/1024) |
+| Scope DAC cal (`g_scope_cali_block`) | `0x000..0x1f7` | `0x2000BF78` | `0x0806F000..0x0806F7FF`, 0x1f8 B | `fw_scope_config_save_flash` (0x08018a6a) |
+| Volt cal (gain floats, DDS, serial) | `0x1f8..0x2e3` | `0x2000CCC0` | `0x08059800`, 0xec B | none found: read-only fallback |
+| DMM current factors | `0x2e4..0x2f3` | `0x2000D268` | `0x0806A000`, 0x10 B | none found: read-only fallback |
+| Validity flags | `0x2f4..0x2f6` | `g_cali_main_struct_ptr` only | n/a | n/a |
 
-**Fields the PC calibration tool never writes:**
+- `fw_fpga_write_config` is read-modify-write: it memsets the image, reads all 0x31 UFM pages back over it, then replaces only the selected sub-block (full 0x1f8 / 0xec / 0x10 B, including internal gaps) and its flag. Other sub-blocks and `+0x2f7` round-trip unchanged.
+- Nothing writes the MCU-flash volt/DMM copies. They hold whatever was programmed externally (erased 0xFF on units that never had them).
+- Unrelated to calibration: `g_cali_ram_buf` (0x130 B at MCU flash `0x0805C800`, section 2) and the three scope-state slots (section 6).
 
-| Cal block offset | Content | Why PC never writes it |
+---
+
+## 1. Scope DAC calibration block (`g_scope_cali_block`) — 0x1f8 bytes
+
+- Written by `fw_calibrate` (UFM via `fw_fpga_write_config(0)`, then MCU flash via `fw_scope_config_save_flash`).
+- Also written by USB cal write cmd `0x0b` (section 4); sub 6 additionally calls `fw_scope_config_save_flash`.
+- Shared SRAM buffer: `g_scope_cali_block`, `g_cali_table` and `g_volt_cali_table_ptr` all resolve to `0x2000BF78`.
+
+### 1a. Vertical-offset DAC table, `+0x000..+0x1df`
+
+- `fw_calibrate` binary-searches the FPGA vertical-offset DAC (REG 0x0a CH1 / 0x0c CH2) per gain step for three ADC targets: 0, +100, -100 counts.
+- int32 entry address: `mode*0x50 + ch*0x28 + step*4 + ref_base`.
+
+| Field | Values |
+|---|---|
+| `mode` | 0 = single-channel, 1 = dual-channel (= active channels - 1, as indexed by `fw_scope_ch1_voffset_apply` / `fw_apply_ch2_position`) |
+| `ch` | 0 = CH1, 1 = CH2 |
+| `step` | 0..9 gain step (V/div index, 10 steps) |
+| `ref_base` | `0x000` zero (ADC code 128), `0x0a0` +100 counts, `0x140` -100 counts |
+
+- `fw_calibrate` phases are single/dual channel, not AC/DC; coupling is forced DC for the whole routine.
+- DAC word is 16-bit offset-binary (`0x8000` = 0 V); sent as `lo = dac & 0xff`, `hi = dac >> 8`.
+- Consumer: `fw_scope_ch1_voffset_apply` (0x080108ec) / `fw_apply_ch2_position` (0x08010b40) interpolate linearly between the three codes using the position in ADC counts.
+
+### 1b. Ground levels and gaps
+
+- `+0x1e0` int32 CH1 GND level, `+0x1e4` int32 CH2 GND level: ADC counts measured at the end of `fw_calibrate`.
+- `+0x1e8+ch` (byte) and `+0x1ec+ch*4` (int) are per-channel interleave phase flag / delta, read by `fw_fpga_capture_process` via `g_cali_interleave_tbl_ptr`.
+- `+0x1f4` (500) != 1 at boot triggers `fw_scope_cali_block_clear`, which clears `+0x1e8..+0x1f0` and `+0x1f4`.
+- Whether these bytes are written back by any normal save is not traced; they are part of the sel=0 copy, so they persist across UFM rewrites unless cleared.
+
+---
+
+## 2. Volt-cal block (`g_volt_cali_ram_buf`) — 0xec bytes at SRAM `0x2000CCC0`
+
+- UFM `+0x1f8`, MCU-flash fallback `0x08059800` (loaded by `fw_cali_volt_data_dump` when flag `+0x2f4` != 1).
+- Gain table address: `base + mode*0x50 + adc*0x28 + step*4 + 4` (`mode` as in 1a, `adc` 0 = ADC-A, 1 = ADC-B).
+
+```
++0x000  u8      validity byte; != 1 at boot -> fw_volt_cali_float_table_init (all gains = 1.0)
++0x004  float[2][2][10]   per-slice gain, mode x adc x step   (to +0x0a3)
++0x0a4  flag byte (!= 1 -> fw_awg_reset_state)
++0x0a8  DDS vertical cal float,   written by USB cal sub 7
++0x0ac  DDS horizontal cal float, written by USB cal sub 7
++0x0b0  flag byte (!= 1 -> fw_volt_cali_table_tail_set)
++0x0b4  current-shunt cal float,  written by USB cal sub 8
++0x0b8  char[32]  unit serial string (also selects the model name, see hardware-calibration.md)
+```
+
+- Gain use (`fw_acq_read_correct_samples`, 0x0801e314): `scaled = (raw - voffset_baseline - 0x80) * gain[mode][adc][step]`; corrects AD9288 slice mismatch.
+- Access by case: single-channel ADC-A `+4`, ADC-B `+0x2c`; dual-channel CH1 (A) `+0x54`, CH2 (B) `+0x7c`.
+- Offsets `+0x0a4..+0x0b7` come from the USB write handler (`g_usb_cali_wave_ptr` = this block) and the post-load flag checks; the `+0x0a4` / `+0x0b0` flag roles are from `g_cali_flag_block` and are not traced further.
+
+---
+
+## 3. DMM calibration block — 0x10 bytes at SRAM `0x2000D268` (`g_dmm_cali_param_ptr`)
+
+- UFM `+0x2e4`, MCU-flash fallback `0x0806A000` (`fw_cali_apply_ch2`, which is a plain 16-byte copy and does not touch scope CH2 or the FPGA).
+
+```
++0x00  u32    dcma_enable      (set by USB cal sub 0x0e)
++0x04  float  DCMA_Cal_Factor  (DC milliamp; packet u16 scaled by 1/4.5)
++0x08  u32    acma_enable      (set by USB cal sub 0x0f)
++0x0c  float  ACMA_Cal_Factor  (AC milliamp; packet u16 scaled by 1/4.5)
+```
+
+- Both write via `fw_fpga_write_config(2)`.
+- After load, if an enable word is not 1 or its factor is NaN / out of range, the factor is reset to 1.0 (checked in `fw_app_main`).
+
+---
+
+## 4. Validity flags — `g_cali_main_struct_ptr + 0x2f4..0x2f6`
+
+| Flag | Set by | Getter | Boot action when != 1 |
+|---|---|---|---|
+| `+0x2f4` volt | `fw_fpga_write_config(1)` | `fw_cali_other_flag_get` | `fw_cali_volt_data_dump`: copy 0xec B from MCU flash `0x08059800` |
+| `+0x2f5` scope | `fw_fpga_write_config(0)` | `fw_cali_zero_flag_get` | `fw_scope_config_load_flash`: copy 0x1f8 B from MCU flash `0x0806F000` |
+| `+0x2f6` DMM | `fw_fpga_write_config(2)` | `fw_cali_htx1_flag_get` | `fw_cali_apply_ch2`: copy 0x10 B from MCU flash `0x0806A000` |
+
+- The flags live only in the UFM image buffer (not in SRAM `0x2000BF78`).
+- With no FPGA all three flags are != 1, so all three fallbacks run and load whatever MCU flash holds (erased flash is 0xFF bytes, i.e. float NaN gains).
+
+---
+
+## 5. USB calibration protocol (bank `0x03`)
+
+Write side, `fw_usb_cali_write_handler` (0x08031c40), selector byte[4]:
+
+| Sub | Target | Persistence |
 |---|---|---|
-| `+0x000..+0x1df` | Voffset DAC binary-search table (120×uint32) | Written only by `fw_calibrate` on-device binary search |
-| `+0x1e0..+0x1e7` | Final zero ADC-count measurements | Written only by `fw_calibrate` at end of cal sequence |
-| `+0x1e8..+0x1f7` | **Unknown 24 bytes** | No writer identified anywhere — factory-only candidate |
-| `+0x2f4..+0x2f6` | Validity flags | Set to 1 by `fw_calibrate` only; PC cannot set them |
+| `0x06` | volt-cal gain floats `+0x04..` (int16 fields scaled to float; scale constants unresolved), sets `+0x00` = 1 | `fw_fpga_write_config(1)` (UFM) |
+| `0x07` | DDS cal `+0xa8` / `+0xac` | `fw_fpga_write_config(1)` |
+| `0x08` | current-shunt cal `+0xb4` | none seen |
+| `0x09` | 32-byte serial to `+0xb8` | `fw_fpga_write_config(1)` |
+| `0x0b`, [5]=1..6 | DAC table (`g_scope_cali_block`, below) | sub 6 only: `fw_scope_config_save_flash` (MCU flash); no UFM write |
+| `0x0c`, [5]=n | 7-slot name table (`g_cali_ram_buf`, section 6) | n = 6: `fw_cali_save_to_flash` (MCU flash) |
+| `0x0e` / `0x0f` | DMM DCMA / ACMA factor | `fw_fpga_write_config(2)` |
 
-The volt cal floats (`+0x1f8..+0x2e3`) are set by `fw_fpga_write_config(sel=1)` from `g_volt_cali_ram_buf` — the PC triggers the flush via sub-cmd 0x09 (SN write) but cannot set the float values directly.
+- Sub `0x0b` band n writes int32 entries at `ref_base + mode*0x50 + ch*0x28 + step*4`:
 
----
+| [5] | Region | Meaning |
+|---|---|---|
+| 1 | `+0x0a0` | +100 code, single-channel |
+| 2 | `+0x0f0` | +100 code, dual-channel |
+| 3 | `+0x140` | -100 code, single-channel |
+| 4 | `+0x190` | -100 code, dual-channel |
+| 5 | `+0x000` | zero code, single-channel |
+| 6 | `+0x050` | zero code, dual-channel |
 
-## Boot calibration restoration sequence
-
-```
-fw_cali_apply_ch1()
-  → fw_flash_memcpy(g_cali_flash_start, 0x130, g_cali_ram_buf)
-  → check buf[1] == 0x01 (dirty flag = written flag)
-
-fw_cali_other_flag_get()
-  → if g_scope_cali_block[+0x2f4] != 1: fw_cali_volt_data() → load volt cal floats from flash
-
-fw_cali_zero_flag_get()
-  → if g_scope_cali_block[+0x2f5] != 1: fw_scope_ch1_display_init() → restore scope config
-
-fw_cali_htx1_write_flag_get()
-  → if g_scope_cali_block[+0x2f6] != 1: fw_cali_apply_ch2() → restore misc 0x10-byte block
-
-fw_cali_verify_checksum(ch=3)
-  → verify g_cali_ram_buf[+0] == 0x01; if not → factory defaults applied
-  → if valid: restore all scope hardware settings from serialised state
-```
+- Older notes call these "DC_1x / DC_10x / AC_low / AC_mid / AC_hi1 / AC_hi2" bands: the offsets match the DAC table of section 1a, not probe or frequency bands.
+- Read side, `fw_usb_cali_read_handler` (0x08032a00): handled selectors 0, 1 (UID), 6, 7, 9 (serial), 0xa (version), 0xb (table by band, low 16 bits), 0xc (FPGA ident). Selectors 2..5, 0xd..0xf have no case.
+- `fw_usb_cali_write_handler` `0x0c` indexes the name table by an unchecked packet byte (slots 0..6 exist): see the bug note in the TSV.
 
 ---
 
-## On-device calibration procedure (`fw_calibrate`)
+## 6. MCU-flash blocks that are not UFM calibration
 
-Called when user selects the calibrate menu (scope param = 4 + F4 key press). Corrected
-2026-07-14 (GH#180): this device has no rotary encoder — physical keypad only, see
-`gpio-pinout.md`. The function that reads this key press was `fw_encoder_step_read`,
-renamed `fw_keypad_code_read`.
+### `g_cali_ram_buf` — 0x130 bytes, SRAM `0x2000CB90`, MCU flash `0x0805C800..0x0805CFFF`
 
-**What the user must prepare:** inputs near 0 V (short CH1/CH2 to GND, or use the scope's
-own GND-coupling). The firmware gives no visual instruction to do this — it runs silently.
+- Layout is a 7-slot name table = `g_cali_name_table` = `g_acq_config2_ptr`: 0x18 header + 7 x 0x28 = 0x130.
 
-**What the firmware does:**
-1. Sets `g_cali_busy_flag = 1` → suppresses waveform overlay.
-2. Enables HF-reject, DC coupling on both channels.
-3. Outer loop: pass=0 (`fw_usb_gpio_init` = AC-path) then pass=1 (`fw_scope_timebase_config_init` = DC-path).
-4. For each pass × channel × gain step (10 steps × 2 ch × 2 pass = 40 sweeps):
-   - Sets FPGA gain via `fw_apply_ch_frontend`.
-   - Binary-searches `fw_fpga_ch1/ch2_voffset` DAC for ADC output = +100 counts → saves to +0x0a0 slot.
-   - Binary-searches for ADC output = −100 counts → saves to +0x140 slot.
-   - Binary-searches for ADC output = 0 counts → saves to +0x000 slot.
-5. On completion: `fw_fpga_write_config(0)` + `fw_scope_config_save_flash()` → flushes 0x2f8 bytes to flash.
-6. LCD: "Calibration OK" or fail glyph. Waits for a key press.
-7. `fw_cali_setup_scope()` → restores pre-calibration scope state, clears busy flag.
+```
++0x00        u8   (header)
++0x01        u8   written flag (set to 1 by fw_cali_save_to_flash)
++0x02+n      u8   slot n type flag            (n = 0..6)
++0x0a+n*2    u16  slot n x offset
++0x18+n*0x28 char[0x28]  slot n name string
+```
 
-**Result:** 120 DAC values stored (12 arrays × 10 steps). Two samples define gain;
-three samples define gain + offset per gain step per channel per path.
+- Boot: `fw_cali_apply_ch1` (0x08016138) copies 0x130 B from flash and returns -1 if `+1` != 1; `fw_app_main` then calls `fw_acq_config2_init(-1)` to reset the table.
+- Save: `fw_cali_save_to_flash` (0x0801611a), triggered by USB cal `0x0c` slot 6 and by `g_cali_dirty` in the main loop.
+- It carries labels, not ADC gain or offset factors, and neither `fw_cali_apply_ch1` nor `fw_cali_apply_ch2` writes any FPGA register.
 
-**Convergence thresholds (confirmed from code):**
-- Steps 0–2 (lowest gain / noisiest): threshold = 2 counts  
-- Steps 3–9 (higher gain): threshold = 0 (exact match required)  
-- Anti-oscillation: if `midpoint` repeats 5× consecutively → force converge (avoids infinite hunting)
+### Scope-state slots (`fw_cali_save_channel` / `fw_cali_verify_checksum`)
 
-**Abort:** If the key read returns 3 (physical F3, back/abort) during any binary-search → `fw_cali_setup_scope()` and return immediately (no flash write).
+- Three MCU-flash sectors each hold a 0x1f8-byte serialised scope-state record (not `g_scope_cali_block`): sector 1 `0x0806A800`, sector 2 `0x0806B000`, sector 3 `0x0806B800`.
+- Save: `fw_cali_save_channel(ch)` writes `[+0] = 1` valid, `[+1]`/`[+2]` current parameter indices, then the scope parameter structs (header 0x10, main params 0xb8, zero-ref 0x18, trigger sub 0x24, ADC-main 0x94 x2 with 0x4a overlap, misc 0x2a, extra 0x30).
+- Restore: `fw_cali_verify_checksum(ch)` returns -1 if `[+0]` != 1; otherwise copies the blocks back and re-applies timebase, coupling, bandwidth limit, voffset, trigger, sweep, capture mode, backlight.
+- Slot 3 is the boot-restored one; an invalid slot 3 triggers the factory-default setup path in `fw_app_main`.
 
 ---
 
-## ADC sample calibration pipeline (`fw_cali_capture_samples`)
+## 7. On-device calibration (`fw_calibrate`)
 
-This is the per-sample pipeline that converts raw 8-bit ADC bytes from SPI into calibrated
-display-pixel values. Called by both the acquisition path and the calibration sequence.
+- Entered from the calibrate menu (scope parameter 4); keypad only, no rotary encoder (see `gpio-pinout.md`).
+- Inputs must be near 0 V; the firmware shows no instruction.
 
-```
-raw_byte = fw_spi_sendrecv(0xff)
-if invert_flag: raw_byte = 0xff - raw_byte        // polarity flip per channel
+1. Save gain steps and timebase, set `g_cali_busy_flag`, enable HF-reject, DC coupling on both channels.
+2. For `cal_phase` 0 (single-channel) and 1 (dual-channel), each channel, each step 9..0 (skipped if the channel is off):
+   - set gain via `fw_apply_ch_frontend`;
+   - binary-search the voffset DAC for +100, -100, 0 ADC counts, storing each converged midpoint per section 1a.
+3. Convergence: tolerance 2 counts for steps 0-2, 0 for steps 3-9; a midpoint repeating 5 times forces convergence.
+4. End: capture CH1/CH2 GND levels to `+0x1e0/+0x1e4`, `fw_fpga_write_config(0)` (UFM), `fw_scope_config_save_flash()` (MCU flash), result screen, wait for a key.
+5. `fw_cali_setup_scope()` restores the pre-calibration state and clears the busy flag.
 
-scaled_int = (raw_byte - voffset_baseline - 0x80) * volt_cali_float[mode][adc_ch][step]
-
-if interleave_mode == 2:                           // 250 MSPS interleaved path only
-    scaled_int *= interleave_ratio[ch]             // ratio = vol_cali[ref_step]/volt_cali[cur_step]
-
-final_int = voffset_baseline + 0x80 + scaled_int
-
-// Interleave-skew correction (per-sample phase-aware delta, applied on alternate samples)
-if timebase_step < 7:                              // only at high sample rates
-    if sample_parity matches interleave_phase_flag[ch]:
-        if fw_scope_param_tbl_a(ch)==0: final_int += interleave_delta[ch]
-        else:                           final_int -= interleave_delta[ch]
-
-final_int = clamp(final_int, 0, 255)
-channel_buf[sample_idx] = final_int
-```
-
-**Interleave phase/delta** are computed by `fw_cali_ch_balance_check`: the firmware reads
-`count` SPI bytes, averages even-indexed vs odd-indexed samples separately, applies the
-volt-cal gain factor, then compares each to the stored voffset. The closer-to-zero average
-is declared the "reference" phase; its delta from the other is stored as `interleave_delta[ch]`.
-
-**The cal header struct** (`g_cali_hdr2_ptr` / `g_render_cali_hdr_ptr` @ 0x2000D258):
-```
-+0  uint8   (unused)
-+2  uint8   cal_bypass_flag   (0=apply volt-cal, 1=passthrough/raw)
-+4  uint8   ADC-A ref step index
-+5  uint8   ADC-B ref step index
-+8  int16   CH1 voffset_baseline (ADC count at zero input for step in use)
-+10 int16   CH2 voffset_baseline
-```
+- Abort: key code 3 during the search restores the scope and returns with no write.
 
 ---
 
-## Scope-state flash slots (`fw_cali_load_channel` / `fw_cali_verify_checksum`)
+## 8. ADC sample correction (`fw_acq_read_correct_samples`)
 
-Three flash sectors (sector1=0x0806A800..AFFF, sector2=0x0806B000..B7FF, sector3=0x0806B800..BFFF)
-each hold a 0x1f8-byte serialised scope-config record (not the same as `g_scope_cali_block`).
+```
+raw = spi byte (0xff - raw if channel inverted)
+scaled = (raw - voffset_baseline - 0x80) * gain[mode][adc][step]
+if interleaved:  scaled *= interleave_ratio[ch]    # ratio from two gain steps
+final = voffset_baseline + 0x80 + scaled
+if timebase_step < 7 and sample parity matches interleave_phase[ch]:
+    final +/-= interleave_delta[ch]                # sign from fw_scope_param_tbl_a(ch)
+final = clamp(final, 0, 255)
+```
 
-**Serialised block layout (0x1f8 bytes):**
-
-| Buf offset | Size | RAM source | Content |
-|-----------|------|-----------|---------|
-| +0x000 | 1 | literal | `0x01` valid flag |
-| +0x001 | 1 | `fw_scope_param_get_cur()` | current scope param index |
-| +0x002 | 1 | `fw_scope_param_get_cur1b()` | secondary param index |
-| +0x004 | 0x10 | `g_cali_hdr_ptr` (0x2000D258) | cal header (see above) |
-| +0x014 | 0xb8 | `g_cali_volt_table_ptr` (0x2000CDAC) | main scope param struct |
-| +0x0cc | 0x18 | `g_cali_zero_ref_ptr` (0x2000D128) | zero-ref sub struct |
-| +0x0e4 | 0x24 | `g_cali_trig_sub_ptr` (0x2000D06C) | trigger sub struct |
-| +0x108 | 0x94 | `g_cali_adc_main_ptr` (0x2000CE64) | primary scope config |
-| +0x152 | 0x94 | `g_cali_adc_main_ptr + 0x4a` | secondary scope config (overlap) |
-| +0x19c | 0x2a | `g_cali_misc_sub_ptr` (0x2000D040) | misc sub struct |
-| +0x1c8 | 0x30 | `g_cali_extra2_sub_ptr` (0x2000D010) | extra sub struct |
-
-On restore (`fw_cali_verify_checksum`), if `[+0]==0x01`, the firmware copies all blocks
-back to their RAM locations and applies: timebase, coupling, BWL, voffset, trigger coupling,
-HF-reject, sweep, trigger band, capture mode, backlight PWM. A special case protects the
-low byte of `g_cali_volt_table_ptr[+0xe]` (a calibration sub-index) when restoring from
-ch!=3 (user-saved slots).
-
----
-
-## Factory flash slot (0x0805c000)
-
-16 bytes are read by `0x08014ac4` in the 2D72 firmware → SRAM `0x2000cb9c`.
-On the known consumer SWD dump this region is fully erased (0xFF).
-Format and content unknown — likely factory trim/serial-number data loaded by QA tools. [?]
+- `interleave_phase` / `interleave_delta` come from `fw_cali_ch_balance_check`: average even vs odd samples separately, the closer-to-zero phase is the reference.
+- Cal header struct (`0x2000D258`): `+2` bypass flag (1 = raw passthrough), `+4/+5` ADC-A/B reference step, `+8/+10` CH1/CH2 voffset baseline (int16).

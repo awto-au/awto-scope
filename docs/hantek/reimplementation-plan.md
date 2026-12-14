@@ -271,27 +271,24 @@ int  awg_arb_upload(int slot, const uint16_t *samples, size_t count);
 ### `cal_api.h`
 
 ```c
-// Calibration table — confirmed structure from firmware analysis of g_cali_table / g_scope_cali_block
-// Flash @ 0x0803fc00 (original) — use equivalent page on new target
-// 6 frequency bands × 2 channels × 10 V/div steps × 4 bytes = 480 bytes + 2-byte header + padding
+// Offset-DAC calibration table — confirmed structure from firmware analysis of g_scope_cali_block
+// Stock storage: MachXO2 UFM image bytes 0x000..0x1f7 (fallback copy in STM32 flash 0x0806F000);
+// choose an equivalent store on the new target.
+// 3 reference codes x 2 modes x 2 channels x 10 V/div steps x 4 bytes = 480 bytes
 //
-// Band indices (0–5):
-//   0 = DC_1x    (DC-coupled, 1× relay position)
-//   1 = DC_10x   (DC-coupled, 10× relay position)
-//   2 = AC_low   (AC-coupled, low frequency band)
-//   3 = AC_mid   (AC-coupled, mid frequency band)
-//   4 = AC_hi1   (AC-coupled, high band 1)
-//   5 = AC_hi2   (AC-coupled, high band 2)
+// ref index (byte offset ref*0xa0):  0 = zero (ADC code 128), 1 = +100 counts, 2 = -100 counts
+// mode: 0 = single-channel, 1 = dual-channel (active channels - 1)
 //
-// Each entry is an int32 gain coefficient (signed fixed-point, applied as DAC offset to FPGA REG 0x0a/0x0c)
-#define CAL_BANDS    6
+// Each entry is a uint32 16-bit offset-DAC code written to FPGA REG 0x0a/0x0c (0x8000 = 0 V);
+// the live code is interpolated between the three reference codes by the position in ADC counts.
+#define CAL_REFS     3
+#define CAL_MODES    2
 #define CAL_CHANNELS 2
 #define CAL_STEPS   10
 
 typedef struct {
-    uint8_t  valid;                                  // 0x01 = valid
-    uint8_t  dirty;                                  // set before flash write
-    int32_t  gain[CAL_BANDS][CAL_CHANNELS][CAL_STEPS];
+    uint32_t dac[CAL_REFS][CAL_MODES][CAL_CHANNELS][CAL_STEPS];   // +0x000: zero, +0x0a0: +100, +0x140: -100
+    int32_t  gnd[CAL_CHANNELS];                                   // +0x1e0: CH1/CH2 GND level after cal
 } cal_table_t;
 
 int  cal_load(void);   // load from flash, returns 0 on success
@@ -560,7 +557,7 @@ TBASE / VOLT / TRIG keys repurposed in AWG mode (frequency / amplitude / offset 
 
 ## Calibration data (Phase 1: load-only)
 
-Phase 1 loads the factory calibration page from flash at startup and applies it via `cal_apply()`. No user-facing calibration UI in Phase 1. The cal table format matches the original firmware's `CaliParam` layout (derived from `fw_cali_voltscale_auto` and `fw_cali_voltscale_reset` in named.c) so the factory-calibrated device boots with correct readings.
+Phase 1 loads the factory calibration image at startup and applies it via `cal_apply()`. No user-facing calibration UI in Phase 1. Stock keeps the 0x2f8-byte image in the MachXO2 UFM (read over SSPI at boot; STM32-flash fallback copies), layout in [firmware-calibration.md](firmware-calibration.md). Using the same layout lets a factory-calibrated device boot with correct readings. (`fw_cali_voltscale_auto` / `_reset` are autoset V/div selection, not calibration storage.)
 
 ---
 
@@ -718,8 +715,11 @@ This section records concrete facts extracted from `decompiled_named.c` that mus
 0x08053fe4  Model string "Hantek"
 0x08066800  CH1 waveform slot 0 (2048 B raw + 2048 B display)
 0x08067000  CH2 waveform slot 0
-0x0803fc00  Calibration block (0x2f8 B): [valid][dirty][6 bands × 2ch × 10steps × 4B]
-0x0803fe00  Scope config snapshot (0x1f8 B): timebase, V/div, coupling, trigger
+0x0805C800  Name table (0x130 B, 7 slots)
+0x08059800  Volt-cal fallback copy (0xec B, read-only in stock)
+0x0806A000  DMM cal fallback copy (0x10 B, read-only in stock)
+0x0806F000  Scope DAC cal + config copy (0x1f8 B)
+(primary calibration store: MachXO2 UFM, 0x2f8 B)
 ```
 
 ### V/div FPGA encoding (10 steps, confirmed from `fw_apply_ch_frontend`)

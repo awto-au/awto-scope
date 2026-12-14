@@ -28,14 +28,16 @@ otherwise, and one of them I was able to **promote to `[fw-data]` against our ow
 > of the app region**, not in the bootloader. Its last two characters are the bandwidth in MHz.
 
 **Verified in our own files** `[oss→data]`: `vendors/hantek/2d72/firmware/2d72-20190415/27D72_dump.bin`
-contains `CN19010072001598-70` at flash **`0x080598B8`**. Surrounding bytes are IEEE-754
-floats (`00 40 8a 3f` = 1.0801, `00 20 8f 3f` = 1.1182 …) — i.e. per-channel gain
-coefficients. This is the **calibration/config block**, sitting inside the app region
+contains a `CN<digits>-70` serial string at flash **`0x080598B8`**. Surrounding bytes are
+IEEE-754 floats — i.e. per-channel gain coefficients. This is the **calibration/config block**, sitting inside the app region
 (0x08005000+), *not* the 0x08000000 bootloader.
 
-The 2D82 SWD full-chip dump has **no ASCII serial at all** anywhere; its only non-erased tail
-block is at `0x0806F000` and is pure binary. So the two models don't even use the same cal
-layout — worth a separate look, but that is our data, not a web finding.
+The 2D82 SWD full-chip dump has **no ASCII serial in MCU flash**: the 2D82 keeps its volt-cal
+block (serial at `+0xB8`) in the MachXO2 UFM, read over SSPI at boot (see
+[firmware-calibration.md](firmware-calibration.md)). Its only non-erased tail block at
+`0x0806F000` is the STM32-flash copy of the scope DAC-cal table (pure binary). The 2D72 build
+reads the volt-cal block from MCU flash `0x08059800`; the 2D82 only uses that address as a
+fallback when the UFM flag is not 1.
 
 ### Why this kills the per-model-bootloader theory
 - `[oss]` A 2C42 owner reports the scope self-identified as **2D42** after a firmware update,

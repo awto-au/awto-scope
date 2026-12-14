@@ -198,7 +198,7 @@ Read carefully, this **strengthens** the conclusion above rather than complicati
   0x2000C5E4 + 0xB8          = 0x2000C69C              = g_model_string_rx
   ```
 
-  The 2D72 full-chip dump holds `"CN19010072001598-70"` at `0x080598B8`, surrounded by IEEE-754
+  The 2D72 full-chip dump holds a `CN<digits>-70` serial string at `0x080598B8`, surrounded by IEEE-754
   cal words. So editing the ASCII suffix **in the cal page** WOULD change the displayed model —
   that is exactly the community hex-edit (dump via ST-Link, `-40` → `-70`, reflash), and it
   matches their reports. The user's "no change" observation was about editing the **app image**,
@@ -263,7 +263,7 @@ They do not.
 Combined with everything else ruled out — the divisor table is byte-identical `.data`,
 option bytes/OTP are never read, there is no ADC strap, and the BW-limit bit defaults off
 with no model test — the only per-model store found anywhere is the **serial string in
-the per-unit calibration page** (see
+the per-unit calibration image** (see
 [`calibration.md`](hardware-calibration.md#the-voltage-cal-block-also-carries-the-per-unit-serial--and-that-sets-the-model-name)),
 and that feeds a display label.
 
@@ -274,14 +274,16 @@ MachXO2 cal block that firmware reads on boot but never overwrites.
 
 **Confirmed false.** Full audit of `fw_fpga_write_config` and `fw_fpga_config_restore` shows:
 
-`fw_fpga_write_config` always calls `fw_memset_word(buf, 0x2f8, 0)` first — zeroing the entire
-buffer — before filling only three named sub-regions (sel=0/1/2). Any factory-written bytes in
-gaps would be destroyed on the first cal save. The 24-byte gap at `+0x1e8..+0x1f7` specifically
-is zeroed on every write and silently discarded on every read.
+The calibration image lives in the MachXO2 **UFM** (not config flash), and
+`fw_fpga_write_config` is read-modify-write: it reads all 0x31 UFM pages, replaces one sub-block
+(sel=0/1/2) and reprograms. No audited reader consumes a capability field from the image: the
+boot reader copies the three sub-blocks to SRAM and the consumers are the offset-DAC
+interpolation, the ADC gain floats, the DMM factors and the serial-derived model label.
 
-The 0x2f8 block has **no field that is simultaneously (a) readable by firmware and (b) never
-overwritten by normal firmware operation**. See [calibration.md](firmware-calibration.md) §1c
-for the code-level proof.
+What is not shown: that unread bytes would be destroyed. Bytes inside a sub-block are copied
+from SRAM back to the UFM on a rewrite of that sub-block, so they round-trip. The conclusion
+rests on there being no code that reads such a field. See
+[firmware-calibration.md](firmware-calibration.md) section "Where calibration is stored".
 
 ---
 
@@ -291,11 +293,10 @@ Everything below is genuinely open — no firmware or PC app code has been found
 a software capability gate. The 40/70/80 MHz split is analogue hardware. However, these angles
 have not been fully closed:
 
-1. **Factory flash slot at `0x0805c000`** (16 bytes, STM32 internal flash)
-   Read by `0x08014ac4` in the 2D72 firmware → SRAM `0x2000cb9c`. Format unknown. On the known
-   consumer SWD dump this region is 0xFF (erased). A factory-programmed 2D42 unit might have
-   non-0xFF data here that the firmware acts on. The read function and its callers have not been
-   fully traced. See [calibration.md](firmware-calibration.md) §Factory flash slot.
+1. **STM32 flash slot at `0x0805c000`** (16 bytes)
+   Read by `0x08014ac4` in the 2D72 firmware → SRAM `0x2000cb9c`. Format unknown; not seen in
+   the 2D82 decompile. On the known consumer SWD dump this region is 0xFF (erased). The read
+   function and its callers have not been fully traced for the 2D72.
 
 2. **AFE board hardware differences**
    The 2D42/2D72 distinction may be purely the analogue frontend board (opamp bandwidth, input

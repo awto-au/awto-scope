@@ -19,7 +19,7 @@ The bitstream under analysis is from the **2D82AUTO** (2000-series, 200 MHz DSO)
 | [fpga-spy.md](fpga-spy.md) | EFB/WISHBONE spy bitstream |
 | [fpga-can-mod.md](fpga-can-mod.md) | CAN bus hardware mod |
 | [fpga-db.md](fpga-db.md) | Pluribus DB schema + postgres setup |
-| ../vendors/hantek/2d82/docs/hardware/calibration.md | ADC/voltage calibration data format + flash layout |
+| [firmware-calibration.md](firmware-calibration.md) | Calibration data format + storage map (UFM and STM32 flash) |
 | [pluribus:docs/upstream-contributions.md](https://github.com/awto-au/pluribus) | Diamond toolchain notes + upstream contribution plan (prjtrellis/nextpnr/prjcombine) |
 
 ---
@@ -262,44 +262,27 @@ The MachXO2 has three configuration storage areas:
 - Program: 2688 pages × 200µs/page = ~538ms
 - Total: ~1s per flash update
 
-### Calibration data in config flash — confirmed from firmware decompile
+### Calibration data in the UFM — confirmed from firmware decompile
 
-The OEM firmware does **not** use UFM for calibration storage. Instead, it stores the 0x2f8-byte
-calibration block in **config flash pages 0–48** (49 pages × 16 bytes = 784 bytes), overlapping
-the start of the bitstream region. This was confirmed by tracing `fw_fpga_write_config` /
-`fw_fpga_config_restore` in `decompiled_named.c`:
-
-- `LSC_WRITE_ADDRESS` (`0x47`) with all-zero operands → targets **page 0** of config flash
-- `fw_machxo2_read_page(buf, 0x31)` reads 49 pages (784 B) before erasing
-- `fw_machxo2_isc_erase()` erases only the updated sector (not the full bitstream)
-- The 49-page write is a **read-modify-write**: existing flash content is read first, one
-  sub-block is updated in RAM, then all 48 pages are written back
+- The OEM firmware stores the 0x2f8-byte calibration image in the **UFM** (User Flash Memory), not in config flash; the bitstream is never touched by cal reads or writes.
+- Reads and writes use the SSPI port (CS = PB4), traced in `fw_fpga_write_config` / `fw_fpga_config_restore`:
+  - `LSC_INIT_ADDR_UFM` (`0x47`): UFM page pointer to page 0.
+  - `LSC_READ_UFM` (`0xCA`) x 0x31 pages of 16 B (784 B) at every boot and at the start of every write.
+  - Write is read-modify-write: read all pages, replace one sub-block in RAM, `ISC_ERASE` (`0x0E`) with mask `0x08` (UFM only), `LSC_INIT_ADDR_UFM`, then 0x30 x `LSC_PROG_TAG` (`0xC9`) page programs (768 B).
+- Opcode names: Lattice FPGA-TN-02155.
 
 **Three calibration sub-blocks, selected by `fw_fpga_write_config(sel)`:**
 
-| sel | Offset in 0x2f8 buf | Size | Content |
-|-----|---------------------|------|---------|
+| sel | Offset in 0x2f8 image | Size | Content |
+|-----|-----------------------|------|---------|
 | 0 | +0x000 | 0x1f8 (504 B) | Scope/DAC cal table (voffset binary-search results) |
-| 1 | +0x1f8 | 0xec (236 B) | ADC gain correction floats |
-| 2 | +0x2e4 | 0x10 (16 B) | AWG CH2 calibration block |
+| 1 | +0x1f8 | 0xec (236 B) | ADC gain floats, DDS/shunt cal, unit serial |
+| 2 | +0x2e4 | 0x10 (16 B) | DMM DCMA/ACMA current factors |
 
-**Bitstream integrity:** The first 49 config flash pages sit within the 2688-page bitstream region.
-A full bitstream reload (`fw_fpga_config_restore`) reads the cal block out first, then after the
-full write the caller must call `fw_fpga_write_config(sel)` to restore it — otherwise calibration
-is lost. This is a fragile design: a failed/interrupted bitstream update silently corrupts cal data.
-
-**The distributed V07.bin is a factory-clean bitstream — no calibration data.**
-Pages 0–48 in V07.bin contain bitstream logic, not cal data. Calibration is written to the
-device's flash at runtime by the MCU; it only exists in a live device that has been calibrated.
-
-**If you ever extract a live device bitstream** (via `openFPGALoader --read-flash` or
-`LSC_READ_INCR_NV` 0xCA), treat the first 784 bytes (pages 0–48) as **calibration data**,
-not bitstream logic — mark them as DATA in any disassembler/RE tool. The 0x2f8 layout is
-documented in calibration.md.
-
-**Reading cal data without a full bitstream dump:** Send `LSC_WRITE_ADDRESS` (0x47 + 3×0x00)
-then `LSC_READ_INCR_NV` (0xCA + 0x10 + 0x00 + 0x31) via the SSPI port (CS=PB4) to read
-49 pages of cal data non-destructively.
+- Validity flags at `+0x2f4..+0x2f6` (one per sub-block). Layouts: [firmware-calibration.md](firmware-calibration.md).
+- The distributed V07.bin is a bitstream only; cal exists only in a calibrated unit's UFM.
+- To read cal without a full dump: `LSC_INIT_ADDR_UFM` (0x47 + 3 x 0x00), then `LSC_READ_UFM` (0xCA + 0x10 + 0x00 + 0x31) via SSPI.
+- Decoder for a UFM image: `vendors/hantek/2d82/scripts/ufm_cal_decode.py` (awto-2000).
 
 ---
 

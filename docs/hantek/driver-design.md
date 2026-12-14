@@ -35,7 +35,7 @@ code/
       usb_scope.c             <- USB bulk device USB protocol
       backlight.c             <- TIM1_CH1 PA8 PWM
       battery.c               <- ADC1 -> voltage divider -> level 0-4
-      calibration.c           <- NVS load/save 0x130 bytes
+      calibration.c           <- NVS load/save calibration image (stock layout 0x2f8 B)
       probe_comp.c            <- probe compensation GPIO output + sense
 ```
 
@@ -206,7 +206,7 @@ bool hantek_is_renode(void) {
 | 8 | hantek_board | `lcd.c` — ILI9341 via FSMC, Zephyr `display` API — **see delay note** | step 7 |
 | 8a | hantek_board | `CONFIG_HANTEK_LCD_DEBUG` — `lcd_color_test()` corner blocks, Renode PNG | step 8 |
 | 8b | app | CFB `CONFIG_CHARACTER_FRAMEBUFFER=y`, boot progress text on screen | step 8 |
-| 9 | DTS | NVS flash partition (calibration slot, 0x130 bytes) | none |
+| 9 | DTS | NVS flash partition (calibration slot, 0x2f8 bytes, stock image layout) | none |
 | 10 | DTS | `gpio-kbd-matrix` node (all row/col pins confirmed) | none |
 | 11 | hantek_board | `fpga.c` — SPI1, 5 cmd types, `hantek_drv_t` | SPI1 DTS |
 | 12 | hantek_board | `awg.c` — DDS freq word, amplitude, waveform via FPGA regs | step 11 |
@@ -214,7 +214,7 @@ bool hantek_is_renode(void) {
 | 14 | app | LVGL replaces CFB: `CONFIG_LVGL=y`, `lv_conf`, `lv_indev` | step 8 + step 10 |
 | 15 | hantek_board | `battery.c` — ADC1 → mV → level → `MSG_BATTERY_LOW` | DT gate (pin unknown) |
 | 16 | hantek_board | `dmm.c` — CS7721 USART1@2400 + bit-bang | issue [#45](https://github.com/awto-au/awto-2000/issues/45) → DT gate |
-| 17 | hantek_board | `calibration.c` — NVS load/save 0x130 bytes, apply on load | step 9 |
+| 17 | hantek_board | `calibration.c` — NVS load/save 0x2f8-byte image, apply on load | step 9 |
 | 18 | hantek_board | `usb_scope.c` — USB bulk, device USB protocol, `MSG_USB_CMD` | USB config |
 | 19 | hantek_board | FPGA fast path — DMA capture, render thread, `MSG_CAPTURE_DONE` | steps 11 + 8 |
 | 20 | awto_board | Rotary encoder — `awto,gpio-encoder` DT node (polled, not IRQ) | encoder pins → DT gate |
@@ -393,11 +393,11 @@ DT gate handles this: code compiles out until the DTS aliases are confirmed and 
 
 ---
 
-### calibration.c — NVS 0x130 bytes
+### calibration.c — NVS 0x2f8-byte image
 
 **DT gate:** NVS flash partition in DTS
 
-Loads calibration record on boot, applies to FPGA registers. Saves on user request or
+Loads calibration record on boot; offset-DAC codes go to FPGA REG 0x0a/0x0c, gain factors are applied on the MCU. Saves on user request or
 after auto-calibration sequence. `CONFIG_HANTEK_HW_VALIDATED` gates write-to-flash
 (Renode: load only, do not write synthetic cal data).
 
@@ -482,7 +482,7 @@ Keypad rows: PD13, PD12, PC3, PB14, PB13. Cols: PB6, PB5, PC6, PB12 (all confirm
 | LCD reset | PD3 active-low, 100µs pulse | `fw_lcd_gpio_pulse` |
 | LCD format | RGB565, cmd@0x60000000 data@0x60020000 | FSMC-confirmed |
 | AWG DDS clock | 250 MHz, 32-bit accumulator | `fw_awg_apply_freq` |
-| Calibration | 0x130 bytes in internal flash | `fw_cali_save_to_flash` |
+| Calibration | 0x2f8 B image in FPGA UFM (stock); MCU-flash fallback copies | `fw_fpga_write_config` / `fw_fpga_config_restore` |
 
 ## Still needs hardware
 

@@ -9,25 +9,27 @@
 /*
  * Hantek 2D82 calibration data structures — reversed from vendor firmware.
  *
- * Vendor firmware flash locations (STM32F103VET6):
- *   scope_cali_block:   g_cali_flash_start/end   @ DAT_08016218/1c
- *   volt_cali section:  g_volt_cali_flash_start  @ DAT_08016220
- *   scope config blob:  g_scope_flash_start/end  @ DAT_08019100/fc
+ * Vendor storage: 0x2f8-byte image in the MachXO2 UFM (fw_fpga_write_config /
+ * fw_fpga_config_restore). STM32F103VET6 flash holds fallback copies used when a UFM flag != 1:
+ *   scope DAC cal 0x1f8 B: 0x0806F000 (g_scope_flash_start)
+ *   volt cal 0xec B:       0x08059800 (g_volt_cali_flash_start), read-only
+ *   DMM factors 0x10 B:    0x0806A000, read-only
+ * Layout doc: docs/hantek/firmware-calibration.md.
  *
- * Sources: fw_calibrate, fw_cali_apply_ch1/ch2, fw_cali_volt_data,
- *          fw_cali_verify_checksum, USB calibration protocol (ghidra issue #37).
+ * Sources: fw_calibrate, fw_fpga_write_config, fw_fpga_config_restore,
+ *          fw_cali_volt_data_dump, USB calibration protocol (ghidra issue #37).
  */
 
 #define CALI_STEPS    10   /* V/div steps per channel per pass */
-#define CALI_PASSES    2   /* 0=AC, 1=DC                       */
+#define CALI_PASSES    2   /* mode: 0=single-channel, 1=dual   */
 #define CALI_CHANNELS  2   /* 0=CH1, 1=CH2                     */
 
 /* ── scope_cali_block_t ─────────────────────────────────────────────────────
- * 0x2f8 bytes total.  Saved to flash by the vendor calibration wizard.
+ * 0x2f8 bytes total.  UFM image; sub-blocks written by fw_fpga_write_config(sel).
  * Valid when scope_cali_valid == 1 and volt_cali_valid == 1.
  *
- * Array access formula: field[pass][ch][step]
- *   byte offset = pass*0x50 + ch*0x28 + step*4
+ * Array access formula: field[mode][ch][step]
+ *   byte offset = mode*0x50 + ch*0x28 + step*4
  */
 typedef struct {
 	/* Calibration DAC values from fw_calibrate (FPGA offset DAC binary search). */
@@ -38,7 +40,7 @@ typedef struct {
 	/* Final zero-reference ADC measurement results. */
 	int32_t  ch1_zero_meas; /* +0x1e0 */
 	int32_t  ch2_zero_meas; /* +0x1e4 */
-	uint8_t  _pad0[0x10];   /* +0x1e8  16 bytes alignment padding */
+	uint8_t  _pad0[0x10];   /* +0x1e8  interleave phase/delta fields, see firmware-calibration.md */
 
 	/*
 	 * Voltage calibration float table (0xe8 bytes, i.e. 58 float32s).
@@ -63,8 +65,9 @@ BUILD_ASSERT(sizeof(scope_cali_block_t) == 0x2f8,
 	"scope_cali_block_t size mismatch — check struct offsets against ghidra RE");
 
 /* ── cali_ram_buf_t ──────────────────────────────────────────────────────────
- * 0x130 bytes.  RAM + flash.  g_cali_ram_buf @ DAT_08016b90.
- * Written by USB calibration protocol (fw_cali_save_to_flash).
+ * 0x130 bytes.  RAM + STM32 flash 0x0805C800.  g_cali_ram_buf @ DAT_08016b90.
+ * 7-slot label table (not ADC gain/offset data); written by USB cal cmd 0x0c
+ * (fw_cali_save_to_flash).
  *
  * Name table (7 slots), slot n layout:
  *   type_flag @ [+2+n]
@@ -82,11 +85,13 @@ BUILD_ASSERT(sizeof(cali_ram_buf_t) == 0x130,
 	"cali_ram_buf_t size mismatch");
 
 /* ── cali_table_t ─────────────────────────────────────────────────────────
- * 0x1e0 bytes RAM only.  g_cali_table @ DAT_08032f7c.
- * Written by USB cmd[2]=3, cmd[3]=0, cmd=0x0b.
- * 6 gain bands × 2 channels × 10 steps × int32_t.
+ * 0x1e0 bytes RAM.  g_cali_table @ DAT_08032f7c = the offset-DAC table at
+ * g_scope_cali_block+0 (SRAM 0x2000BF78).  Written by USB cmd[2]=3, cmd[3]=0, cmd=0x0b.
+ * 3 reference codes (zero/+100/-100) × 2 modes × 2 channels × 10 steps × int32_t.
+ * The CALI_BAND_* names are the 6 USB sub-command regions, not frequency bands:
+ * region = ref_base + mode*0x50.
  *
- * Byte access: g_cali_table[band_offset + ch*0x28 + step*4]
+ * Byte access: g_cali_table[region_offset + ch*0x28 + step*4]
  */
 #define CALI_BAND_DC_1X   0x000
 #define CALI_BAND_DC_10X  0x050
@@ -101,10 +106,10 @@ BUILD_ASSERT(sizeof(cali_table_t) == 0x1e0,
 	"cali_table_t size mismatch");
 
 /* ── Boot sequence ──────────────────────────────────────────────────────────
- * 1. Load scope_cali_block_t from flash.
- * 2. fw_cali_verify_checksum: check scope_cali_valid == 1 AND volt_cali_valid == 1.
- * 3. If valid: fw_cali_apply_ch1/ch2 — write cali_zero values to FPGA offset DAC via SPI.
- * 4. If invalid: factory-default (all DAC values = 0x8000 midscale).
+ * 1. fw_fpga_config_restore: read the UFM image into the three SRAM sub-blocks.
+ * 2. Per flag (+0x2f4/5/6) != 1: load that sub-block from the STM32-flash copy.
+ * 3. Position apply (fw_scope_ch1_voffset_apply) interpolates the DAC codes to REG 0x0a/0x0c.
+ * 4. Volt-cal byte +0 != 1: gains default to 1.0.
  */
 
 /* ── API ────────────────────────────────────────────────────────────────── */

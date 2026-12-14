@@ -1,15 +1,16 @@
 # Calibration Process Walkthrough — 2D82AUTO
 
-Companion to [`calibration.md`](hardware-calibration.md), which documents the **data formats** (flash layout,
-cal buffers, FPGA registers, the DAC path). This doc traces the **runtime process** — what actually
-runs, in call order, when the scope calibrates itself, boots, or is calibrated over USB. Every line
-number refers to `vendors/hantek/2d82/firmware/2d82-20210818/analysis/decompiled_named.c`.
+Companion to [`firmware-calibration.md`](firmware-calibration.md) (data layouts, storage map) and
+[`hardware-calibration.md`](hardware-calibration.md) (FPGA registers, DAC path). This doc traces the
+**runtime process**: what runs, in call order, when the scope calibrates itself, boots, or is
+calibrated over USB. Line numbers refer to
+`vendors/hantek/2d82/firmware/2d82-20210818/analysis/decompiled_named.c`.
 
 There are three distinct calibration flows:
 
 1. **Interactive self-calibration** — `fw_calibrate` (0x08018c18), the offset/gain sweep the user triggers.
-2. **Boot restore** — cal data loaded from flash + FPGA NVCM into RAM at startup, then applied.
-3. **USB calibration** — the PC writes cal factors / triggers a flash save over the USB protocol.
+2. **Boot restore** — cal data read from the FPGA's UFM into RAM at startup; STM32-flash copies load only when a UFM flag is not 1.
+3. **USB calibration** — the PC writes cal factors; stock persists them to the UFM (or MCU flash for the DAC table / name table).
 
 ---
 
@@ -42,7 +43,7 @@ firmware stores 0/1/2 here.
 ### 1b. The three nested loops (26239–26413)
 
 ```
-for cal_phase in 0, 1:                    # two calibration passes (see note on phase meaning)
+for cal_phase in 0, 1:                    # 0 = single-channel, 1 = dual-channel (cal-table `mode`)
     for ch_idx in 0 (CH1), 1 (CH2):
         select per-(phase,ch) timebase init:
             phase0,ch0 → fw_scope_timebase_interleave_init
@@ -56,10 +57,10 @@ for cal_phase in 0, 1:                    # two calibration passes (see note on 
 ```
 
 `cal_phase` counts 0, 1, then **2 triggers the finish/save branch** (the `if (1 < cal_phase)` at
-26240). It is the outer sweep index; both passes run the identical binary search — the difference is
-the timebase-init selected per (phase, ch). (The older "0=AC / 1=DC" note is not borne out by the
-body: coupling is forced DC for the whole routine at 26232. The two passes differ in timebase setup,
-not coupling.)
+26240). Phase 0 calibrates the single-channel configuration (interleave / CH2-only timebase init),
+phase 1 the dual-channel configuration; this is the same index (active channels - 1) that
+`fw_scope_ch1_voffset_apply` uses to read the table. Coupling is forced DC for the whole routine
+(26232): the phases are not AC/DC.
 
 ### 1c. The binary search (26311–26408) — the heart of it
 
@@ -68,9 +69,9 @@ code that lands the trace there:
 
 | `offset_target_idx` | `target_position` (ADC px) | stored at `g_scope_cali_block +` |
 |---|---|---|
-| 0 | **+100** | `phase*0x50 + ch*0x28 + step*4 + 0xa0` |
-| 1 | **−100** | `phase*0x50 + ch*0x28 + step*4 + 0x140` |
-| 2 | **0** (GND) | `phase*0x50 + ch*0x28 + step*4 + 0x000` |
+| 0 | **+100** | `mode*0x50 + ch*0x28 + step*4 + 0xa0` |
+| 1 | **−100** | `mode*0x50 + ch*0x28 + step*4 + 0x140` |
+| 2 | **0** (GND) | `mode*0x50 + ch*0x28 + step*4 + 0x000` |
 
 The search itself (26333–26388):
 
@@ -90,8 +91,8 @@ else narrow the search window by the sign of the error (with the stall override)
 
 So the stored cal value is the **DAC midpoint code** that centres the trace at +100 / −100 / 0 ADC
 for that gain step. `fw_fpga_ch1_voffset` writes FPGA SPI REG 0x0a (offset-binary, 0x8000 = 0 V) —
-this is the one place cal data reaches live hardware through a runtime register (Classification B in
-`calibration.md`); everything else is MCU-side software correction applied at capture time.
+this is the one place cal data reaches live hardware through a runtime register; everything else is
+MCU-side software correction applied at capture time.
 
 The on-screen `fw_printf_1arg(ptr_cali_fmt_*)` calls (search / up / down / zero / ch1_gnd / ch2_gnd)
 emit the UART/telemetry progress lines you see during a cal run.
@@ -104,8 +105,8 @@ capture GND reference per channel:
     fw_scope_wave_process(0, ...) → g_scope_cali_block + 0x1e0   (CH1 GND level)
     fw_scope_wave_process(1, ...) → g_scope_cali_block + 0x1e4   (CH2 GND level)
 fw_scope_display_init_all()
-fw_fpga_write_config(0)          → persist the 0x2f8 cal block to the FPGA MachXO2 NVCM (sel=0 sub-block)
-fw_scope_config_save_flash()     → persist to STM32 flash
+fw_fpga_write_config(0)          → read-modify-write the MachXO2 UFM: replace the 0x1f8 B DAC sub-block, set flag +0x2f5
+fw_scope_config_save_flash()     → also write the 0x1f8 B block to STM32 flash 0x0806F000 (boot fallback copy)
 draw result box + PASS/FAIL:
     display_mode_cur == 0 → "Completed" / "press key" strings
     display_mode_cur == 1 → PASS glyph table / FAIL glyph table
@@ -120,12 +121,12 @@ Result status lives in `g_cali_result_status` (a `ScopeParamLimits*`): field `+0
 ### Data landing map (per gain step, both passes)
 
 ```
-g_scope_cali_block + cal_phase*0x50 + ch_idx*0x28 + gain_step*4 +
+g_scope_cali_block + mode(cal_phase)*0x50 + ch_idx*0x28 + gain_step*4 +
     0x000  → zero-target DAC code   (offset_target_idx 2)
     0x0a0  → +100-target DAC code   (offset_target_idx 0)
     0x140  → −100-target DAC code   (offset_target_idx 1)
 g_scope_cali_block + 0x1e0/0x1e4    → CH1/CH2 GND reference (captured once at finish)
-g_scope_cali_block + 0x2f4/0x2f5/0x2f6 → volt/scope/DMM valid flags
+UFM image (g_cali_main_struct_ptr) + 0x2f4/0x2f5/0x2f6 → volt/scope/DMM valid flags (not in g_scope_cali_block)
 ```
 
 Later, `fw_scope_ch1_voffset_apply` linear-interpolates between these three ref points (+100 / 0 /
@@ -136,36 +137,40 @@ consumed in normal operation.
 
 ## 2. Boot restore
 
-Runs from the main init path (`fw_app_main`) before the event loop:
+Runs from `fw_app_main` (decompiled_named.c ~48395) before the event loop:
 
 ```
-fw_cali_apply_ch1()        → memcpy 0x130 B flash → g_cali_ram_buf   (dirty-flag check only, no FPGA write)
-fw_fpga_config_restore()   → read the FPGA MachXO2 NVCM cal mirror back into RAM (unconditional)
-fw_cali_verify_checksum()  → check valid flag [+0] == 0x01
-fw_cali_apply_ch2()        → load 16 B DMM current-clamp cal → g_dmm_cali_param_ptr (0x2000d268); NOT scope-CH2
-fw_cali_volt_data / fw_volt_cali_float_table_init → load 0xec voltage table from flash
+fw_cali_apply_ch1()        → memcpy 0x130 B (7-slot name table) MCU flash 0x0805C800 → SRAM 0x2000CB90;
+                             returns -1 if byte +1 != 1 → fw_acq_config2_init(-1) resets the table
+fw_fpga_config_restore()   → read 0x31 UFM pages over SSPI, split into scope DAC / volt / DMM sub-blocks
+                             (unconditional; no flag check on the read itself)
+flag +0x2f5 != 1 → fw_scope_config_load_flash()   0x1f8 B from MCU flash 0x0806F000 → g_scope_cali_block
+flag +0x2f4 != 1 → fw_cali_volt_data_dump()       0xec B from MCU flash 0x08059800 → SRAM 0x2000CCC0
+flag +0x2f6 != 1 → fw_cali_apply_ch2()            0x10 B from MCU flash 0x0806A000 → SRAM 0x2000D268
+fw_cali_verify_checksum(3) → restore scope-state slot 3 ([+0] == 1) or run default setup
+post-load checks           → volt byte +0 != 1: gains reset to 1.0; DMM factor NaN/disabled: reset to 1.0
 ```
 
-Neither `fw_cali_apply_ch1` nor `fw_cali_apply_ch2` writes an FPGA register — the vertical-offset DAC
-write happens later via `fw_scope_ch1_voffset_apply` / `fw_apply_ch2_position` (after frontend/coupling
-setup), and ADC gain correction is applied per-sample at capture time. See `calibration.md` →
-"FPGA Registers Written by Calibration" for the full trace.
+- Neither `fw_cali_apply_ch1` nor `fw_cali_apply_ch2` writes an FPGA register; names are misleading.
+- The vertical-offset DAC write happens later via `fw_scope_ch1_voffset_apply` / `fw_apply_ch2_position`; ADC gain correction is applied per sample at capture time.
+- With no FPGA fitted the UFM read returns no data (flags 0xFF), so all three MCU-flash fallbacks run.
 
 ---
 
 ## 3. USB calibration protocol
 
 Handled by `fw_usb_cali_write_handler` / `fw_usb_cali_read_handler` under `fw_usb_cmd_parser`
-(bank byte = `USB_BANK_CALI` = 3). Two mechanisms:
+(bank byte = `USB_BANK_CALI` = 3):
 
 ```
-band data (cmd 0x0b, sub 1..6)  → written to g_cali_table (RAM only)
-flash save (cmd 0x0c, sub 6)    → fw_cali_save_to_flash(): g_cali_ram_buf (0x130 B) → flash at g_cali_flash_start
+cmd 0x0b sub 1..6  → DAC table region in g_scope_cali_block (sub 6 also fw_scope_config_save_flash → MCU flash 0x0806F000)
+cmd 0x06/0x07/0x09 → volt block (gain floats / DDS cal / serial) → fw_fpga_write_config(1) → UFM
+cmd 0x0e/0x0f      → DMM DCMA / ACMA factor → fw_fpga_write_config(2) → UFM
+cmd 0x0c slot 6    → fw_cali_save_to_flash(): 0x130 B name table → MCU flash 0x0805C800
 ```
 
-`fw_fpga_write_config` is also reachable from the USB cali path with `sel=1` (volt/serial/AWG-DDS
-sub-block) and `sel=2` (DMM DCMA/ACMA sub-block), vs `sel=0` used by `fw_calibrate` for the scope
-DAC-cal sub-block — three sub-blocks of the same 0x2f8 NVCM cal region.
+- `fw_fpga_write_config(0)` is used only by `fw_calibrate`; the USB `0x0b` path does not write the UFM.
+- Per-sub-command table: firmware-calibration.md section 5.
 
 ---
 

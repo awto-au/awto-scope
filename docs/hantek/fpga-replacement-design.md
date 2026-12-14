@@ -7,8 +7,7 @@ MachXO2's resources efficiently and supports multiple operating modes loaded at
 runtime via SRAM configuration.
 
 This is not a re-implementation of V07 feature-for-feature. The factory design
-has known inefficiencies (fabric SPI decoder instead of EFB, config flash used as
-EEPROM instead of UFM, no SRAM mode switching). A replacement starts clean.
+has known inefficiencies (fabric SPI decoder instead of EFB, no SRAM mode switching). A replacement starts clean.
 
 ---
 
@@ -21,7 +20,7 @@ EEPROM instead of UFM, no SRAM mode switching). A replacement starts clean.
 | STM32 SPI: PA4=nCS, PA5=CLK, PA6=MISO, PA7=MOSI | fpga-spi.md |
 | 17× pad pins defined (ADC data, FPGA_nCS, trigger, sync) | fpga_pins.tsv |
 | All SPI registers must remain backward-compatible with STM32 firmware | fpga-spi.md |
-| Calibration block (784 B) lives in pages 0–48 of config flash | fpga.md |
+| Stock calibration image (0x2f8 B used, 0x31 x 16 B read) lives in the UFM, read over SSPI at boot | fpga.md |
 
 ---
 
@@ -62,24 +61,14 @@ EFB #(
 
 ---
 
-## Calibration data — keep on STM32
+## Calibration data
 
-V07 reads the 784-byte calibration block from FPGA config flash pages 0–48 via
-`fw_fpga_config_restore`. This is an abuse of config flash as EEPROM — it is
-fragile (a partial bitstream load corrupts the block) and consumes config flash
-pages that belong to the bitstream CRC space.
-
-**Replacement approach:** Move calibration storage to STM32 internal flash or
-external SPI flash. The STM32 has 512 KB internal flash with ~100 KB free after
-firmware. Cal block is only 784 B. Benefits:
-- Config flash untouched — bitstream CRC clean on every load
-- Cal data survives bitstream changes
-- Reads/writes from STM32 side are straightforward (no SPI register dance)
-- The FPGA only receives cal coefficients via SPI registers at boot, not storing them
-
-The FPGA's job is to apply the calibration constants it receives at startup,
-not to store them. The 0x2f8-byte block structure (fpga.md) defines exactly
-what coefficients the FPGA needs — these become SPI register writes at init time.
+- V07 stock reads the calibration image from the UFM (0x31 pages of 16 B) over SSPI at boot and writes it back (UFM erase mask `0x08`, 48 pages); the bitstream (config flash) is not touched. See [fpga.md](fpga.md), [firmware-calibration.md](firmware-calibration.md).
+- The image layout (0x2f8 B) defines the coefficients the STM32 needs; none are applied inside the FPGA (offset DAC codes go out as REG 0x0a / 0x0c writes, gains are applied on the MCU).
+- Replacement options:
+  - keep the UFM store: the replacement bitstream must leave the UFM intact and the STM32 keeps the SSPI read path (stock units stay compatible);
+  - move to STM32 internal flash or external SPI flash: simpler reads and writes from the STM32 side, no SSPI ISC sequence, but stock-written cal must be imported once.
+- Decision between the two is open (see open item 3).
 
 ---
 

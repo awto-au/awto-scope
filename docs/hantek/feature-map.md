@@ -11,10 +11,10 @@ manual data/xref analysis would complete it) -- but it already names the key han
 |---|---|---|
 | **USB command parser** (the control protocol) | `FUN_080308de`, `FUN_08032ea0` | `USB_R_Buffer[2/3/5] = %d` |
 | **Calibration engine** (V->units scaling -- the hub) | **`FUN_08031c40`** | `CaliParam.volt_cali_data[ch][range][pt]`, `bias_up/dn/zero`, `Serial_Number`, `dds_*_cali_data` |
-| **ADC acquisition core** | `FUN_08018c18` | `chn_mode/ch/volt/adc_value` (up/down/zero) |
+| **On-device calibration sweep** (`fw_calibrate`) | `FUN_08018c18` | `chn_mode/ch/volt/adc_value` (up/down/zero) |
 | **Voltage-scale / range** | `FUN_0802eba0` | `VoltScale[0/1] = %d` |
 | **DC calibration mode** | `FUN_08028104` | "Calibration mode for DC A" |
-| **Cal flags / persistence** | `FUN_08016c2c`, `FUN_08016bf8`, `FUN_0801615e` | `Htx_cali1_write_flag`, `OtherCaliFlag`, `volt_cali_data` writer |
+| **Cal flags / fallback loads** | `FUN_08016c2c`, `FUN_08016bf8`, `FUN_0801615e` | `Htx_cali1_write_flag`, `OtherCaliFlag` getters; `FUN_0801615e` reads the volt-cal block from STM32 flash (fallback when the UFM flag is not 1) and prints `volt_cali_data`. UFM persistence: `fw_fpga_write_config` / `fw_fpga_config_restore` |
 | **A-channel cal factor** | `FUN_0802a3fc` | `A_Cal_Factor = %f` |
 
 ## What this unlocks

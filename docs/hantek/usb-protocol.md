@@ -149,7 +149,7 @@ Sent by Scope.exe at session start before the init burst. All use flag `0x01` (w
 | cmd[4] | byte[1] | Request (hex) | Response (hex) | Decoded |
 |--------|---------|---------------|----------------|---------|
 | `0x07` | `0x0a` | `55 0a 03 01 07 00 00 00 00 00` | `00 00 03 03 01` (5 B) | Device status/caps — bit meanings TBD |
-| `0x09` | `0x25` | `55 25 03 01 09 00 00 00 00 00` | `55 19 03 09 <ascii>` (39 B) | Serial number: `"CN25110072085546-70"` |
+| `0x09` | `0x25` | `55 25 03 01 09 00 00 00 00 00` | `55 19 03 09 <ascii>` (39 B) | Serial number: `"CN<digits>-70"` (ASCII, NUL-padded) |
 | `0x0a` | `0x0a` | `55 0a 03 01 0a 00 00 00 00 00` | `55 19 03 0a <ascii>` (24 B) | Firmware version: `"2021090901"` (2021-09-09 rev 01) |
 | `0x0c` | `0x0a` | `55 0a 03 01 0c 00 00 00 00 00` | `55 19 03 0c 07` (5 B) | HW version: `7` |
 
@@ -422,7 +422,7 @@ OUT: 55 0a 03 01 0c 00 00 00 00 00   → HWVersion
 IN:  55 19 03 0c 07
 
 OUT: 55 25 03 01 09 00 00 00 00 00   → SerialNumber
-IN:  55 19 03 09 43 4e 32 35 31 31 30 30 37 32 30 38 35 35 34 36 2d 37 30 00...  ("CN25110072085546-70")
+IN:  55 19 03 09 43 4e <digits…> 2d 37 30 00...  ("CN<digits>-70")
 ```
 
 ### Step 2 — Scope parameter init burst (17 commands, packed)
