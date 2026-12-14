@@ -236,20 +236,36 @@ static int burst(uint16_t addr, size_t n, bool hdr8)
 	return xfer(hdr, hdr8 ? 8 : 6, n);
 }
 
-/* stock burst <addr> <n> [8]: ring read, 6-byte header (read_samples_full) or 8 (live view) */
+/* stock burst <addr> <n> [8] [x]: ring read, 6-byte header (read_samples_full) or 8 (live view);
+ * x = print all n bytes (host parsers), not just the first 64 */
 static int cmd_burst(const struct shell *sh, size_t argc, char **argv)
 {
 	diag_log_show();
 	uint16_t addr = strtoul(argv[1], NULL, 0);
 	size_t n = MIN(strtoul(argv[2], NULL, 0), MAX_RX);
-	bool hdr8 = argc > 3 && !strcmp(argv[3], "8");
+	bool hdr8 = false, all = false;
 
+	for (size_t i = 3; i < argc; i++) {
+		hdr8 |= !strcmp(argv[i], "8");
+		all |= !strcmp(argv[i], "x");
+	}
 	k_mutex_lock(&s_lock, K_FOREVER);
 	int rc = burst(addr, n, hdr8);
 
 	if (rc == 0) {
 		stats(sh, s_rx, n);
-		hexdump(sh, s_rx, MIN(n, 64), addr);
+		if (all) {
+			for (size_t i = 0; i < n; i += 32) {
+				char line[32 * 2 + 1];
+
+				for (size_t j = 0; j < 32 && i + j < n; j++) {
+					snprintf(&line[2 * j], 3, "%02x", s_rx[i + j]);
+				}
+				shell_print(sh, "X %04zx %s", addr + i, line);
+			}
+		} else {
+			hexdump(sh, s_rx, MIN(n, 64), addr);
+		}
 	}
 	k_mutex_unlock(&s_lock);
 	return rc;
@@ -345,7 +361,7 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sub_stock,
 	SHELL_CMD_ARG(ctl, NULL, "ctl <b1> <b2>: [c8][b1][b2] (arm = 07 <tbl>)", cmd_ctl, 3, 0),
 	SHELL_CMD_ARG(afe, NULL, "afe <1|2> <cfg>: relay double-write", cmd_afe, 3, 0),
 	SHELL_CMD_ARG(status, NULL, "status [count] [ms]", cmd_status, 1, 2),
-	SHELL_CMD_ARG(burst, NULL, "burst <addr> <n> [8]: ring read", cmd_burst, 3, 1),
+	SHELL_CMD_ARG(burst, NULL, "burst <addr> <n> [8] [x]: ring read; x = all bytes", cmd_burst, 3, 2),
 	SHELL_CMD_ARG(cap, NULL, "cap [div] [tbl] [n]: set rate, arm, wait, read", cmd_cap, 1, 3),
 	SHELL_CMD_ARG(awgsine, NULL, "awgsine [amp]: load sine table + AWG enable", cmd_awgsine, 1, 1),
 	SHELL_CMD_ARG(dummy, NULL, "dummy <ff|00>: read dummy byte", cmd_dummy, 2, 0),

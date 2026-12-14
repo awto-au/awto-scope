@@ -13,3 +13,9 @@
 	apb1-prescaler = <2>;               /* APB1 48 MHz (APM32 max) */
 	apb2-prescaler = <1>;               /* APB2 96 MHz */
 };
+
+/* console at 1 Mbaud (Dan, 2026-12-14): 115200 dropped chars under log load.
+ * APB2 96 MHz / 1 M = BRR 96, exact; the PL2303 adapter supports it. */
+&usart1 {
+	current-speed = <1000000>;
+};

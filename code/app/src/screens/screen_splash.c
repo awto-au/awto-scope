@@ -11,7 +11,7 @@ extern const lv_image_dsc_t awto_logo;
 #define HOLD_MS    1200   /* logo on screen; a look, not a wait for hardware */
 #define FADE_MS     400
 #define FADE_STEP    20   /* backlight step period: 50 Hz looks smooth */
-#define BL_ON_PCT   80    /* backlight_init default */
+#define BL_ON_PCT   100   /* backlight_init default */
 
 static lv_obj_t *s_scr;
 

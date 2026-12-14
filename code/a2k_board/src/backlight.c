@@ -28,9 +28,9 @@ int backlight_init(void)
 		LOG_ERR("backlight: PWM not ready");
 		return s_status.err;
 	}
-	backlight_set_percent(80);
+	backlight_set_percent(100);   /* full brightness (Dan, 2026-12-14); stock tops out at CCR 600/650 */
 	s_status.ok = true;
-	LOG_INF("backlight: ok, TIM1_CH1 PA8 @ 80%%");
+	LOG_INF("backlight: ok, TIM1_CH1 PA8 @ 100%%");
 	return 0;
 }
 
@@ -47,7 +47,7 @@ static int cmd_backlight(const struct shell *sh, size_t argc, char **argv)
 		shell_print(sh, "backlight: off");
 		return 0;
 	}
-	uint8_t pct = (argc >= 2) ? (uint8_t)strtoul(argv[1], NULL, 0) : 80;
+	uint8_t pct = (argc >= 2) ? (uint8_t)strtoul(argv[1], NULL, 0) : 100;
 	if (pct > 100) { pct = 100; }
 	backlight_set_percent(pct);
 	shell_print(sh, "backlight: %u%%", pct);
