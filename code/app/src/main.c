@@ -13,6 +13,9 @@
 #include "screens/screen_menu.h"
 #include "a2k_board/diag_log.h"
 #include "remote/scpi_port.h"
+#if defined(CONFIG_AW2_CONSOLE_USB)
+#include "a2k_board/console_usb.h"
+#endif
 
 LOG_MODULE_REGISTER(aw2_main, LOG_LEVEL_INF);
 
@@ -59,6 +62,9 @@ int main(void)
 	LOG_INF("aw2 — booting (Hantek 2D82)");
 	supervisor_init();
 	scpi_usb_init();
+#if defined(CONFIG_AW2_CONSOLE_USB)
+	console_usb_init();
+#endif
 	a2k_lvgl_task_init();
 	a2k_screen_mgr_init();
 	a2k_screen_set_key_filter(app_key);
