@@ -88,12 +88,31 @@ static uint32_t cr1_want(const struct spi_config *c, uint32_t *byte_cyc)
 	       ((c->operation & SPI_TRANSFER_LSB) ? SPI_CR1_LSBFIRST : 0);
 }
 
-/* Wait for SR flag; limit = 1.25x byte time, on expiry re-check once (an ISR can delay this loop) */
-static bool wait_sr(uint32_t flag, uint32_t t0, uint32_t limit)
+/* Spin count for 1.25x the byte time: cycles per poll iteration measured once (never-set flag) */
+static uint32_t spins_for(uint32_t byte_cyc)
+{
+	static uint32_t s_cost16;
+
+	if (!s_cost16) {
+		unsigned int key = irq_lock();
+		uint32_t t0 = k_cycle_get_32();
+
+		for (uint32_t i = 0; i < 256; i++) {
+			if (s_regs->SR & SPI_SR_CRCERR) {
+				break;
+			}
+		}
+		s_cost16 = MAX(1U, (k_cycle_get_32() - t0) * 16U / 256U);
+		irq_unlock(key);
+	}
+	return byte_cyc * 16U / s_cost16 + 1U;
+}
+
+static bool wait_sr(uint32_t flag, uint32_t spins)
 {
 	while (!(s_regs->SR & flag)) {
-		if (k_cycle_get_32() - t0 > limit) {
-			return (s_regs->SR & flag) != 0;
+		if (!spins--) {
+			return false;
 		}
 	}
 	return true;
@@ -109,37 +128,66 @@ static int fast_xfer(const struct spi_dt_spec *spec, const struct spi_buf_set *t
 	if (!want || (s_regs->CR1 & CR1_CFG_MASK) != want || s_regs->CR2 || (s_regs->CR1 & SPI_CR1_SPE)) {
 		return -ENOTSUP;
 	}
-	size_t n = MAX(set_len(tx), set_len(rx));
+	const size_t n = MAX(set_len(tx), set_len(rx));
+	const uint32_t spins = spins_for(cyc);
 	struct cur ct = { tx }, cr = { rx };
+	volatile uint8_t *dr = (volatile uint8_t *)&s_regs->DR;
 	int rc = 0;
 
 	gpio_pin_set_dt(&c->cs.gpio, 1);
 	if (c->cs.delay) {
 		k_busy_wait(c->cs.delay);
 	}
+	/* IRQs off for the frame (<= MINBYTES x byte time) so the pipelined DR writes never gap or overrun */
+	unsigned int key = irq_lock();
+	uint32_t t0 = k_cycle_get_32();
+	size_t i = 0;
+
 	s_regs->CR1 |= SPI_CR1_SPE;
 	(void)s_regs->DR;
 	(void)s_regs->SR;
-	for (size_t i = 0; i < n; i++) {
+	for (size_t sent = 0; sent < MIN(n, 2U); sent++) {
 		const uint8_t *t = cur_next(&ct);
-		uint8_t *r = cur_next(&cr);
-		uint32_t t0 = k_cycle_get_32();
 
-		*(volatile uint8_t *)&s_regs->DR = t ? *t : 0;
-		if (!wait_sr(SPI_SR_RXNE, t0, cyc)) {
-			LOG_ERR("RXNE timeout byte %u/%u: limit %u cyc, elapsed %u cyc", (unsigned)i,
-				(unsigned)n, cyc, k_cycle_get_32() - t0);
+		if (!wait_sr(SPI_SR_TXE, spins)) {
 			rc = -ETIMEDOUT;
 			break;
 		}
-		uint8_t v = *(volatile uint8_t *)&s_regs->DR;
+		*dr = t ? *t : 0;
+	}
+	for (; !rc && i < n; i++) {
+		uint8_t *r = cur_next(&cr);
+
+		if (!wait_sr(SPI_SR_RXNE, spins)) {
+			rc = -ETIMEDOUT;
+			break;
+		}
+		uint8_t v = *dr;
 
 		if (r) {
 			*r = v;
 		}
+		if (i + 2 < n) {
+			const uint8_t *t = cur_next(&ct);
+
+			if (!wait_sr(SPI_SR_TXE, spins)) {
+				rc = -ETIMEDOUT;
+				break;
+			}
+			*dr = t ? *t : 0;
+		}
 	}
-	/* BSY is already low once the last RXNE is set; SPE off like the Zephyr driver on completion */
+	if (!rc && (s_regs->SR & SPI_SR_OVR)) {
+		rc = -EIO;
+	}
 	s_regs->CR1 &= ~SPI_CR1_SPE;
+	uint32_t el = k_cycle_get_32() - t0;
+
+	irq_unlock(key);
+	if (rc) {
+		LOG_ERR("SPI1 fast rc %d at byte %u/%u: %u polls/byte limit, %u cyc elapsed", rc,
+			(unsigned)i, (unsigned)n, spins, el);
+	}
 	if (c->cs.delay) {
 		k_busy_wait(c->cs.delay);
 	}
