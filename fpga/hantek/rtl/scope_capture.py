@@ -47,6 +47,7 @@ class ScopeCapture(Elaboratable):
         self.trig_hyst  = Signal(sw)
         self.trig_edge  = Signal(2)
         self.post_delay = Signal(16)
+        self.force      = Signal()         # level: trigger on the next pair once the ring has filled (auto/forced)
         # status registers
         self.armed      = Signal()
         self.triggered  = Signal()
@@ -121,7 +122,7 @@ class ScopeCapture(Elaboratable):
                 m.d.comb += [e0.eq(s0 ^ sch), e1.eq(s1 ^ s0)]
         m.d.sync += [a2.eq(a1), b2.eq(b1), v2.eq(v1), ev0.eq(0), fire.eq(0)]
         with m.If(v1):
-            m.d.sync += [sch.eq(s1), ev0.eq(e0), fire.eq(e0 | e1)]   # fire: edge on a or b
+            m.d.sync += [sch.eq(s1), ev0.eq(e0 | self.force), fire.eq(e0 | e1 | self.force)]   # fire: edge on a or b, or forced
 
         # ── ring write ─────────────────────────────────────────────────────
         wr = Signal(pw)                      # pair address

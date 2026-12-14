@@ -111,14 +111,18 @@ int fpga_write(uint16_t addr, const uint8_t *buf, size_t n)
 	return frame(CMD_WRITE, addr, buf, NULL, n);
 }
 
+static uint8_t s_last_status;
+
 int fpga_capture(const struct fpga_trigger *trig, uint8_t *wp_trig)
 {
 	const uint8_t tcfg[] = { trig->edge, trig->level, trig->hyst };
 	const uint8_t arm = 1;
+	const uint8_t force = trig->force;
 	uint8_t st = 0;
 	int rc;
 
-	rc = fpga_write(FPGA_REG_TEDGE, tcfg, sizeof(tcfg));
+	rc = fpga_write(FPGA_REG_FORCE, &force, 1);
+	rc = rc ?: fpga_write(FPGA_REG_TEDGE, tcfg, sizeof(tcfg));
 	rc = rc ?: fpga_write(FPGA_REG_DECIM, &trig->decim, 1);
 	rc = rc ?: fpga_write(FPGA_REG_POSTDLY, &trig->post, 1);
 	rc = rc ?: fpga_write(FPGA_REG_CTRL, &arm, 1);
@@ -129,8 +133,9 @@ int fpga_capture(const struct fpga_trigger *trig, uint8_t *wp_trig)
 		}
 	}
 	if (rc == 0) {
-		LOG_DBG("fpga: capture not frozen after %d status polls (status=0x%02x)",
-			CAPTURE_POLLS, st);
+		LOG_WRN("fpga: capture not frozen after %d status polls, STATUS=0x%02x (bit0 armed, bit1 triggered, bit2 frozen)%s",
+			CAPTURE_POLLS, st, trig->force ? "" : "; no edge crossed the level, try force");
+		s_last_status = st;
 		rc = -ETIMEDOUT;
 	}
 	return rc;
@@ -241,6 +246,19 @@ int fpga_init(void)
 	return 0;
 }
 
+int fpga_awg_set(unsigned int wave, uint32_t hz, unsigned int shift, bool pin60)
+{
+	if (wave > 3 || shift > 7 || hz > 62500000u) {
+		return -EINVAL;
+	}
+	const uint32_t w = (uint32_t)(((uint64_t)hz << 32) / 125000000u);
+	const uint8_t freq[4] = { w, w >> 8, w >> 16, w >> 24 };
+	const uint8_t ctrl = (hz ? BIT(0) : 0) | (wave << 1) | (pin60 ? BIT(3) : 0) | (shift << 4);
+	int rc = fpga_write(FPGA_REG_AWG_FREQ, freq, sizeof(freq));
+
+	return rc ?: fpga_write(FPGA_REG_AWG_CTRL, &ctrl, 1);
+}
+
 const a2k_drv_t *fpga_status(void) { return &s_status; }
 
 #if defined(CONFIG_SHELL)
@@ -333,10 +351,13 @@ static int cmd_capture(const struct shell *sh, size_t argc, char **argv)
 	if (argc > 1) {
 		trig.level = strtoul(argv[1], NULL, 0);
 	}
+	trig.force = argc > 3 && !strcmp(argv[3], "force");
 	int rc = fpga_capture(&trig, &wp);
 
 	if (rc) {
-		shell_error(sh, "fpga capture: rc=%d", rc);
+		shell_error(sh, "fpga capture: rc=%d%s, STATUS=0x%02x (bit0 armed, bit1 triggered, bit2 frozen)%s", rc,
+			    rc == -ETIMEDOUT ? " (timeout)" : "", s_last_status,
+			    trig.force ? "" : "; no edge crossed the level: retry with 'force'");
 		return rc;
 	}
 	uint16_t start = (uint16_t)((wp - n / 2) & (FPGA_CAPTURE_DEPTH - 1));
@@ -350,6 +371,31 @@ static int cmd_capture(const struct shell *sh, size_t argc, char **argv)
 		    trig.level, wp, start);
 	hexdump(sh, start, win, n);
 	return 0;
+}
+
+/* fpga awg <sine|square|ramp|tri|off> [hz] [shift] [mute0]: aw2 DDS to the DAC (EFB image) */
+static int cmd_awg(const struct shell *sh, size_t argc, char **argv)
+{
+	static const char *const names[] = { "sine", "square", "ramp", "tri" };
+	unsigned int wave = 0;
+	uint32_t hz = 0;
+
+	if (strcmp(argv[1], "off")) {
+		for (wave = 0; wave < ARRAY_SIZE(names) && strcmp(argv[1], names[wave]); wave++) {
+		}
+		if (wave == ARRAY_SIZE(names)) {
+			shell_error(sh, "fpga awg: wave is sine|square|ramp|tri|off");
+			return -EINVAL;
+		}
+		hz = argc > 2 ? strtoul(argv[2], NULL, 0) : 1000;
+	}
+	unsigned int shift = argc > 3 ? strtoul(argv[3], NULL, 0) : 0;
+	bool pin60 = !(argc > 4 && !strcmp(argv[4], "mute0"));
+	int rc = fpga_awg_set(wave, hz, shift, pin60);
+
+	shell_print(sh, "fpga awg: %s %u Hz, amplitude >> %u, pin60=%d, rc=%d", hz ? argv[1] : "off", hz, shift,
+		    pin60, rc);
+	return rc;
 }
 
 /* fpga afe <1|2> <mV/div> [ac|dc|gnd] [bw] */
@@ -380,7 +426,8 @@ SHELL_SUBCMD_ADD((fpga), ping, NULL, "Check aw2_gateware responds on SPI1", cmd_
 SHELL_SUBCMD_ADD((fpga), ident, NULL, "Stock design ident register (REG 0x05)", cmd_ident, 0, 0);
 SHELL_SUBCMD_ADD((fpga), read, NULL, "read <addr hex> [n]", cmd_read, 2, 1);
 SHELL_SUBCMD_ADD((fpga), write, NULL, "write <addr> <byte>...", cmd_write, 3, 15);
-SHELL_SUBCMD_ADD((fpga), capture, NULL, "capture [level] [n]: arm, wait, print window", cmd_capture, 1, 2);
+SHELL_SUBCMD_ADD((fpga), capture, NULL, "capture [level] [n] [force]: arm, wait, print window; force = trigger without an edge", cmd_capture, 1, 3);
+SHELL_SUBCMD_ADD((fpga), awg, NULL, "awg <sine|square|ramp|tri|off> [hz] [shift] [mute0]: DDS out (EFB image)", cmd_awg, 2, 3);
 SHELL_SUBCMD_ADD((fpga), afe, NULL, "afe <1|2> <mV/div> [ac|dc|gnd] [bw]: set front end", cmd_afe, 3, 2);
 SHELL_CMD_REGISTER(fpga, &sub_fpga, "aw2_gateware SPI-v2 access", NULL);
 

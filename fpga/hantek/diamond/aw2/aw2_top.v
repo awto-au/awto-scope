@@ -26,11 +26,6 @@ module aw2_top #(
     output wire        dac_clk,      // pin 54, same board net as ENCB
     output wire [11:0] dac_d
 );
-    // ---- AWG: not implemented yet, safe constants (DAC powered down, mid-scale, amp muted) ----
-    assign awg_mute = 1'b0;
-    assign dac_pd   = 1'b1;
-    assign dac_d    = 12'h800;
-
     // ---- PLL: 25 MHz -> VCO 500 -> 250 / 125 / 62.5 MHz ----
     wire clkop, clkos, clkos2, clkintfb, pll_lock;
     wire [7:0] pllc_dato, pll_dati;
@@ -101,6 +96,7 @@ module aw2_top #(
         .frame_end(frame_end), .rx_valid(rx_valid), .rx_data(rx_data),
         .tx_en(tx_en), .tx_data(tx_data), .tx_pop(tx_pop), .pll_lock(pll_lock),
         .pwm_ch1(pwm_ch1), .pwm_ch2(), .fast_ch1(fast_ch1), .fast_ch2(fast_ch2),
+        .dac_d(dac_d), .dac_pd(dac_pd), .awg_mute(awg_mute),
         .afe1_ds(afe1_ds), .afe1_shcp(afe1_shcp), .afe1_stcp(afe1_stcp),
         .afe2_ds(afe2_ds), .afe2_shcp(afe2_shcp), .afe2_stcp(afe2_stcp)
     );

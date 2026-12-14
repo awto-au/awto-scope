@@ -16,6 +16,9 @@
 #define FPGA_REG_TEDGE      0x1C10u   /* FPGA_EDGE_*; TLEVEL and THYST follow at +1, +2 */
 #define FPGA_REG_DECIM      0x1C14u   /* [3:0] log2 decimation: 250 MSa/s >> n */
 #define FPGA_REG_POSTDLY    0x1C18u   /* samples captured after the trigger */
+#define FPGA_REG_FORCE      0x1C08u   /* bit0: forced trigger, fires once the ring is full (EFB image) */
+#define FPGA_REG_AWG_CTRL   0x1E20u   /* [0] run, [2:1] wave, [3] pin 60 level, [6:4] amplitude shift (EFB image) */
+#define FPGA_REG_AWG_FREQ   0x1E24u   /* 4 bytes LE, f = word * 125 MHz / 2^32 */
 #define FPGA_REG_MEASOFF    0x1F04u   /* interleave-cal measured B-slice offset */
 #define FPGA_REG_AFE1       0x1D00u   /* CH1 front-end byte -> U1 74HC595; CH2 at +1 -> U7 */
 #define FPGA_REG_UNMAPPED   0x1FFFu   /* unmapped: reads FPGA_UNMAPPED_VALUE (alive probe) */
@@ -46,6 +49,7 @@ struct fpga_trigger {
 	uint8_t hyst;
 	uint8_t post;
 	uint8_t decim;   /* log2; 0 = 250 MSa/s */
+	bool    force;   /* trigger without an edge once the ring has filled (EFB image only) */
 };
 
 int              fpga_init(void);
@@ -56,6 +60,10 @@ int              fpga_read(uint16_t addr, uint8_t *buf, size_t n);
 int              fpga_write(uint16_t addr, const uint8_t *buf, size_t n);
 /* Set the trigger, arm, wait for the freeze; *wp_trig = ring index of the trigger sample. */
 int              fpga_capture(const struct fpga_trigger *trig, uint8_t *wp_trig);
+/* AWG on the aw2 DDS (EFB image): wave 0 sine, 1 square, 2 ramp, 3 triangle; hz <= 62.5 MHz;
+ * amplitude = full scale >> shift (0..7). pin60 = level on the amp enable/mute pin (polarity unconfirmed).
+ * hz = 0 stops the output. */
+int              fpga_awg_set(unsigned int wave, uint32_t hz, unsigned int shift, bool pin60);
 /* Front-end settings for one channel. */
 struct fpga_afe {
 	uint16_t mv_per_div;   /* 10..10000, OEM steps */

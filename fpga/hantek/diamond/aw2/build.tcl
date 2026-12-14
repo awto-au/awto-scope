@@ -16,6 +16,11 @@ prj_src add $here/spi_frontend_efb.v
 prj_src add $outdir/aw2_gateware.v
 file copy -force $outdir/aw2_pins.lpf $outdir/aw2.lpf   ;# default Logic Preference file
 prj_impl option top aw2_top
+# PAR: timing-driven placement; cost table (seed) overridable via AW2_PAR_COST
+prj_strgy set_value -strategy Strategy1 PROP_PAR_parPathBased=On
+if {[info exists ::env(AW2_PAR_COST)]} {
+    prj_strgy set_value -strategy Strategy1 PROP_PAR_PlcStCostTblParDes=$::env(AW2_PAR_COST)
+}
 prj_project save
 
 prj_run Synthesis -impl impl -forceAll

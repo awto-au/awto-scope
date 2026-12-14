@@ -16,10 +16,11 @@ then reads back wp_trig and the frozen window — proving the full stack.
 
 Amaranth, self-checked, emits aw2_gateware.v. Reuses ScopeCapture + InterleaveCal.
 """
+import math
 import os
 import re
 import sys
-from amaranth import Elaboratable, Module, Signal, Cat, Mux, ClockDomain, ClockSignal, ResetSignal
+from amaranth import Elaboratable, Module, Signal, Cat, Mux, signed, ClockDomain, ClockSignal, ResetSignal
 from amaranth.sim import Simulator
 from amaranth.back import verilog
 from amaranth.lib.cdc import FFSynchronizer
@@ -47,6 +48,10 @@ R_AFE1, R_AFE2     = 0x1D00, 0x1D01   # CH1/CH2 front-end byte -> U1/U7 74HC595
 R_PWM1L, R_PWM1H   = 0x1D10, 0x1D11   # CH1 offset PWM word (pin 3)
 R_PWM2L, R_PWM2H   = 0x1D12, 0x1D13   # CH2 offset PWM word (stored, pin 2 not driven)
 R_FAST             = 0x1D20           # bit0 FAST CH1 (pin 4), bit1 FAST CH2 (pin 99)
+R_FORCE            = 0x1C08           # bit0: forced trigger (fires once the ring is full)
+R_AWG_CTRL         = 0x1E20           # [0] run + DAC_PD low, [2:1] wave 0 sine 1 square 2 ramp 3 triangle,
+                                      # [3] pin 60 level (role unconfirmed), [6:4] amplitude right-shift
+R_AWG_FREQ         = 0x1E24           # 4 bytes LE; f = word * 125 MHz / 2^32
 R_VER, R_PLL       = 0x1F08, 0x1F09   # version byte, bit0 = PLL lock
 R_IDENT            = 0x1F10           # 4 bytes "AW2G"
 IDENT = b"AW2G"
@@ -80,12 +85,14 @@ class Aw2Gateware(Elaboratable):
         self.pll_lock    = Signal()
         self.pwm_ch1     = Signal(); self.pwm_ch2 = Signal()
         self.fast_ch1    = Signal(); self.fast_ch2 = Signal()
+        self.dac_d       = Signal(12, init=0x800); self.dac_pd = Signal(init=1); self.awg_mute = Signal()
 
     def ports(self):
         if self.byte_mode:
             return [self.adc_a, self.adc_b, self.stb, self.frame_end, self.rx_valid, self.rx_data,
                     self.tx_en, self.tx_data, self.tx_pop, self.pll_lock,
                     self.pwm_ch1, self.pwm_ch2, self.fast_ch1, self.fast_ch2,
+                    self.dac_d, self.dac_pd, self.awg_mute,
                     *self.afe_ds, *self.afe_shcp, *self.afe_stcp,
                     ClockSignal("bus"), ResetSignal("bus")]
         return [self.adc_a, self.adc_b, self.stb, self.sck, self.cs_n, self.mosi, self.miso,
@@ -161,6 +168,9 @@ class Aw2Gateware(Elaboratable):
         # byte-variant extras: offset PWMs, FAST selects, PLL lock, ident (all in "bus")
         r_pwm = [Signal(16, init=0x8000, name=f"r_pwm{c}") for c in (1, 2)]
         r_fast = Signal(2)
+        r_force = Signal()
+        r_awg = Signal(8); r_freq = Signal(32)
+        m.d.comb += cap.force.eq(r_force)
         pll_s = Signal()
         if bm:
             m.submodules.pll_sync = FFSynchronizer(self.pll_lock, pll_s, o_domain="bus")
@@ -169,6 +179,27 @@ class Aw2Gateware(Elaboratable):
             m.d.bus += pcnt.eq(pcnt + 4)
             m.d.bus += [self.pwm_ch1.eq(pcnt >= r_pwm[0]), self.pwm_ch2.eq(pcnt >= r_pwm[1])]
             m.d.comb += [self.fast_ch1.eq(r_fast[0]), self.fast_ch2.eq(r_fast[1])]
+            # ── AWG: 32-bit DDS at the 125 MHz DAC clock; config is quasi-static (bus -> sync).
+            # Pipelined (phase -> ROM index -> magnitude -> signed value -> scaled code) for timing.
+            acc = Signal(32)
+            run = r_awg[0]; wave = r_awg[1:3]; shift = r_awg[4:7]
+            ph1 = Signal(8); idx1 = Signal(6)
+            ph2 = Signal(8); ph3 = Signal(8); mag2 = Signal(11); mag3 = Signal(11)
+            sv3 = Signal(signed(12))
+            m.d.sync += acc.eq(Mux(run, acc + r_freq, 0))
+            m.d.sync += [ph1.eq(acc[24:]), idx1.eq(Mux(acc[30], 63 - acc[24:30], acc[24:30]))]
+            m.d.sync += [ph2.eq(ph1), ph3.eq(ph2), mag3.eq(mag2)]
+            with m.Switch(idx1):
+                for i in range(64):
+                    with m.Case(i):
+                        m.d.sync += mag2.eq(round(2047 * math.sin((i + 0.5) * math.pi / 128)))
+            with m.Switch(wave):
+                with m.Case(0): m.d.sync += sv3.eq(Mux(ph3[7], -mag3, mag3))
+                with m.Case(1): m.d.sync += sv3.eq(Mux(ph3[7], -2047, 2047))
+                with m.Case(2): m.d.sync += sv3.eq((ph3 - 128) << 4)
+                with m.Case(3): m.d.sync += sv3.eq((Mux(ph3[7], ~ph3[:7], ph3[:7]) << 5) - 2048)
+            m.d.sync += [self.dac_d.eq(Mux(run, 0x800 + (sv3 >> shift), 0x800)),
+                         self.dac_pd.eq(~run), self.awg_mute.eq(r_awg[3])]
 
         def decode_write(a, data):
             """Register writes; a = address signal, data = byte, in the config domain."""
@@ -189,6 +220,10 @@ class Aw2Gateware(Elaboratable):
                     with m.Case(R_PWM2L): m.d[cfgd] += r_pwm[1][:8].eq(data)
                     with m.Case(R_PWM2H): m.d[cfgd] += r_pwm[1][8:].eq(data)
                     with m.Case(R_FAST):  m.d[cfgd] += r_fast.eq(data)
+                    with m.Case(R_FORCE): m.d[cfgd] += r_force.eq(data)
+                    with m.Case(R_AWG_CTRL): m.d[cfgd] += r_awg.eq(data)
+                    for i in range(4):
+                        with m.Case(R_AWG_FREQ + i): m.d[cfgd] += r_freq[8 * i:8 * i + 8].eq(data)
 
         # Register reads are muxed and registered, so the load into the transmitter is a
         # 2:1 mux after the EBR's clock-to-out. Fabric-clock signals are sampled
@@ -209,6 +244,10 @@ class Aw2Gateware(Elaboratable):
                 with m.Elif(a == R_PWM2L): m.d[frmd] += reg_byte.eq(r_pwm[1][:8])
                 with m.Elif(a == R_PWM2H): m.d[frmd] += reg_byte.eq(r_pwm[1][8:])
                 with m.Elif(a == R_FAST):  m.d[frmd] += reg_byte.eq(r_fast)
+                with m.Elif(a == R_FORCE): m.d[frmd] += reg_byte.eq(r_force)
+                with m.Elif(a == R_AWG_CTRL): m.d[frmd] += reg_byte.eq(r_awg)
+                for i in range(4):
+                    with m.Elif(a == R_AWG_FREQ + i): m.d[frmd] += reg_byte.eq(r_freq[8 * i:8 * i + 8])
                 with m.Elif(a == R_VER):   m.d[frmd] += reg_byte.eq(0x01)
                 with m.Elif(a == R_PLL):   m.d[frmd] += reg_byte.eq(pll_s)
                 for i, ch in enumerate(IDENT):
@@ -435,6 +474,26 @@ def simulate_byte():
         await frame(ctx, CMD_WRITE, 0x1D20, data=[0x02])
         res["pwm"] = await frame(ctx, CMD_READ, 0x1D10, reads=4)
         res["fast"] = (ctx.get(dut.fast_ch1), ctx.get(dut.fast_ch2))
+        # AWG: sine at word 0x01000000 (256 clocks/period), full scale; shift 2 afterwards
+        await frame(ctx, CMD_WRITE, 0x1E24, data=[0, 0, 0, 1])
+        await frame(ctx, CMD_WRITE, 0x1E20, data=[0x09])
+        for wavectl in (0x09, 0x0B, 0x29):
+            await frame(ctx, CMD_WRITE, 0x1E20, data=[wavectl])
+            smp = []
+            for _ in range(600):
+                await ctx.tick(); smp.append(ctx.get(dut.dac_d))
+            smp = smp[300:]
+            res.setdefault("awg", []).append((wavectl, min(smp), max(smp), ctx.get(dut.dac_pd), ctx.get(dut.awg_mute)))
+        res["awg_rb"] = await frame(ctx, CMD_READ, 0x1E20, reads=1) + await frame(ctx, CMD_READ, 0x1E24, reads=4)
+        await frame(ctx, CMD_WRITE, 0x1E20, data=[0x00])
+        await bus_tick(ctx, 4); await ctx.tick(); await ctx.tick()
+        res["awg_off"] = (ctx.get(dut.dac_d), ctx.get(dut.dac_pd))
+        # forced trigger on a flat input
+        for reg, v in ((0x1C08, 1), (0x1C18, 30), (0x1C14, 0)):
+            await frame(ctx, CMD_WRITE, reg, data=[v])
+        await frame(ctx, CMD_WRITE, 0x1C01, data=[1])
+        await bus_tick(ctx, 200)
+        res["force"] = (await frame(ctx, CMD_READ, 0x1C00, reads=1))[0]
         res["ident"] = await frame(ctx, CMD_READ, 0x1F08, reads=2) + await frame(ctx, CMD_READ, 0x1F10, reads=4)
         await frame(ctx, CMD_WRITE, 0x1D00, data=[0x81])
         await bus_tick(ctx, 200)
@@ -454,12 +513,20 @@ def simulate_byte():
     ok_cap = len(caps) == 4 and all(bool(st & 0b100) and len(win) == 8 and max(win[:3]) < 128 and min(win[3:(4 if c == 3 else 8)]) > 128
                                     for c, st, wp, win in caps)
     ok_pwm = res.get("pwm") == [0x34, 0x12, 0x00, 0x80] and res.get("fast") == (0, 1)
+    awg = res.get("awg", [])
+    ok_awg = (len(awg) == 3 and awg[0][1:] == (1, 4095, 0, 1) and awg[1][1:] == (1, 4095, 0, 1)
+              and awg[2][1] > 0x800 - 520 and awg[2][2] < 0x800 + 520
+              and res.get("awg_rb") == [0x29, 0, 0, 0, 1] and res.get("awg_off") == (0x800, 1))
+    ok_force = bool(res.get("force", 0) & 0b100)
     ok_id = res.get("ident") == [0x01, 0x01, *b"AW2G"]
     ok_afe = hc[0].q == 0x81
     for name, ok, info in (("capture", ok_cap, [c[1:] for c in caps]), ("pwm/fast", ok_pwm, (res.get("pwm"), res.get("fast"))),
                            ("ver/pll/ident", ok_id, res.get("ident")), ("afe", ok_afe, hc[0].q)):
         print(f"  byte frontend {name:<14}: {info}  {'PASS' if ok else 'FAIL'}")
-    return ok_cap and ok_pwm and ok_id and ok_afe
+    for name, ok, info in (("awg", ok_awg, (awg, res.get("awg_rb"), res.get("awg_off"))),
+                           ("forced trig", ok_force, res.get("force"))):
+        print(f"  byte frontend {name:<14}: {info}  {'PASS' if ok else 'FAIL'}")
+    return ok_cap and ok_pwm and ok_id and ok_afe and ok_awg and ok_force
 
 
 def emit_byte(path):
