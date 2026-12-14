@@ -294,7 +294,7 @@ static void cnt_stop(void)
 	}
 }
 
-/* `fpga bench spi <bytes> [iters]`: SPI-v2 READ frames of <bytes> total, polled vs DMA */
+/* `fpga bench spi <bytes> [iters]`: SPI-v2 READ frames of <bytes> total: fast-poll / zephyr-poll / dma */
 static int cmd_bench(const struct shell *sh, size_t argc, char **argv)
 {
 	const uint32_t len = strtoul(argv[2], NULL, 0);
@@ -320,14 +320,19 @@ static int cmd_bench(const struct shell *sh, size_t argc, char **argv)
 	k_msleep(idle_ms);
 	const uint32_t idle = s_cnt - c0;
 
-	for (int dma = 0; dma < 2; dma++) {
+	static const char *const names[] = { "fast", "zeph", "dma " };
+	static const enum aw2_spi1_path paths[] = { AW2_SPI1_FAST, AW2_SPI1_ZEPHYR, AW2_SPI1_DMA };
+
+	/* Zephyr call first: it programs CR1, which the fast path needs to find in place */
+	aw2_spi1_xfer(&fpga_spi, &txs, &rxs, AW2_SPI1_ZEPHYR);
+	for (int p = 0; p < 3; p++) {
 		int rc = 0;
 
 		c0 = s_cnt;
 		uint32_t t0 = k_cycle_get_32();
 
 		for (uint32_t i = 0; i < iters && !rc; i++) {
-			rc = aw2_spi1_xfer(&fpga_spi, &txs, &rxs, dma);
+			rc = aw2_spi1_xfer(&fpga_spi, &txs, &rxs, paths[p]);
 		}
 		uint32_t us = k_cyc_to_us_floor32(k_cycle_get_32() - t0), busy = s_cnt - c0;
 		/* free per mille = busy rate / idle rate; idle rate = idle / (idle_ms * 1000 us) */
@@ -335,7 +340,7 @@ static int cmd_bench(const struct shell *sh, size_t argc, char **argv)
 					      ((uint64_t)idle * us)) : 0;
 
 		shell_print(sh, "fpga bench spi %s %u B x %u: %u us (%u ns/B), counter idle %u / %u ms, "
-			    "busy %u / %u us, CPU free %u.%u %%, rc %d", dma ? "dma " : "poll", len,
+			    "busy %u / %u us, CPU free %u.%u %%, rc %d", names[p], len,
 			    iters, us, (uint32_t)((uint64_t)us * 1000U / ((uint64_t)iters * len)),
 			    idle, idle_ms, busy, us, pm / 10, pm % 10, rc);
 	}
@@ -357,7 +362,7 @@ SHELL_SUBCMD_ADD((fpga), awg, NULL, "awg <sine|square|ramp|tri|off> [hz] [peak_m
 SHELL_SUBCMD_ADD((fpga), dbg, NULL, "dbg: ring write address moves = ADC clock domain running", cmd_dbg, 1, 0);
 SHELL_SUBCMD_ADD((fpga), afe, NULL, "afe <1|2> <mV/div> [ac|dc|gnd] [bw]: set front end", cmd_afe, 3, 2);
 #if defined(CONFIG_AW2_BENCH_LOAD)
-SHELL_SUBCMD_ADD((fpga), bench, NULL, "bench spi <bytes> [iters]: polled vs DMA, CPU free", cmd_bench, 3, 1);
+SHELL_SUBCMD_ADD((fpga), bench, NULL, "bench spi <bytes> [iters]: fast/zephyr poll vs DMA, CPU free", cmd_bench, 3, 1);
 #endif
 SHELL_CMD_REGISTER(fpga, &sub_fpga, "aw2_gateware SPI-v2 access", NULL);
 
