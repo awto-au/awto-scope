@@ -24,8 +24,6 @@ target_sources(app PRIVATE
     src/main.c
     src/scope_acq.c
     src/screens/screen_placeholder.c
-    src/screens/screen_generic.c
-    src/screens/screen_boot.c
     src/screens/screen_waveform.c
     src/screens/screen_dmm.c
     src/screens/screen_awg.c
@@ -34,6 +32,7 @@ target_sources(app PRIVATE
     src/remote/scpi_port.c
     src/remote/scpi_cmds.c
 )
+target_sources_ifdef(CONFIG_AW2_KEY_TEST app PRIVATE src/screens/screen_boot.c)
 
 # SCPI parser, vendored (third_party/scpi-parser/README.md). USE_FULL_ERROR_LIST: SYST:ERR? text.
 set(SCPI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/scpi-parser/libscpi)

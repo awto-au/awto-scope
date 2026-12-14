@@ -1,10 +1,4 @@
 #include "screens/screen_boot.h"
-#include "screens/screen_waveform.h"
-#include "screens/screen_dmm.h"
-#include "screens/screen_awg.h"
-#include "screens/screen_menu.h"
-#include "screens/screen_generic.h"
-#include "a2k/ui/screen_mgr.h"
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 #include <lvgl.h>
@@ -34,57 +28,11 @@ static lv_obj_t *s_info;             /* bottom status line */
  *   GREY  : everything else              — grey bg, black text */
 typedef enum { KG_GREY, KG_MODE, KG_DPAD } key_group_t;
 
-/* ---- per-key navigation table ---- */
-typedef struct {
-    const a2k_screen_ops_t *ops;  /* NULL = use generic placeholder */
-    const char             *title;
-    uint8_t r, g, b;             /* accent bar colour for placeholder screen */
-    key_group_t             group;
-} key_nav_t;
-
-static screen_generic_ctx_t s_gctx[KP_KEYS + 1];
-
-/* Button labels as printed on the panel (bench, awto-2000#228).
- * Key 17 is the power button's spot: not in the matrix, never fires. */
-static const key_nav_t s_nav[KP_KEYS + 1] = {
-    [0]  = {NULL, NULL,                                        0,0,0,          KG_GREY},
-    [1]  = {NULL, "F1",                                        0x20,0x20,0x20, KG_GREY},
-    [2]  = {NULL, "F2",                                        0x20,0x20,0x20, KG_GREY},
-    [3]  = {NULL, "F3",                                        0x20,0x20,0x20, KG_GREY},
-    [4]  = {NULL, "F4",                                        0x20,0x20,0x20, KG_GREY},
-    [5]  = {&screen_waveform_ops, NULL,                        0x40,0x80,0xC0, KG_MODE},
-    [6]  = {&screen_dmm_ops,      NULL,                        0x40,0x80,0xC0, KG_MODE},
-    [7]  = {&screen_awg_ops,      NULL,                        0x40,0x80,0xC0, KG_MODE},
-    [8]  = {&screen_menu_ops,     NULL,                        0x40,0x80,0xC0, KG_MODE},
-    [9]  = {NULL, "Head icon",                                 0x20,0x20,0x20, KG_GREY},
-    [10] = {NULL, LV_SYMBOL_LEFT,                              0x10,0x10,0x10, KG_DPAD},
-    [11] = {NULL, LV_SYMBOL_UP,                                0x10,0x10,0x10, KG_DPAD},
-    [12] = {NULL, "Enter",                                     0x10,0x10,0x10, KG_DPAD},
-    [13] = {NULL, "Trig",                                      0x20,0x20,0x20, KG_GREY},
-    [14] = {NULL, LV_SYMBOL_DOWN,                              0x10,0x10,0x10, KG_DPAD},
-    [15] = {NULL, LV_SYMBOL_RIGHT,                             0x10,0x10,0x10, KG_DPAD},
-    [16] = {NULL, "Auto",                                      0x20,0x20,0x20, KG_GREY},
-    [17] = {NULL, NULL,                                        0,0,0,          KG_GREY},
-    [18] = {NULL, "Channel",                                   0x20,0x20,0x20, KG_GREY},
-    [19] = {NULL, "Time",                                      0x20,0x20,0x20, KG_GREY},
-    [20] = {NULL, LV_SYMBOL_PLAY " " LV_SYMBOL_PAUSE,          0x20,0x20,0x20, KG_GREY},
+/* Cell colour group per key (as printed on the panel, #228); 17 = power button spot */
+static const key_group_t s_group[KP_KEYS + 1] = {
+    [5] = KG_MODE, [6] = KG_MODE, [7] = KG_MODE, [8] = KG_MODE,
+    [10] = KG_DPAD, [11] = KG_DPAD, [12] = KG_DPAD, [14] = KG_DPAD, [15] = KG_DPAD,
 };
-
-static __maybe_unused void nav_key(uint8_t key)
-{
-    if (key < 1 || key > KP_KEYS) { return; }
-    const key_nav_t *n = &s_nav[key];
-    if (n->ops) {
-        /* dedicated screen — passes entry key as ctx */
-        a2k_screen_push(n->ops, (void *)(uintptr_t)key);
-    } else if (n->title) {
-        /* generic placeholder */
-        s_gctx[key].title     = n->title;
-        s_gctx[key].accent    = lv_color_make(n->r, n->g, n->b);
-        s_gctx[key].entry_key = key;
-        a2k_screen_push(&screen_generic_ops, &s_gctx[key]);
-    }
-}
 
 /* Shared styles: one copy in .bss instead of a heap-allocated local style per object
  * (boot grid was the LVGL heap peak, awto-2000#235). */
@@ -205,7 +153,7 @@ void screen_boot_enter(void *ctx)
             /* skip cells covered by the d-pad cross */
             if ((r == 2 || r == 3) && (c == 1 || c == 2)) { continue; }
 
-            key_group_t grp = (key <= KP_KEYS) ? s_nav[key].group : KG_GREY;
+            key_group_t grp = s_group[key];
             lv_style_t *bg = grp == KG_MODE ? &st_bg_mode : grp == KG_DPAD ? &st_bg_dark : &st_bg_grey;
             lv_obj_t *cell = box_create(s_scr, bg);
             lv_obj_set_pos(cell, c * cell_w + 1, top + r * cell_h + 1);
@@ -237,7 +185,6 @@ void screen_boot_exit(void *ctx)
     }
 }
 
-#if defined(CONFIG_AW2_KEY_TEST)
 /* Flash yellow on press, then stay green = "seen". */
 #define KT_FLASH_MS 300   /* long enough to see; not a hardware timing */
 static uint32_t s_seen;   /* bit (key-1) set once pressed */
@@ -261,7 +208,6 @@ static void key_test_mark(uint8_t key, int phys_row, int phys_col)
         PHYS_ROW_PINS[phys_row], PHYS_COL_PINS[phys_col],
         (unsigned)__builtin_popcount(s_seen), KP_KEYS);
 }
-#endif
 
 void screen_boot_key(void *ctx, uint8_t key)
 {
@@ -274,13 +220,7 @@ void screen_boot_key(void *ctx, uint8_t key)
     LOG_INF("KEY %-2u  scan=%s(col-gpio)  input=%s(row-gpio)",
         key, PHYS_ROW_PINS[phys_row], PHYS_COL_PINS[phys_col]);
 
-#if defined(CONFIG_AW2_KEY_TEST)
     key_test_mark(key, phys_row, phys_col);
-#else
-    /* Navigate first — before touching LVGL widgets so on_exit/on_enter
-     * can safely delete/rebuild the screen tree. */
-    nav_key(key);
-#endif
 }
 
 void screen_boot_render(void *ctx)

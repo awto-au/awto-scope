@@ -14,6 +14,11 @@ typedef struct {
 void a2k_screen_mgr_init(void);
 void a2k_screen_push(const a2k_screen_ops_t *ops, void *ctx);
 void a2k_screen_pop(void);
+/* Drop the whole stack and make ops the only screen. */
+void a2k_screen_set_root(const a2k_screen_ops_t *ops, void *ctx);
+const a2k_screen_ops_t *a2k_screen_top(void);
+/* Called before the top screen's on_key; return true to consume the key. */
+void a2k_screen_set_key_filter(bool (*filter)(uint8_t key));
 void a2k_screen_key(uint8_t key);
 void a2k_screen_render(void);
 bool a2k_screen_can_pop(void);

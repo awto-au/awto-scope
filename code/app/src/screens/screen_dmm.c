@@ -1,11 +1,10 @@
 #include "screens/screen_dmm.h"
+#include "screens/keys.h"
 #include "a2k/ui/screen_mgr.h"
 #include "a2k_board/dmm.h"
 #include <errno.h>
 #include <stdio.h>
 #include <lvgl.h>
-
-#define KEY_ENTER 12   /* screen_boot.c key map */
 
 #define COL_BG     lv_color_make(0x10, 0x10, 0x10)
 #define COL_VALUE  lv_color_make(0xFF, 0xE0, 0x00)

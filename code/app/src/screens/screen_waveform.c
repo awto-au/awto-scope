@@ -1,4 +1,5 @@
 #include "screens/screen_waveform.h"
+#include "screens/keys.h"
 #include "a2k/ui/screen_mgr.h"
 #include "scope_acq.h"
 #include "a2k/dsp/measure.h"
@@ -42,15 +43,6 @@ LOG_MODULE_REGISTER(a2k_screen_waveform, LOG_LEVEL_INF);
 #define COL_WHITE    lv_color_white()
 #define COL_DIM      lv_color_make(0x60,0x60,0x60)
 #define COL_SEP      lv_color_make(0x50,0x50,0x50)
-
-/* Keypad codes (screen_boot.c key map) */
-#define KEY_TRIG    8
-#define KEY_UP     10
-#define KEY_DOWN   11
-#define KEY_ENTER  12
-#define KEY_RIGHT  14   /* slower timebase */
-#define KEY_LEFT   15   /* faster timebase */
-#define KEY_RUN    20
 
 #define LEVEL_STEP  4   /* half the trigger hysteresis band */
 
@@ -317,9 +309,6 @@ void screen_waveform_key(void *ctx, uint8_t key)
             scope_acq_start();
         }
         update_run_ui();
-        return;
-    case KEY_ENTER:
-        a2k_screen_pop();
         return;
     default:
         return;   /* other keys: no scope function yet */

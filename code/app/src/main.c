@@ -3,10 +3,35 @@
 #include "a2k_board/supervisor.h"
 #include "a2k/ui/screen_mgr.h"
 #include "a2k/zephyr/lvgl_task.h"
+#include "screens/keys.h"
 #include "screens/screen_boot.h"
+#include "screens/screen_waveform.h"
+#include "screens/screen_dmm.h"
+#include "screens/screen_awg.h"
+#include "screens/screen_menu.h"
 #include "remote/scpi_port.h"
 
 LOG_MODULE_REGISTER(aw2_main, LOG_LEVEL_INF);
+
+#if !defined(CONFIG_AW2_KEY_TEST)
+/* Mode keys switch the root screen from anywhere; only one screen's objects live at a time. */
+static bool mode_key(uint8_t key)
+{
+	const a2k_screen_ops_t *ops;
+
+	switch (key) {
+	case KEY_SCOPE: ops = &screen_waveform_ops; break;
+	case KEY_DMM:   ops = &screen_dmm_ops; break;
+	case KEY_AWG:   ops = &screen_awg_ops; break;
+	case KEY_MENU:  ops = &screen_menu_ops; break;
+	default:        return false;
+	}
+	if (a2k_screen_top() != ops) {
+		a2k_screen_set_root(ops, NULL);
+	}
+	return true;
+}
+#endif
 
 int main(void)
 {
@@ -15,7 +40,12 @@ int main(void)
 	scpi_usb_init();
 	a2k_lvgl_task_init();
 	a2k_screen_mgr_init();
-	a2k_screen_push(&screen_boot_ops, NULL);
+#if defined(CONFIG_AW2_KEY_TEST)
+	a2k_screen_push(&screen_boot_ops, NULL);   /* diag load: key-test grid */
+#else
+	a2k_screen_set_key_filter(mode_key);
+	a2k_screen_push(&screen_waveform_ops, NULL);
+#endif
 	LOG_INF("init complete — entering supervisor");
 	supervisor_run();
 	return 0;
