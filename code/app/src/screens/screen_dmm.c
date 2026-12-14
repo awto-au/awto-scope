@@ -27,12 +27,14 @@
 #define COL_TAG    lv_color_make(0x40, 0xC0, 0xFF)
 #define COL_ON     lv_color_make(0x20, 0xC0, 0x40)
 
-#define VAL_Y   18    /* label top; font_dmm_108 ink starts 38 px lower */
-#define BARG_Y  142
+#define VAL_Y   9     /* label top; font_dmm_big ink starts 45 px lower */
+#define BARG_Y  152
 #define FULL    4000   /* CS7721 4000-count: bar full scale */
 
-LV_FONT_DECLARE(font_dmm_108);   /* Noto Sans Bold 108 px, " -.0-9OL" only: code/scripts/font_to_lvgl.py */
-static lv_obj_t *s_scr, *s_value;
+/* Noto Sans Bold 129 px, " -.0-9L" only (code/scripts/font_to_lvgl.py): "0.000" spans the
+ * full 320 px, so the sign goes on the line above. */
+LV_FONT_DECLARE(font_dmm_big);
+static lv_obj_t *s_scr, *s_value, *s_sign;
 static lv_obj_t *s_func, *s_auto, *s_tags, *s_unit, *s_bar, *s_minmax, *s_info, *s_key[4];
 static uint32_t s_seen;
 static bool s_hold, s_rel, s_rel_arm, s_mm_valid;
@@ -129,9 +131,11 @@ void screen_dmm_enter(void *ctx)
 	s_auto = label(s_scr, COL_TAG, LV_ALIGN_TOP_RIGHT, -4, 2, "");
 	sep(BAR_H);
 
-	s_tags = label(s_scr, COL_TAG, LV_ALIGN_TOP_LEFT, 6, BAR_H + 5, "");
+	s_sign = label(s_scr, COL_VALUE, LV_ALIGN_TOP_LEFT, 6, BAR_H + 2, "");
+	lv_obj_set_style_text_font(s_sign, &lv_font_montserrat_28, LV_PART_MAIN);
+	s_tags = label(s_scr, COL_TAG, LV_ALIGN_TOP_LEFT, 28, BAR_H + 9, "");
 	s_value = label(s_scr, COL_VALUE, LV_ALIGN_TOP_MID, 0, VAL_Y, "----");
-	lv_obj_set_style_text_font(s_value, &font_dmm_108, LV_PART_MAIN);
+	lv_obj_set_style_text_font(s_value, &font_dmm_big, LV_PART_MAIN);
 	s_unit = label(s_scr, COL_VALUE, LV_ALIGN_TOP_RIGHT, -6, BAR_H + 2, "");
 	lv_obj_set_style_text_font(s_unit, &lv_font_montserrat_28, LV_PART_MAIN);
 
@@ -217,11 +221,12 @@ static void show_value(int64_t c, const struct dmm_reading *r, bool ol)
 
 	ol = ol || mag > 9999;
 	if (ol) {
-		lv_label_set_text(s_value, "OL");
+		lv_label_set_text(s_value, "0L");   /* as the meter LCD shows it; no "O" glyph keeps the A8 buffer small */
 	} else {
-		fmt_count(t, sizeof(t), c, r);
+		fmt_count(t, sizeof(t), mag, r);
 		lv_label_set_text(s_value, t);
 	}
+	lv_label_set_text(s_sign, !ol && c < 0 ? "-" : "");
 	lv_bar_set_value(s_bar, ol ? FULL : (int32_t)MIN(mag, FULL), LV_ANIM_OFF);
 }
 
