@@ -5,6 +5,7 @@
 #include "a2k/zephyr/lvgl_task.h"
 #include "screens/keys.h"
 #include "screens/screen_boot.h"
+#include "screens/screen_diagpage.h"
 #include "screens/screen_home.h"
 #include "screens/screen_splash.h"
 #include "screens/screen_waveform.h"
@@ -28,7 +29,7 @@ static void go(const a2k_screen_ops_t *ops)
 }
 
 /* App-wide keys, before the top screen sees them. Only one screen's objects live at a time.
- * Head = home, Scope/DMM/AWG/Menu = modes. Diag adds: home F1 -> key-test grid, which gets
+ * Head = home, Scope/DMM/AWG/Menu = modes. Diag adds: home F1 -> key-test grid, home F2 -> register text page (F1/F2 there pick stock/aw2), which gets
  * every key (it is testing them) and returns home by itself; bench commands post
  * DIAG_KEY_SHOW to bring home (with its log) up on the UI thread. */
 static bool app_key(uint8_t key)
@@ -43,6 +44,10 @@ static bool app_key(uint8_t key)
 	}
 	if (a2k_screen_top() == &screen_home_ops && key == KEY_F1) {
 		go(&screen_boot_ops);
+		return true;
+	}
+	if (a2k_screen_top() == &screen_home_ops && key == KEY_F2) {
+		go(&screen_diagpage_ops);
 		return true;
 	}
 #endif

@@ -53,6 +53,32 @@ static int xfer(const uint8_t *hdr, size_t hlen, size_t n)
 	return spi_transceive_dt(&s_spi, &txs, &rxs);
 }
 
+/* Last value written per register (LE), for the diag text page; the FPGA has no write readback. */
+static const uint8_t s_track[] = { 0x00, 0x01, 0x02, 0x03, 0x06, 0x08, 0x0a,
+				   0x0c, 0x0e, 0x0f, 0x17, 0x18, 0x1c, 0x1e };
+static uint32_t s_shadow[ARRAY_SIZE(s_track)];
+static uint16_t s_shadow_valid;
+static int16_t s_arm = -1;        /* last CTRL 07 byte */
+static uint8_t s_afe_coil[2];     /* last front-end write that carried a relay coil bit */
+
+static void note_write(uint8_t reg, const uint8_t *d, size_t n)
+{
+	for (size_t i = 0; i < ARRAY_SIZE(s_track); i++) {
+		if (s_track[i] == reg) {
+			uint32_t v = 0;
+
+			for (size_t k = 0; k < MIN(n, 4); k++) {
+				v |= (uint32_t)d[k] << (8 * k);
+			}
+			s_shadow[i] = v;
+			s_shadow_valid |= BIT(i);
+		}
+	}
+	if (reg < 2 && n && (d[0] & 0x09)) {
+		s_afe_coil[reg] = d[0];
+	}
+}
+
 static int st_write(uint8_t reg, const uint8_t *d, size_t n)
 {
 	uint8_t hdr[2 + 8] = { ST_WRITE, reg };
@@ -61,7 +87,12 @@ static int st_write(uint8_t reg, const uint8_t *d, size_t n)
 		return -EINVAL;
 	}
 	memcpy(&hdr[2], d, n);
-	return xfer(hdr, 2 + n, 0);
+	int rc = xfer(hdr, 2 + n, 0);
+
+	if (rc == 0) {
+		note_write(reg, d, n);
+	}
+	return rc;
 }
 
 static int st_read(uint8_t reg, size_t n)
@@ -175,6 +206,9 @@ static int cmd_ctl(const struct shell *sh, size_t argc, char **argv)
 	k_mutex_lock(&s_lock, K_FOREVER);
 	int rc = xfer(hdr, sizeof(hdr), 0);
 
+	if (rc == 0 && hdr[1] == 0x07) {
+		s_arm = hdr[2];
+	}
 	k_mutex_unlock(&s_lock);
 	OUT(sh, "[c8][%02x][%02x] rc=%d", hdr[1], hdr[2], rc);
 	return rc;
@@ -291,6 +325,9 @@ static int cmd_cap(const struct shell *sh, size_t argc, char **argv)
 	k_mutex_lock(&s_lock, K_FOREVER);
 	rc = st_write(0x0f, d4, 4);
 	rc = rc ?: xfer(arm, sizeof(arm), 0);
+	if (rc == 0) {
+		s_arm = tbl;
+	}
 	t0 = k_uptime_get();
 	while (rc == 0) {
 		rc = st_status(&st);
@@ -392,4 +429,37 @@ int stock_fpga_awg_present(void)
 
 	k_mutex_unlock(&s_lock);
 	return (rc || st == 0xFF) ? -1 : !!(st & BIT(6));
+}
+
+bool stock_fpga_shadow(uint8_t reg, uint32_t *v)
+{
+	for (size_t i = 0; i < ARRAY_SIZE(s_track); i++) {
+		if (s_track[i] == reg) {
+			*v = s_shadow[i];
+			return s_shadow_valid & BIT(i);
+		}
+	}
+	return false;
+}
+
+int stock_fpga_arm(void) { return s_arm; }
+
+int stock_fpga_afe_coil(unsigned int ch) { return ch < 2 ? s_afe_coil[ch] : 0; }
+
+/* Three short reads; a shell command holding the lock (cap waits) must not stall the UI. */
+#define LIVE_LOCK_MS 5
+
+int stock_fpga_live(struct stock_live *l)
+{
+	if (k_mutex_lock(&s_lock, K_MSEC(LIVE_LOCK_MS)) != 0) {
+		return -EBUSY;
+	}
+	int rc = st_status(&l->status);
+
+	rc = rc ?: st_read(0x01, 2);
+	l->reg01 = s_rx[0] | (s_rx[1] << 8);
+	rc = rc ?: st_read(0x03, 2);
+	l->reg03 = s_rx[0] | (s_rx[1] << 8);
+	k_mutex_unlock(&s_lock);
+	return rc;
 }

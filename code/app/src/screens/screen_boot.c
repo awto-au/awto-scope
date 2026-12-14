@@ -174,7 +174,7 @@ void screen_boot_enter(void *ctx)
     /* Info line at bottom */
     s_info = lv_label_create(s_scr);
     lv_label_set_text(s_info, "press a key");
-    lv_obj_set_style_text_color(s_info, lv_color_make(0xA0, 0xA0, 0xA0), LV_PART_MAIN);
+    lv_obj_set_style_text_color(s_info, lv_color_white(), LV_PART_MAIN);
     lv_obj_align(s_info, LV_ALIGN_BOTTOM_MID, 0, -4);
 
     lv_screen_load(s_scr);
