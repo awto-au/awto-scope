@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Render an SVG logo to an LVGL v9 RGB565 image C file (drawn directly, no decoder heap).
 
-Usage: logo_to_lvgl.py <svg> <out.c> --height 120 --name awto_logo [--bg ffffff]
+Usage: logo_to_lvgl.py <svg> <out.c> --height 120 --name awto_logo [--bg ffffff] [--trim] [--canvas 320x240]
+--trim crops to the opaque bbox first; --canvas centres the logo on a WxH canvas of --bg.
 Log: <repo>/tmp/logs/logo_to_lvgl.log
 """
 import argparse
@@ -32,6 +33,8 @@ def main() -> int:
     ap.add_argument("--height", type=int, default=120)
     ap.add_argument("--name", default="awto_logo")
     ap.add_argument("--bg", default="ffffff", help="background hex the logo is flattened onto")
+    ap.add_argument("--trim", action="store_true", help="crop SVG margins before scaling to --height")
+    ap.add_argument("--canvas", help="WxH: centre the logo on a canvas of --bg (full-frame image)")
     args = ap.parse_args()
 
     log_dir = repo_root() / "tmp" / "logs"
@@ -43,9 +46,16 @@ def main() -> int:
     import cairosvg
     from PIL import Image
 
-    png = cairosvg.svg2png(url=str(args.svg), output_height=args.height,
-                           background_color="#" + args.bg)
-    img = Image.open(io.BytesIO(png)).convert("RGB")
+    bg = tuple(int(args.bg[i:i + 2], 16) for i in (0, 2, 4))
+    if args.trim:
+        big = Image.open(io.BytesIO(cairosvg.svg2png(url=str(args.svg), output_height=args.height * 4))).convert("RGBA")
+        big = big.crop(big.getchannel("A").getbbox())
+        logo = big.resize((round(big.width * args.height / big.height), args.height), Image.LANCZOS)
+    else:
+        logo = Image.open(io.BytesIO(cairosvg.svg2png(url=str(args.svg), output_height=args.height))).convert("RGBA")
+    cw, ch = map(int, args.canvas.split("x")) if args.canvas else logo.size
+    img = Image.new("RGB", (cw, ch), bg)
+    img.paste(logo, ((cw - logo.width) // 2, (ch - logo.height) // 2), logo)
     w, h = img.size
     data = bytearray()
     raw = img.tobytes()
