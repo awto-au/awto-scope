@@ -13,11 +13,17 @@ from pathlib import Path
 TESTS = {
     "test_measure.c": ["src/dsp/measure.c"],
     "test_scale.c": ["src/dsp/scale.c"],
+    "test_cal.c": ["src/dsp/cal.c"],
+    "test_acq_limit.c": ["src/dsp/acq_limit.c"],
     "test_fs9721.c": ["src/dsp/fs9721.c"],
+    "test_hexarg.c": ["src/util/hexarg.c"],
 }
 CFLAGS = ["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-D_DEFAULT_SOURCE"]
 # Compile + run of one test: well under 1 s each; 3x a cold gcc run as the backstop.
 LIMIT_S = 5
+# Font generator --check: measured ~7 s warm; 3x as the backstop. Needs the Noto TTFs, else skipped.
+FONT_LIMIT_S = 25
+NOTO_DIR = "/usr/share/fonts/google-noto"
 
 
 def repo_root() -> Path:
@@ -69,7 +75,29 @@ def main() -> int:
                     break
             else:
                 out(f"{test}: ok")
-        out(f"host_tests: {len(TESTS) - fails}/{len(TESTS)} pass")
+        total = len(TESTS)
+        if os.environ.get("AWTO_FONT_DIRS") or Path(NOTO_DIR).is_dir():
+            total += 1
+            try:
+                r = subprocess.run([sys.executable, str(REPO / "code/scripts/font_to_lvgl.py"), "--check"],
+                                   capture_output=True, text=True, timeout=FONT_LIMIT_S)
+                if r.returncode:
+                    out((r.stdout + r.stderr).rstrip()[-2000:])
+                    out("font_to_lvgl --check: FAIL (generated fonts out of date)")
+                    fails += 1
+                else:
+                    out("font_to_lvgl --check: ok")
+            except subprocess.TimeoutExpired:
+                out(f"font_to_lvgl --check: TIMEOUT after {FONT_LIMIT_S} s")
+                fails += 1
+        else:
+            out("font_to_lvgl --check: skipped (no Noto TTFs: set AWTO_FONT_DIRS)")
+        out(f"host_tests: {total - fails}/{total} pass")
+        # Structure gate: new violations vs code/scripts/repo_health_baseline.json fail the run.
+        r = subprocess.run([sys.executable, str(Path(__file__).with_name("repo_health.py")), "--check"],
+                           capture_output=True, text=True, timeout=30)
+        out(r.stdout.splitlines()[-1] if r.stdout else "repo_health: no output")
+        fails += r.returncode != 0
     return 1 if fails else 0
 
 

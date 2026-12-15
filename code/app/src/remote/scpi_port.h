@@ -17,6 +17,7 @@ struct scpi_port {
 	void (*out)(void *arg, const char *data, size_t len);
 	void *arg;
 	struct scope_frame frame;   /* scratch for :WAV:DATA? and :MEAS */
+	uint8_t src;                /* :WAV:SOUR channel, 0 = CH1 */
 };
 
 extern const scpi_command_t scpi_cmds[];

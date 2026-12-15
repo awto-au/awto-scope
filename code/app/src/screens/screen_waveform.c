@@ -2,9 +2,11 @@
 #include "screens/keys.h"
 #include "a2k/ui/screen_mgr.h"
 #include "scope_acq.h"
+#include "a2k/dsp/cal.h"
 #include "a2k/dsp/measure.h"
 #include "a2k/dsp/scale.h"
 #include <zephyr/logging/log.h>
+#include <zephyr/sys/util.h>
 #include <lvgl.h>
 #include <math.h>
 
@@ -56,6 +58,9 @@ static lv_obj_t *s_meas;
 static lv_obj_t *s_run;
 /* heap-allocated while the screen is open; lv_line takes lv_point_precise_t, no narrower type */
 static lv_point_precise_t *s_pts;
+/* CH2 trace: made on the first frame that carries CH2 (stock V07 backend), so builds without it pay nothing */
+static lv_obj_t *s_grat, *s_trace2;
+static lv_point_precise_t *s_pts2;
 static struct scope_frame *s_frame;
 static uint32_t s_seen;
 
@@ -113,12 +118,14 @@ static void update_trig_ui(void)
     char v[12];
 
     scope_acq_get_trigger(&level, &edge);
-    a2k_fmt_si(v, sizeof(v), ((int)level - A2K_ZERO_CODE) * a2k_volts_per_code(ch1_mv()), "V");
+    int cal = a2k_cal_fwd(scope_acq_gain(), level);   /* sample codes are gain-corrected */
+
+    a2k_fmt_si(v, sizeof(v), (cal - A2K_ZERO_CODE) * a2k_volts_per_code(ch1_mv()), "V");
     lv_label_set_text_fmt(s_tinfo, "T %s %s", edge_sym[edge], v);
     /* font height, not object height: the label may not be laid out yet on first call */
     int32_t h = lv_font_get_line_height(lv_obj_get_style_text_font(s_trig, LV_PART_MAIN));
 
-    lv_obj_set_y(s_trig, (int32_t)code_to_y(level) - h / 2);
+    lv_obj_set_y(s_trig, (int32_t)code_to_y((uint8_t)CLAMP(cal, 0, 255)) - h / 2);
 }
 
 static void update_scale_ui(void)
@@ -128,7 +135,14 @@ static void update_scale_ui(void)
     a2k_fmt_si(t, sizeof(t), a2k_tb_ns[scope_acq_get_timebase()] * 1e-9f, "s");
     a2k_fmt_si(v, sizeof(v), ch1_mv() / 1000.0f, "V");
     lv_label_set_text_fmt(s_tb, "%s/div", t);
-    lv_label_set_text_fmt(s_vdiv, "CH1 %s", v);
+    if (s_frame && s_frame->mv_per_div2) {
+        char v2[12];
+
+        a2k_fmt_si(v2, sizeof(v2), s_frame->mv_per_div2 / 1000.0f, "V");
+        lv_label_set_text_fmt(s_vdiv, "1:%s 2:%s", v, v2);
+    } else {
+        lv_label_set_text_fmt(s_vdiv, "CH1 %s", v);
+    }
 }
 
 static void update_run_ui(void)
@@ -154,6 +168,7 @@ static void make_graticule(lv_obj_t *parent)
     lv_obj_set_style_radius(bg, 0, LV_PART_MAIN);
     lv_obj_set_style_pad_all(bg, 0, LV_PART_MAIN);
     lv_obj_set_scrollable(bg, false);   /* full-size trace must not add scrollbars */
+    s_grat = bg;
 
     /* Fluke style: centre cross only (division ticks not drawn yet) */
     int cx = GRAT_W / 2;
@@ -193,6 +208,7 @@ static void make_graticule(lv_obj_t *parent)
     s_trig = lv_label_create(bg);
     lv_label_set_text(s_trig, "T");
     lv_obj_set_style_text_color(s_trig, COL_TRIG, LV_PART_MAIN);
+    lv_obj_set_style_text_font(s_trig, &aw_s12, LV_PART_MAIN);
     lv_obj_set_pos(s_trig, 2, 0);   /* top-left based: render sets y to the level */
 }
 
@@ -246,6 +262,7 @@ void screen_waveform_enter(void *ctx)
     s_meas = lv_label_create(measbar);
     lv_label_set_text(s_meas, "pp ---\nwaiting for trigger");
     lv_obj_set_style_text_color(s_meas, COL_CH1, LV_PART_MAIN);
+    lv_obj_set_style_text_font(s_meas, &aw_s12, LV_PART_MAIN);
     lv_obj_align(s_meas, LV_ALIGN_LEFT_MID, 4, 0);
 
     /* divider */
@@ -260,6 +277,7 @@ void screen_waveform_enter(void *ctx)
 
     /* status right — run state; trigger mode is Normal (wait for a trigger) */
     s_run = lv_label_create(measbar);
+    lv_obj_set_style_text_font(s_run, &aw_s12, LV_PART_MAIN);
     lv_obj_align(s_run, LV_ALIGN_RIGHT_MID, -4, 0);
 
     lv_screen_load(s_scr);
@@ -279,7 +297,10 @@ void screen_waveform_exit(void *ctx)
         lv_obj_delete(s_scr);
         s_scr = NULL;
         lv_free(s_pts);
+        lv_free(s_pts2);
         lv_free(s_frame);
+        s_pts2 = NULL;
+        s_trace2 = NULL;
         s_pts = NULL;
         s_frame = NULL;
     }
@@ -331,7 +352,7 @@ static void show_meas(void)
 {
     a2k_measure_t m;
     float vpc = a2k_volts_per_code(s_frame->mv_per_div);
-    float ts = a2k_sample_s(s_frame->decim);
+    float ts = s_frame->ts;
     char pp[12], rms[12], f[12] = "---";
 
     a2k_measure(s_frame->s, FPGA_CAPTURE_DEPTH, &m);
@@ -348,6 +369,35 @@ static void show_meas(void)
     }
 }
 
+/* CH2 on the CH1 time axis: s_pts x for samples i0.. i0 + n - 1 */
+static void show_ch2(int i0, int n)
+{
+    if (!s_frame->mv_per_div2) {
+        if (s_trace2) {
+            lv_obj_add_flag(s_trace2, LV_OBJ_FLAG_HIDDEN);
+        }
+        return;
+    }
+    if (!s_pts2) {
+        s_pts2 = lv_malloc(FPGA_CAPTURE_DEPTH * sizeof(*s_pts2));
+        s_trace2 = s_pts2 ? lv_line_create(s_grat) : NULL;
+        if (!s_trace2) {
+            lv_free(s_pts2);
+            s_pts2 = NULL;
+            return;
+        }
+        lv_obj_set_style_line_color(s_trace2, COL_CH2, LV_PART_MAIN);
+        lv_obj_set_style_line_width(s_trace2, 1, LV_PART_MAIN);
+        lv_obj_set_style_line_opa(s_trace2, LV_OPA_COVER, LV_PART_MAIN);
+    }
+    for (int i = 0; i < n; i++) {
+        s_pts2[i].x = s_pts[i].x;
+        s_pts2[i].y = code_to_y(s_frame->s2[i0 + i]);
+    }
+    lv_obj_remove_flag(s_trace2, LV_OBJ_FLAG_HIDDEN);
+    lv_line_set_points(s_trace2, s_pts2, n);
+}
+
 /* Draw the A2K_HDIV * time/div around the trigger: the record holds that or more. */
 void screen_waveform_render(void *ctx)
 {
@@ -355,7 +405,7 @@ void screen_waveform_render(void *ctx)
     if (!s_scr || !scope_acq_latest(s_frame, &s_seen)) {
         return;
     }
-    float w = (float)A2K_HDIV * a2k_tb_ns[s_frame->tb] * 1e-9f / a2k_sample_s(s_frame->decim);
+    float w = (float)A2K_HDIV * a2k_tb_ns[s_frame->tb] * 1e-9f / s_frame->ts;
     float first = SCOPE_ACQ_TRIG_INDEX - w / 2.0f;
     int i0 = MAX(0, (int)ceilf(first));
     int i1 = MIN(FPGA_CAPTURE_DEPTH - 1, (int)floorf(first + w));
@@ -366,6 +416,7 @@ void screen_waveform_render(void *ctx)
         s_pts[n].y = code_to_y(s_frame->s[i]);
     }
     lv_line_set_points(s_trace, s_pts, n);   /* re-set to invalidate */
+    show_ch2(i0, n);
     show_meas();
     update_trig_ui();    /* volts follow the frame's V/div */
     update_scale_ui();

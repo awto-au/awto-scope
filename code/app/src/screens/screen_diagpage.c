@@ -1,7 +1,10 @@
 /* Diag text page: FPGA registers, derived values and cal rows for the stock V07 design and
- * aw2_gateware (awto-2000#247). Plain unscii_8 labels, 4 rows each; only changed blocks redraw. */
+ * aw2_gateware (awto-2000#247). Plain aw_s12 labels, 4 rows each; only changed blocks redraw. */
 #include "screens/screen_diagpage.h"
 #include "screens/keys.h"
+#ifdef CONFIG_AW2_FONT_565
+#include "screens/screen_fonts.h"
+#endif
 #include "a2k/ui/screen_mgr.h"
 #include "a2k_board/diag_log.h"
 #include "a2k_board/fpga.h"
@@ -12,10 +15,11 @@
 #include <stdio.h>
 #include <string.h>
 #include <zephyr/kernel.h>
+#include "fonts/aw_font_syms.h"
 #include <lvgl.h>
 
 #define REFRESH_MS 250   /* 4 Hz: registers change at human speed */
-#define LINE_H     9     /* unscii_8 line height in LVGL */
+#define LINE_H     12    /* aw_s12 row pitch: its line_height packed by negative line_space */
 #define COLS       DIAG_LOG_COLS
 #define LCD_H      240   /* 2D82 panel: 320x240 */
 #define LINES      (LCD_H / LINE_H)
@@ -26,7 +30,9 @@
 #define AFE_STEP_MASK 0xE9u   /* RANGE[7:5] + both relay coil bits */
 
 struct emit {
-	int  line;
+	int  line;      /* rows drawn */
+	int  seen;      /* rows the page produced, drawn or not */
+	int  skip;      /* rows before the sub-page start */
 	int  blk_fill;
 	char blk[BLK_LINES * (COLS + 1)];
 };
@@ -35,6 +41,8 @@ typedef void (*page_fn)(struct emit *e);
 
 static lv_obj_t *s_scr, *s_blk[N_BLK];
 static int s_page;
+static int s_sub;        /* sub-page of a page longer than the screen (#247) */
+static bool s_more;      /* the page has rows below this sub-page */
 static int64_t s_next;
 static uint8_t s_ident[8];
 static int s_ident_rc;
@@ -51,9 +59,15 @@ static void row(struct emit *e, const char *fmt, ...)
 	char tmp[COLS + 1];
 	va_list ap;
 
+	if (e->seen++ < e->skip || e->line >= N_BLK * BLK_LINES) {   /* other sub-page */
+		return;
+	}
 	va_start(ap, fmt);
 	vsnprintf(tmp, sizeof(tmp), fmt, ap);
 	va_end(ap);
+	if (s_more && e->line == N_BLK * BLK_LINES - 1) {   /* last row: more below (previous refresh) */
+		snprintf(&tmp[strlen(tmp) < COLS - 6 ? strlen(tmp) : COLS - 6], 7, "  [v]");
+	}
 	e->blk_fill += snprintf(&e->blk[e->blk_fill], sizeof(e->blk) - e->blk_fill, "%s%s",
 				e->line % BLK_LINES ? "\n" : "", tmp);
 	if (e->line % BLK_LINES == BLK_LINES - 1) {
@@ -208,7 +222,7 @@ static void stock_channel(struct emit *e, unsigned int ch, unsigned int mode)
 	row(e, "CH%u  W%02x front-end %s", ch + 1, ch, wok ? "" : "--");
 	if (wok) {
 		row(e, "  0x%02x (coil 0x%02x) %s/div", raw, coil, (raw & 0xE0) == 0xE0 ? "GND" : vd);
-		row(e, "  %s bw=%s %s step %d", raw & FPGA_AFE_DC ? "DC" : "AC",
+		row(e, "  %s bw=%s %s step %d", raw & FPGA_AFE_DC ? AW_SYM_DC : AW_SYM_AC,
 		    raw & FPGA_AFE_BW_LIMIT ? "on" : "off", raw & FPGA_AFE_CH_OFF ? "off" : "on", step);
 	} else {
 		row(e, "");
@@ -353,7 +367,7 @@ static void pg_aw2_fpga(struct emit *e)
 		rd_hex(a, sizeof(a), FPGA_REG_AFE1 + ch, 1, live);
 		if (fpga_afe_get(ch, &af) == 0) {
 			fmt_vdiv(vd, sizeof(vd), af.mv_per_div);
-			row(e, " CH%u 1D0%u %s %s/div %s%s%s", ch + 1, ch, a, vd, af.dc ? "DC" : "AC",
+			row(e, " CH%u 1D0%u %s %s/div %s%s%s", ch + 1, ch, a, vd, af.dc ? AW_SYM_DC : AW_SYM_AC,
 			    af.bw_limit ? " bw" : "", af.gnd ? " GND" : "");
 		} else {
 			row(e, " CH%u 1D0%u %s relays unknown", ch + 1, ch, a);
@@ -401,9 +415,13 @@ static const page_fn s_pages[] = { pg_stock_fpga, pg_stock_ch, pg_stock_awg, pg_
 
 static void page_draw(void)
 {
-	struct emit e = { 0 };
+	struct emit e = { .skip = s_sub * N_BLK * BLK_LINES };
 
 	s_pages[s_page](&e);
+	s_more = e.seen > e.skip + N_BLK * BLK_LINES;
+	if (e.line == 0 && s_sub > 0) {   /* page shrank under us */
+		s_sub = 0;
+	}
 	/* blank the rest: the page ends mid-block, later blocks may hold a longer page's rows */
 	while (e.line < N_BLK * BLK_LINES) {
 		row(&e, "");
@@ -421,10 +439,11 @@ static void diagpage_enter(void *ctx)
 	for (int i = 0; i < N_BLK; i++) {
 		lv_obj_t *l = lv_label_create(s_scr);
 
-		lv_obj_set_style_text_font(l, &lv_font_unscii_8, LV_PART_MAIN);
+		lv_obj_set_style_text_font(l, &aw_s12, LV_PART_MAIN);
+		lv_obj_set_style_text_line_space(l, LINE_H - lv_font_get_line_height(&aw_s12), LV_PART_MAIN);
 		lv_obj_set_style_text_color(l, lv_color_white(), LV_PART_MAIN);
 		lv_obj_set_pos(l, 0, i * BLK_LINES * LINE_H);
-		lv_obj_set_size(l, LV_HOR_RES, BLK_LINES * LINE_H);
+		lv_obj_set_size(l, LV_HOR_RES, (BLK_LINES - 1) * LINE_H + lv_font_get_line_height(&aw_s12));
 		lv_label_set_long_mode(l, LV_LABEL_LONG_CLIP);
 		lv_label_set_text_static(l, "");
 		s_blk[i] = l;
@@ -447,12 +466,15 @@ static void diagpage_key(void *ctx, uint8_t key)
 {
 	ARG_UNUSED(ctx);
 	switch (key) {
-	case KEY_F1:    s_page = 0; break;
-	case KEY_F2:    s_page = AW2_FIRST; break;
+	case KEY_F1:    s_page = 0; s_sub = 0; break;
+	case KEY_F2:    s_page = AW2_FIRST; s_sub = 0; break;
+#ifdef CONFIG_AW2_FONT_565
+	case KEY_F3:    a2k_screen_set_root(&screen_fonts_ops, NULL); return;   /* Fonts page */
+#endif
 	case KEY_LEFT:
-	case KEY_UP:    s_page = (s_page + N_PAGES - 1) % N_PAGES; break;
+	case KEY_UP:    s_sub ? s_sub-- : (s_page = (s_page + N_PAGES - 1) % N_PAGES); break;
 	case KEY_RIGHT:
-	case KEY_DOWN:  s_page = (s_page + 1) % N_PAGES; break;
+	case KEY_DOWN:  s_more ? s_sub++ : (s_sub = 0, s_page = (s_page + 1) % N_PAGES); break;
 	case KEY_MENU:
 	case KEY_ENTER: (void)supervisor_post(MSG_KEYPAD, DIAG_KEY_SHOW); return;
 	default:        return;

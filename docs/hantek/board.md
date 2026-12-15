@@ -196,7 +196,7 @@ estimate of the actual analog output chain (3PD5651E DAC -> op-amp -> BNC):
 - **SPI1:** PA5 (SCK), PA6 (MISO), PA7 (MOSI) -- MCU<->FPGA runtime link.
   PA4 = FPGA_CS (runtime, bit-banged active-LOW). PB4 = FPGA_SSPI_CS (bitstream programming only).
 - **USART2:** PA3 (RX) -- CS7721 DMM result read at **2400 baud** (see `fw_dmm_usart_init` in named.c).
-- **SPI2:** not present -- PB13/14 are keypad rows, PB15 unconfirmed. [?]
+- **SPI2:** not present -- PB13/14 are keypad rows, PB15 is TIM1_CH3N (isolated DMM drive).
 
 ## ADC1 -- battery voltage monitor [V]
 - **Not in the scope signal path.** The AD9288 handles scope samples; ADC1 is auxiliary only.
@@ -205,7 +205,7 @@ estimate of the actual analog output chain (3PD5651E DAC -> op-amp -> BNC):
 - See `fw_battery_voltage_update` and `g_adc1_dma_buf` in named.c.
 
 ## Timers / PWM [V]
-- **PA8 = TIM1_CH1** -- backlight PWM (PB15 = TIM1_CH3N complementary). See `fw_tim1_pwm_init` in named.c.
+- **PA8 = TIM1_CH1** -- backlight PWM (PB15 = TIM1_CH3N, isolated DMM supply drive, see dmm-cs7721.md). See `fw_tim1_pwm_init` in named.c.
 - **PC7 = TIM8_CH2** -- piezo buzzer. See `fw_tim8_buzzer_init` in named.c.
 - **PA8 = TIM3_CH1** -- alternate PWM path. [?] which takes priority. See `fw_tim3_pwm_init` in named.c.
 - **TIM2** -- 52 firmware refs, scope timebase / sample timing.
@@ -221,8 +221,8 @@ estimate of the actual analog output chain (3PD5651E DAC -> op-amp -> BNC):
 - **Power-hold:** GPIO latch the MCU must assert to stay powered after button release
   (trace it -- needed early in init or unit powers off).
 - **USB:** PA11/PA12 = USB DM/DP (FS device). VID 0x0483 PID 0x2d42.
-- **Untraced outputs:** PB8, PB9 — never referenced in firmware, purpose unknown, needs board trace.
-- **Other inputs:** PA0/1/2, PC1 (PUPD) -- never referenced in firmware. Purpose unknown; needs board trace.
+- **Outputs:** PB8 = LED_POWER_GREEN; PB9 = LCD-init output, function unknown (see gpio-pinout.md).
+- **Other inputs:** PA0 = power button sense (likely), PA1/PC1 configured but unread, PA2 = USART2_TX (inferred); see gpio-pinout.md.
 
 ## USB
 - **USB FS device** (STM32 native). Used for DFU + the data/control link. (The vendor

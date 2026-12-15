@@ -1,6 +1,7 @@
 /* One shell, two ports: USART1 transport wrapped so TX also goes to CDC ACM 1, RX from either. */
 #include "a2k_board/console_usb.h"
 #include "a2k_board/usbd_dev.h"
+#include "a2k_board/shell_uart_ring.h"
 
 #include <errno.h>
 #include <zephyr/device.h>
@@ -75,8 +76,10 @@ static int mirror_write(const struct shell_transport *t, const void *data, size_
 			size_t *cnt)
 {
 	int rc = shell_uart_transport_api.write(t, data, length, cnt);
+	unsigned int key = irq_lock(); /* the log backend also feeds s_tx, from any context */
 
 	cdc_put(data, length);
+	irq_unlock(key);
 	return rc;
 }
 
@@ -128,6 +131,9 @@ int console_usb_init(void)
 	s_api.write = mirror_write;
 	s_api.read = mirror_read;
 	uart_irq_callback_set(s_cdc, cdc_irq);
+#ifdef CONFIG_AW2_SHELL_UART_RING
+	aw2_console_mirror_set(cdc_put); /* log bytes follow the shell onto CDC, in order */
+#endif
 	uart_irq_rx_enable(s_cdc);
 	t->api = &s_api;
 	LOG_INF("console_usb: shell and logs on USB CDC ACM 1");

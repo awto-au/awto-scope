@@ -60,7 +60,7 @@ Confidence: ✓ = confirmed from code trace; ? = inferred from context; no ref =
 | PB4 | FPGA_SPI1_SSPI_CS | GPIO output | ✓ | `fw_fpga_sspi_init` / `fw_fpga_send_block` — FPGA bitstream programming CS (SSPI mode), shares PA5/6/7 with runtime access |
 | PB5 | KEYMAT_COL_B | GPIO input | ✓ | `fw_keypad_scan_matrix` |
 | PB6 | KEYMAT_COL_A | GPIO input | ✓ | `fw_keypad_scan_matrix` |
-| PB7 | USB_POWER_FLAG | GPIO input | ✓ | Read by `fw_usb_power_sense_update` into `g_usb_power_flag` (SRAM 0x200023d9). HIGH=USB power ready; LOW=no USB power. Gated on PC2=USB_VBUS_SENSE. Used by `fw_battery_voltage_update` to select charging icon vs battery level display. |
+| PB7 | CHG_STATUS | GPIO input pull-up | ✓ | Read by `fw_usb_power_sense_update` only while PC1 (VBUS) is high, into `g_usb_power_flag`. LOW = charging (animated icon), HIGH = full. Charger pin on the board not traced (awto-2000#238). |
 | PB8 | LED_POWER_GREEN | GPIO output | ✓ | Power-button LED, green; HIGH = on (bench 2026-12-14). Stock `fw_led_gpio_init` configures it with PE3/PE5 and leaves it LOW. The power LED's flashing is not from the MCU (likely the charger IC, awto-2000#232) |
 | PB9 | — | GPIO output | trace | `fw_lcd_gpio_periph_init` configures (mask=0x200, CNF=0x10, mode=3) — return value encodes this. `fw_gpio_lcd_cs_high` sets HIGH. Function unknown — in LCD init path |
 | PB10 | — | — | no ref | never referenced in firmware |
@@ -68,7 +68,7 @@ Confidence: ✓ = confirmed from code trace; ? = inferred from context; no ref =
 | PB12 | KEYMAT_COL_D | GPIO input | ✓ | `fw_keypad_scan_matrix`; also DFU entry at boot (pull LOW) |
 | PB13 | KEYMAT_ROW_5 | GPIO output | ✓ | `fw_keypad_scan_matrix` — driven LOW for row scan |
 | PB14 | KEYMAT_ROW_4 | GPIO output | ✓ | `fw_keypad_scan_matrix` |
-| PB15 | [?] | TIM1_CH3N AF | ✓ | `fw_tim1_pwm_init` configures as AF push-pull 50MHz (mask=0x8000). TIM1 OC3 CCR=651. Function unknown — probe compensation square wave or relay drive candidate. |
+| PB15 | DMM_ISO_DRIVE | TIM1_CH3N AF | ✓ | `fw_tim1_pwm_init` AF push-pull; `fw_tim1_ch3n_drive_start` runs it at 110.6 kHz, ~54 % high, on first DMM entry: powers the isolated DMM side (dmm-cs7721.md). |
 
 ---
 
@@ -76,9 +76,9 @@ Confidence: ✓ = confirmed from code trace; ? = inferred from context; no ref =
 
 | Pin | Function | AF / Peripheral | Confidence | Source |
 |-----|----------|----------------|------------|--------|
-| PC0 | — | GPIO output | trace | Set/clear via BSRR (`fw_usb_pc0_output_set`). Driven HIGH when USB VBUS present (mirrors PC2). Also controlled by scope menu param_cur==3 (boolean, saved in settings). Physical destination unknown — possibly USB hub/switch enable. |
-| PC1 | — | GPIO input pull-down | trace | Configured as input pull-down in `fw_gpio_usb_sense_init` — function unknown |
-| PC2 | USB_VBUS_SENSE | GPIO input | ✓ | Read by `fw_usb_vbus_sense_update` into `g_usb_connected` (SRAM 0x2000d3cd). HIGH=USB cable plugged in. Drives USB charging icon path in `fw_battery_voltage_update`. Boot init drives it LOW (output push-pull) as the "no VBUS" default; external VBUS pulls HIGH through protection resistor → IDR reads HIGH. |
+| PC0 | — | GPIO output | trace | Set/clear via BSRR (`fw_usb_pc0_output_set`). Driven HIGH when USB VBUS present (mirrors PC1 VBUS). Also controlled by scope menu param_cur==3 (boolean, saved in settings). Physical destination unknown — possibly USB hub/switch enable. |
+| PC1 | USB_VBUS_SENSE | GPIO input pull-down | ✓ | `fw_gpio_usb_sense_init` (mask 2), read by `fw_usb_vbus_sense_update` (`movs r1,#2` @0x08020c86) into `g_usb_connected`. HIGH = USB cable plugged in (awto-2000#238). |
+| PC2 | — | GPIO output | trace | Push-pull output driven low at boot in `fw_gpio_usb_sense_init`; never touched again. Role unknown (awto-2000#238). Earlier notes misread it as VBUS sense. |
 | PC3 | KEYMAT_ROW_3 | GPIO output | ✓ | `fw_keypad_scan_matrix` |
 | PC4 | DMM_SR_CLK | GPIO output | ✓ | Shared shift clock (SRCLK) for both DMM 595s (U9 + U600, daisy-chained). Used by both `fw_dmm_usart_send_byte` and `fw_dmm_bit_send_clk`. TSV: `ptr_dmm_gpio_c` (was `flt_cf3c_2p017`, GPIOC base misidentified as float). |
 | PC5 | BATT_SENSE | ADC1_IN15 | ✓ | `fw_battery_voltage_update` / `g_adc1_dma_buf[0]` — battery voltage sense (ratiometric vs VREFINT CH17) |
@@ -187,6 +187,6 @@ Two 74HC595s daisy-chained on a shared serial bus:
 
 **Power button** — PA0 configured as input pull-up/down at boot, polled LOW in `boot_main` before DFU check. Likely the power/on button sense. Power-hold output candidate found 2026-07-14 (GH#150): **PE1**, driven HIGH once by `fw_gpio_dmm_gpio_init` at the very start of `fw_app_main` — see PE1 row above and GH#150 for full trace. Medium-high confidence from code alone; live SWD confirmation still needed before treating this as settled.
 
-**USB detection** — PC2=USB_VBUS_SENSE (HIGH when cable plugged in → `g_usb_connected`), PB7=USB_POWER_FLAG (HIGH when USB power ready → `g_usb_power_flag`). Both confirmed from flash literal pool: ptr_unk_pc2_flag→0x2000d3cd, ptr_unk_pb7_status→0x200023d9. `fw_battery_voltage_update` reads these to select charging icon vs battery gauge display. PC0 is driven HIGH when VBUS present — physical destination unknown (possibly USB hub enable or power switch).
+**USB detection** — PC1=USB_VBUS_SENSE (HIGH when cable plugged in → `g_usb_connected`), PB7=CHG_STATUS (read only with VBUS; LOW = charging → `g_usb_power_flag`). Code trace in awto-2000#238.
 
 **FPGA JTAG** — the MCU does NOT drive JTAG. Programming is via SSPI (SPI1 + PB4). The physical JTAG header on the AFE board is for an external programmer (openFPGALoader) only.

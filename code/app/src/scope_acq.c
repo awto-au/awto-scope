@@ -1,21 +1,31 @@
 #include "scope_acq.h"
+#include "scope_acq_priv.h"
 
 #include <errno.h>
+#include <math.h>
 #include <string.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/sys/atomic.h>
 #include <zephyr/sys/util.h>
+#include "a2k/dsp/acq_limit.h"
+#include "a2k/dsp/cal.h"
 #include "a2k/dsp/scale.h"
+#if defined(CONFIG_AW2_UFM)
+#include "a2k_board/persist.h"
+#endif
 #if defined(CONFIG_AW2_LEDS)
 #include "a2k_board/leds.h"
+#endif
+#if defined(CONFIG_AW2_STOCK_FPGA)
+#include "a2k_board/stock_fpga.h"
 #endif
 
 LOG_MODULE_REGISTER(scope_acq, LOG_LEVEL_INF);
 
 /* Background producer: never starves the UI (main, priority 0) or the shell. */
 #define ACQ_PRIORITY   K_LOWEST_APPLICATION_THREAD_PRIO
-#define ACQ_STACK_SIZE 512    /* 1.25 x measured peak, awto-2000#235 */
+#define ACQ_STACK_SIZE 936    /* 1.25 x 744 B (V07 path, stack_depth.py + exception frame), awto-2000#245 */
 
 /* Frozen ring, oldest first: oldest = wp + post + 2, trigger at DEPTH - post - 2
  * (rtl/scope_capture.py: trigger cycle writes 1 sample, POST writes post + 1). */
@@ -26,8 +36,7 @@ static struct fpga_trigger s_trig = {
 static uint8_t s_tb = SCOPE_ACQ_TB_DEFAULT;
 static atomic_t s_started;       /* captures begun */
 
-/* Armed: check STATUS once per display refresh; a result can't be shown sooner. */
-#define WAIT_POLL_MS CONFIG_LV_DEF_REFR_PERIOD
+#define WAIT_POLL_MS SCOPE_ACQ_POLL_MS
 
 /* One capture per displayed frame: start() requests the first, each consumed frame
  * requests the next. Frames the screen never draws would be wasted SPI traffic. */
@@ -36,7 +45,9 @@ static atomic_t s_trig_gen;      /* bumped by set_trigger: re-arm with the new s
 static K_SEM_DEFINE(s_go, 0, 1);
 static K_MUTEX_DEFINE(s_lock);   /* guards s_trig and s_latest */
 static struct scope_frame s_latest;
-static uint8_t s_back[FPGA_CAPTURE_DEPTH];
+static const struct acq_backend *pick(void);
+static const struct acq_backend *s_be;   /* last picked; NULL until the first capture */
+static struct scope_frame s_work;   /* capture target; copied to s_latest when complete */
 
 void scope_acq_start(void)
 {
@@ -94,6 +105,30 @@ uint8_t scope_acq_get_timebase(void)
 	return tb;
 }
 
+/* Gain for acquisition mode (0 single, 1 dual), channel and V/div; unity without stock cal. */
+uint16_t scope_acq_cal_gain(unsigned int mode, unsigned int ch, uint16_t mv_per_div)
+{
+#if defined(CONFIG_AW2_UFM)
+	return a2k_cal_gain(persist_stock_cal(), mode, ch, a2k_cal_step(mv_per_div));
+#else
+	ARG_UNUSED(mode); ARG_UNUSED(ch); ARG_UNUSED(mv_per_div);
+	return A2K_CAL_UNITY;
+#endif
+}
+
+/* aw2 gateware: CH1 on both interleaved slices = stock single-channel mode 0, channel 0.
+ * V07 stock capture: dual mode 1. */
+uint16_t scope_acq_gain(void)
+{
+	struct fpga_afe a;
+	bool dual = false;
+
+#if defined(CONFIG_AW2_STOCK_FPGA)
+	dual = s_be == &acq_stock;
+#endif
+	return scope_acq_cal_gain(dual, 0, fpga_afe_get(0, &a) ? FPGA_AFE_DEFAULT.mv_per_div : a.mv_per_div);
+}
+
 bool scope_acq_latest(struct scope_frame *out, uint32_t *seen)
 {
 	bool fresh = false;
@@ -111,18 +146,28 @@ bool scope_acq_latest(struct scope_frame *out, uint32_t *seen)
 	return fresh;
 }
 
-/* Wait for a capture begun after the call: the in-flight one finishes, then a new one.
- * Each takes <= 2 records of samples (fill + one signal period within a record) plus one
- * status poll; x1.25 per the timeout rule. */
+/* Wait for a capture begun after the call: the in-flight one finishes, then a new one
+ * (a2k_acq_limit_ms: 2 x the backend's worst_ms x 1.25). No backend yet: nothing will come. */
 bool scope_acq_fresh(struct scope_frame *out)
 {
 	uint32_t seen = 0;
 	uint32_t after = (uint32_t)atomic_get(&s_started);
 	int64_t t0 = k_uptime_get();
-	float rec_ms = FPGA_CAPTURE_DEPTH * a2k_sample_s(a2k_tb_decim(
-		a2k_tb_ns[scope_acq_get_timebase()], FPGA_CAPTURE_DEPTH)) * 1000.0f;
-	int64_t limit_ms = (int64_t)(1.25f * 2.0f * (2.0f * rec_ms + WAIT_POLL_MS)) + 1;
 	bool any = scope_acq_latest(out, &seen);
+
+	/* The acq thread picks the backend (its ident read is SPI, too deep for the caller's stack):
+	 * allow it two display refreshes at the lowest priority to start its first capture. */
+	for (int i = 0; !s_be && scope_acq_running() && i < 2 * SCOPE_ACQ_POLL_MS; i++) {
+		k_sem_give(&s_go);
+		k_sleep(K_MSEC(1));
+	}
+	const struct acq_backend *be = s_be;
+
+	if (!be) {
+		LOG_WRN("scope_acq: no capture backend (no aw2_gateware, no V07 ident)");
+		return any;
+	}
+	int64_t limit_ms = a2k_acq_limit_ms(be->worst_ms(scope_acq_get_timebase()));
 
 	while (scope_acq_running() && !(any && out->start > after)) {
 		if (k_uptime_get() - t0 > limit_ms) {
@@ -136,6 +181,22 @@ bool scope_acq_fresh(struct scope_frame *out)
 	return any;
 }
 
+bool scope_acq_cancelled(atomic_val_t gen)
+{
+	return !atomic_get(&s_running) || atomic_get(&s_trig_gen) != gen;
+}
+
+void scope_acq_afe(unsigned int ch, struct fpga_afe *afe)
+{
+	/* volts need a known V/div: latching relays are unknown until first set */
+	if (fpga_afe_get(ch, afe)) {
+		*afe = FPGA_AFE_DEFAULT;
+		if (fpga_afe_apply(ch, afe)) {
+			LOG_WRN("scope_acq: default CH%u front end not applied", ch + 1);
+		}
+	}
+}
+
 static int arm(const struct fpga_trigger *t)
 {
 	const uint8_t tcfg[] = { t->edge, t->level, t->hyst };
@@ -147,8 +208,8 @@ static int arm(const struct fpga_trigger *t)
 	return rc ?: fpga_write(FPGA_REG_CTRL, &go, 1);
 }
 
-/* Arm, then wait for the freeze. Returns 0 with *wp set, -EAGAIN if stopped or the
- * trigger settings changed (caller re-arms), or an SPI error. */
+/* Arm, then wait for the freeze. Returns 0 with *wp set, -EAGAIN if cancelled
+ * (caller re-arms), or an SPI error. */
 static int capture(const struct fpga_trigger *t, atomic_val_t gen, uint8_t *wp)
 {
 	uint8_t st = 0;
@@ -159,12 +220,65 @@ static int capture(const struct fpga_trigger *t, atomic_val_t gen, uint8_t *wp)
 		if (rc == 0 && (st & FPGA_STATUS_FROZEN)) {
 			return fpga_read(FPGA_REG_WPTRIG, wp, 1);
 		}
-		if (!atomic_get(&s_running) || atomic_get(&s_trig_gen) != gen) {
+		if (scope_acq_cancelled(gen)) {
 			return -EAGAIN;
 		}
 		k_sleep(K_MSEC(WAIT_POLL_MS));
 	}
 	return rc;
+}
+
+static int aw2_capture(struct scope_frame *f, atomic_val_t gen)
+{
+	struct fpga_trigger trig = {
+		.edge = f->edge, .level = f->level, .hyst = SCOPE_ACQ_HYST,
+		.post = FPGA_CAPTURE_DEPTH - 2 - SCOPE_ACQ_TRIG_INDEX, .decim = f->decim,
+	};
+	struct fpga_afe afe;
+	uint8_t wp;
+
+	scope_acq_afe(0, &afe);
+	int rc = capture(&trig, gen, &wp);
+
+	if (rc == 0) {
+		uint16_t oldest = (wp + trig.post + 2) & (FPGA_CAPTURE_DEPTH - 1);
+
+		rc = fpga_read(FPGA_CAPTURE_BASE + oldest, f->s, sizeof(f->s));
+	}
+	f->mv_per_div = afe.mv_per_div;
+	f->mv_per_div2 = 0;
+	f->gain = scope_acq_cal_gain(0, 0, afe.mv_per_div);
+	a2k_cal_apply(f->gain, f->s, sizeof(f->s));
+	f->ts = a2k_sample_s(f->decim);
+	return rc;
+}
+
+static float aw2_sample_s(uint8_t tb)
+{
+	return a2k_sample_s(a2k_tb_decim(a2k_tb_ns[tb], FPGA_CAPTURE_DEPTH));
+}
+
+/* <= 2 records (fill + one signal period within a record) plus one status poll. */
+static uint32_t aw2_worst_ms(uint8_t tb)
+{
+	return (uint32_t)ceilf(2.0f * FPGA_CAPTURE_DEPTH * aw2_sample_s(tb) * 1000.0f) + WAIT_POLL_MS;
+}
+
+static const struct acq_backend acq_aw2 = {
+	.capture = aw2_capture, .sample_s = aw2_sample_s, .worst_ms = aw2_worst_ms,
+};
+/* aw2_gateware answering wins; else the stock V07 design if built in and its ident matches. */
+static const struct acq_backend *pick(void)
+{
+	if (fpga_status()->ok) {
+		return &acq_aw2;
+	}
+#if defined(CONFIG_AW2_STOCK_FPGA)
+	if (stock_fpga_v07()) {
+		return &acq_stock;
+	}
+#endif
+	return NULL;
 }
 
 static void acq_thread(void *a, void *b, void *c)
@@ -173,35 +287,26 @@ static void acq_thread(void *a, void *b, void *c)
 
 	while (true) {
 		k_sem_take(&s_go, K_FOREVER);
-		if (!atomic_get(&s_running) || !fpga_status()->ok) {
+		const struct acq_backend *be = atomic_get(&s_running) ? pick() : NULL;
+
+		if (!be) {
 			continue;
 		}
+		s_be = be;
 		struct fpga_trigger trig;
-		struct fpga_afe afe;
 		atomic_val_t gen = atomic_get(&s_trig_gen);
-		uint8_t wp, tb;
 
-		/* volts need a known V/div: latching relays are unknown until first set */
-		if (fpga_afe_get(0, &afe)) {
-			afe = FPGA_AFE_DEFAULT;
-			if (fpga_afe_apply(0, &afe)) {
-				LOG_WRN("scope_acq: default front end not applied");
-			}
-		}
 		k_mutex_lock(&s_lock, K_FOREVER);
 		trig = s_trig;
-		tb = s_tb;
+		s_work.tb = s_tb;
 		k_mutex_unlock(&s_lock);
-		trig.decim = (uint8_t)a2k_tb_decim(a2k_tb_ns[tb], FPGA_CAPTURE_DEPTH);
-		uint32_t start = (uint32_t)atomic_inc(&s_started) + 1u;
+		s_work.level = trig.level;
+		s_work.edge = trig.edge;
+		s_work.decim = (uint8_t)a2k_tb_decim(a2k_tb_ns[s_work.tb], FPGA_CAPTURE_DEPTH);
+		s_work.start = (uint32_t)atomic_inc(&s_started) + 1u;
 
-		int rc = capture(&trig, gen, &wp);
+		int rc = be->capture(&s_work, gen);
 
-		if (rc == 0) {
-			uint16_t oldest = (wp + trig.post + 2) & (FPGA_CAPTURE_DEPTH - 1);
-
-			rc = fpga_read(FPGA_CAPTURE_BASE + oldest, s_back, sizeof(s_back));
-		}
 		if (rc) {
 			if (rc != -EAGAIN) {
 				LOG_WRN("scope_acq: capture failed rc=%d", rc);
@@ -211,14 +316,8 @@ static void acq_thread(void *a, void *b, void *c)
 			continue;
 		}
 		k_mutex_lock(&s_lock, K_FOREVER);
-		memcpy(s_latest.s, s_back, sizeof(s_back));
-		s_latest.level = trig.level;
-		s_latest.edge = trig.edge;
-		s_latest.tb = tb;
-		s_latest.decim = trig.decim;
-		s_latest.mv_per_div = afe.mv_per_div;
-		s_latest.start = start;
-		s_latest.seq++;
+		s_work.seq = s_latest.seq + 1;
+		s_latest = s_work;
 		k_mutex_unlock(&s_lock);
 	}
 }

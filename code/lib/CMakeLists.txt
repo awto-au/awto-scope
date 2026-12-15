@@ -8,7 +8,10 @@ zephyr_library_sources(
     src/dsp/fs9721.c
     src/dsp/measure.c
     src/dsp/scale.c
+    src/dsp/cal.c
+    src/dsp/acq_limit.c
     src/dsp/waveform.c
+    src/util/hexarg.c
     stm32/src/dma_fill.c
     stm32/src/fsmc.c
     zephyr/src/display_bridge.c

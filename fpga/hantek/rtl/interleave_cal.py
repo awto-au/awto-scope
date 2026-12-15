@@ -12,7 +12,7 @@
 Amaranth, self-checked (loop converges, spur removed), emits interleave_cal.v.
 """
 import os
-from amaranth import Elaboratable, Module, Signal, signed
+from amaranth import Elaboratable, Module, Mux, Signal, signed
 from amaranth.sim import Simulator
 from amaranth.back import verilog
 
@@ -43,7 +43,6 @@ class InterleaveCal(Elaboratable):
     def elaborate(self, platform):
         m = Module()
         sw, wl = self.sw, self.wl
-        accw = sw + wl + 2
 
         # stage 1: register at the pins
         a1 = Signal(sw); b1 = Signal(sw); v1 = Signal()
@@ -53,21 +52,25 @@ class InterleaveCal(Elaboratable):
         m.d.sync += [a2.eq(a1), b2.eq(b1), cb2.eq(b1 + self.off_b), v2.eq(v1)]
         m.d.comb += [self.out_a.eq(a2), self.out_b.eq(cb2), self.out_stb.eq(v2)]
 
-        # window statistics on stage-2 data; one A and one B per valid pair
-        sumA = Signal(signed(accw)); sumB = Signal(signed(accw)); sumBr = Signal(signed(accw))
+        # window statistics on stage-2 data; one A and one B per valid pair.
+        # One accumulator of raw (B - A): corrected error = -mean(B - A) - off_b.
+        sumR = Signal(signed(sw + wl + 1))
         cnt = Signal(wl); wend = Signal()           # wend: this pair ends the window
         minA = Signal(sw, init=(1 << sw) - 1); maxA = Signal(sw)
         minB = Signal(sw, init=(1 << sw) - 1); maxB = Signal(sw)
-        # window-end latches, then a 2-cycle update: err, then off_b (keeps adders unchained)
-        finA = Signal(signed(accw)); finB = Signal(signed(accw)); finBr = Signal(signed(accw))
         ppA = Signal(sw); ppB = Signal(sw)
         upd1 = Signal(); upd2 = Signal()
         err = Signal(signed(sw + 2))
+        dif = Signal(signed(sw + 1))
+        m.d.comb += dif.eq(b2 - a2)
 
         m.d.sync += [upd1.eq(0), upd2.eq(upd1)]
+        # sumR holds the finished window for the cycle after wend (upd1), then restarts
         with m.If(v2):
-            # B: corrected sum drives the loop, raw sum is the mismatch check
-            nA = sumA + a2; nB = sumB + cb2; nBr = sumBr + b2
+            m.d.sync += sumR.eq(Mux(upd1, 0, sumR) + dif)
+        with m.Elif(upd1):
+            m.d.sync += sumR.eq(0)
+        with m.If(v2):
             lo_a = Signal(sw); hi_a = Signal(sw); lo_b = Signal(sw); hi_b = Signal(sw)
             m.d.comb += [lo_a.eq(minA), hi_a.eq(maxA), lo_b.eq(minB), hi_b.eq(maxB)]
             with m.If(a2 < minA): m.d.comb += lo_a.eq(a2)
@@ -77,17 +80,14 @@ class InterleaveCal(Elaboratable):
             m.d.sync += [cnt.eq(cnt + 1), wend.eq(cnt == self.win - 2)]
             with m.If(wend):
                 m.d.sync += [
-                    finA.eq(nA), finB.eq(nB), finBr.eq(nBr),
                     ppA.eq(hi_a - lo_a), ppB.eq(hi_b - lo_b), upd1.eq(1),
-                    sumA.eq(0), sumB.eq(0), sumBr.eq(0),
                     minA.eq((1 << sw) - 1), maxA.eq(0), minB.eq((1 << sw) - 1), maxB.eq(0)]
             with m.Else():
-                m.d.sync += [sumA.eq(nA), sumB.eq(nB), sumBr.eq(nBr),
-                             minA.eq(lo_a), maxA.eq(hi_a), minB.eq(lo_b), maxB.eq(hi_b)]
+                m.d.sync += [minA.eq(lo_a), maxA.eq(hi_a), minB.eq(lo_b), maxB.eq(hi_b)]
 
         with m.If(upd1):
-            m.d.sync += [err.eq((finA >> wl) - (finB >> wl)),
-                         self.meas_offset.eq((finBr >> wl) - (finA >> wl)),
+            m.d.sync += [err.eq(-(sumR >> wl) - self.off_b),
+                         self.meas_offset.eq(sumR >> wl),
                          self.gain_err.eq(ppA - ppB)]
         with m.If(upd2):
             m.d.sync += [self.off_b.eq(self.off_b + (err >> self.mu)),        # LMS correct

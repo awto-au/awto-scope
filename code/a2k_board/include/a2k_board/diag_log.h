@@ -6,10 +6,12 @@
 #include <stdint.h>
 
 #define DIAG_LOG_LINES 16
-#define DIAG_LOG_COLS  40   /* 320 px / 8 px unscii_8 */
+#define DIAG_LOG_COLS  40   /* max chars per diag row; aw_s12 rows are narrower */
 
 /* Virtual key posted as MSG_KEYPAD: bring up the diag screen (physical keys are 1-20). */
 #define DIAG_KEY_SHOW 21
+/* Virtual key: open the relay click test (awto-2000#135). */
+#define DIAG_KEY_RELAYTEST 22
 
 void diag_logf(const char *fmt, ...);
 /* Switch the LCD to the diag screen (posted to the UI thread). */
