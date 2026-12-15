@@ -334,9 +334,9 @@ static bool frame(scpi_t *ctx)
 	return true;
 }
 
-/* Source parameter: CHAN1 / CHANNEL1 only. Choice lists can't match these: the parser's
- * short form of "CHANnel1" is "CHAN", without the digit. */
-static bool source(scpi_t *ctx, scpi_bool_t mandatory)
+/* Source parameter: CHAN1 / CHANNEL1, or 2 (V07 backend only). Choice lists can't match these:
+ * the parser's short form of "CHANnel1" is "CHAN", without the digit. *ch is left alone if absent. */
+static bool source(scpi_t *ctx, scpi_bool_t mandatory, uint8_t *ch)
 {
 	const char *s;
 	size_t len;
@@ -345,6 +345,11 @@ static bool source(scpi_t *ctx, scpi_bool_t mandatory)
 		return !SCPI_ParamErrorOccurred(ctx);   /* absent optional parameter is fine */
 	}
 	if ((len == 5 && !strncasecmp(s, "CHAN1", 5)) || (len == 8 && !strncasecmp(s, "CHANNEL1", 8))) {
+		*ch = 0;
+		return true;
+	}
+	if ((len == 5 && !strncasecmp(s, "CHAN2", 5)) || (len == 8 && !strncasecmp(s, "CHANNEL2", 8))) {
+		*ch = 1;
 		return true;
 	}
 	SCPI_ErrorPush(ctx, SCPI_ERROR_ILLEGAL_PARAMETER_VALUE);
@@ -353,13 +358,27 @@ static bool source(scpi_t *ctx, scpi_bool_t mandatory)
 
 static scpi_result_t wav_source(scpi_t *ctx)
 {
-	return source(ctx, TRUE) ? SCPI_RES_OK : SCPI_RES_ERR;
+	return source(ctx, TRUE, &port(ctx)->src) ? SCPI_RES_OK : SCPI_RES_ERR;
 }
 
 static scpi_result_t wav_source_q(scpi_t *ctx)
 {
-	SCPI_ResultMnemonic(ctx, "CHAN1");
+	SCPI_ResultMnemonic(ctx, port(ctx)->src ? "CHAN2" : "CHAN1");
 	return SCPI_RES_OK;
+}
+
+/* Samples and V/div of channel ch in the port's frame; false (-240) if CH2 was not captured. */
+static bool chan_data(scpi_t *ctx, uint8_t ch, const uint8_t **s, uint16_t *mv)
+{
+	const struct scope_frame *f = &port(ctx)->frame;
+
+	if (ch && !f->mv_per_div2) {
+		SCPI_ErrorPush(ctx, SCPI_ERROR_HARDWARE_ERROR);
+		return false;
+	}
+	*s = ch ? f->s2 : f->s;
+	*mv = ch ? f->mv_per_div2 : f->mv_per_div;
+	return true;
 }
 
 static const scpi_choice_def_t s_format[] = { { "BYTE", 0 }, SCPI_CHOICE_LIST_END };
@@ -391,7 +410,13 @@ static scpi_result_t wav_preamble_q(scpi_t *ctx)
 		return SCPI_RES_ERR;
 	}
 	const struct scope_frame *f = &port(ctx)->frame;
-	float xinc = a2k_sample_s(f->decim);
+	const uint8_t *s;
+	uint16_t mv;
+	float xinc = f->ts;
+
+	if (!chan_data(ctx, port(ctx)->src, &s, &mv)) {
+		return SCPI_RES_ERR;
+	}
 
 	SCPI_ResultInt32(ctx, 0);                      /* BYTE */
 	SCPI_ResultInt32(ctx, 0);                      /* NORMal */
@@ -400,7 +425,7 @@ static scpi_result_t wav_preamble_q(scpi_t *ctx)
 	SCPI_ResultFloat(ctx, xinc);
 	SCPI_ResultFloat(ctx, -(float)SCOPE_ACQ_TRIG_INDEX * xinc);
 	SCPI_ResultInt32(ctx, 0);
-	SCPI_ResultFloat(ctx, a2k_volts_per_code(f->mv_per_div));
+	SCPI_ResultFloat(ctx, a2k_volts_per_code(mv));
 	SCPI_ResultInt32(ctx, 0);
 	SCPI_ResultInt32(ctx, A2K_ZERO_CODE);
 	return SCPI_RES_OK;
@@ -412,7 +437,13 @@ static scpi_result_t wav_data_q(scpi_t *ctx)
 	if (!frame(ctx)) {
 		return SCPI_RES_ERR;
 	}
-	SCPI_ResultArbitraryBlock(ctx, port(ctx)->frame.s, FPGA_CAPTURE_DEPTH);
+	const uint8_t *s;
+	uint16_t mv;
+
+	if (!chan_data(ctx, port(ctx)->src, &s, &mv)) {
+		return SCPI_RES_ERR;
+	}
+	SCPI_ResultArbitraryBlock(ctx, s, FPGA_CAPTURE_DEPTH);
 	return SCPI_RES_OK;
 }
 
@@ -423,7 +454,7 @@ static const scpi_choice_def_t s_items[] = {
 	{ "FTIMe", FTIM }, SCPI_CHOICE_LIST_END
 };
 
-/* :MEASure:ITEM? <item>[,CHANnel1]. Volts (nominal scale), seconds, Hz (docs/hantek/scpi.md). */
+/* :MEASure:ITEM? <item>[,CHANnel1|2]. Volts (nominal scale), seconds, Hz (docs/hantek/scpi.md). */
 static scpi_result_t meas_item_q(scpi_t *ctx)
 {
 	int32_t item;
@@ -432,15 +463,17 @@ static scpi_result_t meas_item_q(scpi_t *ctx)
 	if (!SCPI_ParamChoice(ctx, s_items, &item, TRUE)) {
 		return SCPI_RES_ERR;
 	}
-	if (!source(ctx, FALSE) || !frame(ctx)) {
+	uint8_t ch = port(ctx)->src;
+	const uint8_t *s;
+	uint16_t mv;
+
+	if (!source(ctx, FALSE, &ch) || !frame(ctx) || !chan_data(ctx, ch, &s, &mv)) {
 		return SCPI_RES_ERR;
 	}
-	const struct scope_frame *f = &port(ctx)->frame;
+	a2k_measure(s, FPGA_CAPTURE_DEPTH, &m);
 
-	a2k_measure(f->s, FPGA_CAPTURE_DEPTH, &m);
-
-	float vpc = a2k_volts_per_code(f->mv_per_div);
-	float ts = a2k_sample_s(f->decim);
+	float vpc = a2k_volts_per_code(mv);
+	float ts = port(ctx)->frame.ts;
 	float v = RIGOL_INVALID;
 
 	switch (item) {
