@@ -23,6 +23,7 @@ target_include_directories(app PRIVATE src)
 target_sources(app PRIVATE
     src/main.c
     src/scope_acq.c
+    src/meter.c
     src/screens/screen_placeholder.c
     src/screens/screen_splash.c
     src/screens/screen_home.c

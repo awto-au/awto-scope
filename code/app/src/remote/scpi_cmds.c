@@ -2,10 +2,12 @@
  * Command list and units: docs/hantek/scpi.md. */
 #include "remote/scpi_port.h"
 
+#include <errno.h>
 #include <math.h>
 #include <string.h>
 #include <strings.h>
 #include <zephyr/kernel.h>
+#include "meter.h"
 #include "a2k/dsp/cal.h"
 #include "a2k/dsp/measure.h"
 #include "a2k/dsp/scale.h"
@@ -447,12 +449,48 @@ static scpi_result_t wav_data_q(scpi_t *ctx)
 	return SCPI_RES_OK;
 }
 
-enum item { VMAX, VMIN, VPP, VAVG, VRMS, PER, FREQ, PDUT, RTIM, FTIM };
+enum item { VMAX, VMIN, VPP, VAVG, VRMS, PER, FREQ, PDUT, RTIM, FTIM, VDC, VACRMS, VTRMS, MFREQ };
 static const scpi_choice_def_t s_items[] = {
 	{ "VMAX", VMAX }, { "VMIN", VMIN }, { "VPP", VPP }, { "VAVG", VAVG }, { "VRMS", VRMS },
 	{ "PERiod", PER }, { "FREQuency", FREQ }, { "PDUTy", PDUT }, { "RTIMe", RTIM },
-	{ "FTIMe", FTIM }, SCPI_CHOICE_LIST_END
+	{ "FTIMe", FTIM },
+	{ "VDC", VDC }, { "VACRMS", VACRMS }, { "VTRMS", VTRMS }, { "MFREQuency", MFREQ }, SCPI_CHOICE_LIST_END
 };
+
+/* VDC VACRMS VTRMS MFREQ: many-frame meter readings, [,CHANn[,frames]] (docs/hantek/scpi.md). */
+static scpi_result_t meas_meter(scpi_t *ctx, int32_t item)
+{
+	uint8_t ch = port(ctx)->src;
+	int32_t frames = METER_FRAMES_DEFAULT;
+	struct meter_reading r;
+
+	if (!source(ctx, FALSE, &ch)) {
+		return SCPI_RES_ERR;
+	}
+	if (!SCPI_ParamInt32(ctx, &frames, FALSE) && SCPI_ParamErrorOccurred(ctx)) {
+		return SCPI_RES_ERR;
+	}
+	if (frames < 1 || frames > (int32_t)A2K_METER_MAX_FRAMES) {
+		SCPI_ErrorPush(ctx, SCPI_ERROR_DATA_OUT_OF_RANGE);
+		return SCPI_RES_ERR;
+	}
+	int rc = meter_read(ch, (unsigned)frames, &r);
+
+	if (rc) {
+		SCPI_ErrorPush(ctx, rc == -ENODEV ? SCPI_ERROR_HARDWARE_ERROR : SCPI_ERROR_DATA_CORRUPT);
+		return SCPI_RES_ERR;
+	}
+	float v = RIGOL_INVALID;
+
+	switch (item) {
+	case VDC:    v = (float)r.dc_uv * 1e-6f; break;
+	case VACRMS: v = (float)r.acrms_uv * 1e-6f; break;
+	case VTRMS:  v = (float)r.rms_uv * 1e-6f; break;
+	default:     v = r.freq_hz > 0.0f ? r.freq_hz : v; break;
+	}
+	SCPI_ResultFloat(ctx, v);
+	return SCPI_RES_OK;
+}
 
 /* :MEASure:ITEM? <item>[,CHANnel1|2]. Volts (nominal scale), seconds, Hz (docs/hantek/scpi.md). */
 static scpi_result_t meas_item_q(scpi_t *ctx)
@@ -467,6 +505,9 @@ static scpi_result_t meas_item_q(scpi_t *ctx)
 	const uint8_t *s;
 	uint16_t mv;
 
+	if (item >= VDC) {
+		return meas_meter(ctx, item);
+	}
 	if (!source(ctx, FALSE, &ch) || !frame(ctx) || !chan_data(ctx, ch, &s, &mv)) {
 		return SCPI_RES_ERR;
 	}
