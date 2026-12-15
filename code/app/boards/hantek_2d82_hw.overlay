@@ -1,5 +1,13 @@
 #include <zephyr/dt-bindings/dma/stm32_dma.h>
 
+/* Link limit and load address come from slot0 (CONFIG_USE_DT_CODE_PARTITION in hw.conf); DTC_OVERLAY_FILE=this file
+ * replaces boards/hantek_2d82.overlay, so the chosen node is repeated here. Without it the image links at 0x08000000. */
+/ {
+	chosen {
+		zephyr,code-partition = &slot0_partition;
+	};
+};
+
 /* Real 2D82: STM32F103VET6 has 64 KB SRAM (the board DTS gives Renode 1 MB). */
 &sram0 {
 	reg = <0x20000000 0x10000>;

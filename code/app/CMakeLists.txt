@@ -57,3 +57,9 @@ target_sources(app PRIVATE ${SCPI_SRCS})
 target_include_directories(app PRIVATE ${SCPI_DIR}/inc)
 # USE_CUSTOM_DTOSTRE: the library formats floats itself; picolibc printf here has no %g.
 target_compile_definitions(app PRIVATE USE_FULL_ERROR_LIST=0 USE_CUSTOM_DTOSTRE=1)
+
+# zcheck (UBSan trap): instrument our own code only; LVGL is third party and carried ~64 KB of checks. flash-audit.md
+if(CONFIG_UBSAN AND TARGET modules__lvgl)
+  get_target_property(_lv_srcs modules__lvgl SOURCES)
+  set_source_files_properties(${_lv_srcs} TARGET_DIRECTORY modules__lvgl PROPERTIES COMPILE_FLAGS "-fno-sanitize=undefined")
+endif()
