@@ -1,0 +1,305 @@
+/* `stock` shell: drive the Hantek V07 design still in the FPGA (protocol: stock_fpga.c). Diag builds only. */
+#include <errno.h>
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+#include <zephyr/kernel.h>
+#include <zephyr/shell/shell.h>
+#include "a2k_board/diag_log.h"
+#include "a2k_board/stock_fpga.h"
+#include "stock_fpga_priv.h"
+
+/* Shell output, mirrored to the LCD diag screen */
+#define OUT(sh, ...)  do { shell_print(sh, __VA_ARGS__); diag_logf(__VA_ARGS__); } while (0)
+#define OUTE(sh, ...) do { shell_error(sh, __VA_ARGS__); diag_logf(__VA_ARGS__); } while (0)
+
+static void hexdump(const struct shell *sh, const uint8_t *b, size_t n, size_t base)
+{
+	for (size_t i = 0; i < n; i += 16) {
+		char line[16 * 3 + 1];
+		size_t k = 0;
+
+		for (size_t j = i; j < n && j < i + 16; j++) {
+			k += snprintf(&line[k], sizeof(line) - k, "%02x ", b[j]);
+		}
+		OUT(sh, "%04zx: %s", base + i, line);
+	}
+}
+
+static void stats(const struct shell *sh, const uint8_t *b, size_t n)
+{
+	uint32_t sum[2] = { 0 };
+	uint8_t lo = 0xff, hi = 0;
+
+	for (size_t i = 0; i < n; i++) {
+		sum[i & 1] += b[i];
+		lo = MIN(lo, b[i]);
+		hi = MAX(hi, b[i]);
+	}
+	/* even/odd means separately: dual mode = CH1/CH2, single mode = ADC A/B interleave */
+	OUT(sh, "n=%zu min=%u max=%u mean even=%u odd=%u", n, lo, hi,
+		    n ? sum[0] / ((n + 1) / 2) : 0, n > 1 ? sum[1] / (n / 2) : 0);
+}
+
+/* stock dummy <ff|00>: dummy byte clocked during reads (stock 0xFF; open question #237 q4) */
+static int cmd_dummy(const struct shell *sh, size_t argc, char **argv)
+{
+	diag_log_show();
+	sfpga_dummy_val = strtoul(argv[1], NULL, 16);
+	OUT(sh, "read dummy byte 0x%02x", sfpga_dummy_val);
+	return 0;
+}
+
+/* stock rd <reg> [n] */
+static int cmd_rd(const struct shell *sh, size_t argc, char **argv)
+{
+	diag_log_show();
+	uint8_t reg = strtoul(argv[1], NULL, 0);
+	size_t n = argc > 2 ? strtoul(argv[2], NULL, 0) : sfpga_read_len(reg);
+
+	k_mutex_lock(&sfpga_lock, K_FOREVER);
+	int rc = sfpga_read(reg, n);
+
+	if (rc == 0) {
+		OUT(sh, "[a0][%02x][a0] dummy 0x%02x:", reg, sfpga_dummy_val);
+		hexdump(sh, sfpga_rx, n, 0);
+	}
+	k_mutex_unlock(&sfpga_lock);
+	return rc;
+}
+
+/* stock wr <reg> <byte>... */
+static int cmd_wr(const struct shell *sh, size_t argc, char **argv)
+{
+	diag_log_show();
+	uint8_t reg = strtoul(argv[1], NULL, 0);
+	uint8_t d[8];
+	size_t n = MIN(argc - 2, sizeof(d));
+
+	for (size_t i = 0; i < n; i++) {
+		d[i] = strtoul(argv[2 + i], NULL, 0);
+	}
+	k_mutex_lock(&sfpga_lock, K_FOREVER);
+	int rc = sfpga_write(reg, d, n);
+
+	k_mutex_unlock(&sfpga_lock);
+	OUT(sh, "[a8][%02x] + %zu bytes rc=%d", reg, n, rc);
+	return rc;
+}
+
+/* stock ctl <b1> <b2>: stock arm is [c8][07][g_timebase_fpga_arm_table[tb]] */
+static int cmd_ctl(const struct shell *sh, size_t argc, char **argv)
+{
+	diag_log_show();
+	const uint8_t hdr[3] = { ST_CTRL, strtoul(argv[1], NULL, 0), strtoul(argv[2], NULL, 0) };
+
+	k_mutex_lock(&sfpga_lock, K_FOREVER);
+	int rc = sfpga_xfer(hdr, sizeof(hdr), 0);
+
+	if (rc == 0 && hdr[1] == 0x07) {
+		sfpga_arm_val = hdr[2];
+	}
+	k_mutex_unlock(&sfpga_lock);
+	OUT(sh, "[c8][%02x][%02x] rc=%d", hdr[1], hdr[2], rc);
+	return rc;
+}
+
+/* stock afe <1|2> <cfg>: stock relay double-write */
+static int cmd_afe(const struct shell *sh, size_t argc, char **argv)
+{
+	diag_log_show();
+	unsigned int ch = strtoul(argv[1], NULL, 0);
+	uint8_t cfg = strtoul(argv[2], NULL, 0);
+	int rc = stock_fpga_afe_write(ch, cfg);
+
+	OUT(sh, "CH%u cfg 0x%02x then 0x%02x rc=%d", ch, cfg, cfg & 0xf6, rc);
+	return rc;
+}
+
+/* stock status [count] [ms]: status byte over time (bits 0, [4:2] unknown; #237 q9) */
+static int cmd_status(const struct shell *sh, size_t argc, char **argv)
+{
+	diag_log_show();
+	int count = argc > 1 ? strtol(argv[1], NULL, 0) : 1;
+	int ms = argc > 2 ? strtol(argv[2], NULL, 0) : 10;
+
+	for (int i = 0; i < count; i++) {
+		uint8_t st;
+
+		k_mutex_lock(&sfpga_lock, K_FOREVER);
+		int rc = sfpga_status(&st);
+
+		k_mutex_unlock(&sfpga_lock);
+		if (rc) {
+			return rc;
+		}
+		OUT(sh, "%4d: 0x%02x done=%u ph=%u b0=%u awg=%u", i, st, !!(st & ST_DONE),
+			    (st >> 2) & 7, st & 1, !!(st & BIT(6)));
+		if (i + 1 < count) {
+			k_msleep(ms);
+		}
+	}
+	return 0;
+}
+
+static int burst(uint16_t addr, size_t n, bool hdr8)
+{
+	const uint8_t hdr[8] = { ST_BURST, 0x01, addr & 0xff, addr >> 8,
+				 ST_BURST, 0x01, ST_BURST, 0x01 };
+
+	return sfpga_xfer(hdr, hdr8 ? 8 : 6, n);
+}
+
+/* stock burst <addr> <n> [8] [x]: ring read, 6-byte header (read_samples_full) or 8 (live view);
+ * x = print all n bytes (host parsers), not just the first 64 */
+static int cmd_burst(const struct shell *sh, size_t argc, char **argv)
+{
+	diag_log_show();
+	uint16_t addr = strtoul(argv[1], NULL, 0);
+	size_t n = MIN(strtoul(argv[2], NULL, 0), MAX_RX);
+	bool hdr8 = false, all = false;
+
+	for (size_t i = 3; i < argc; i++) {
+		hdr8 |= !strcmp(argv[i], "8");
+		all |= !strcmp(argv[i], "x");
+	}
+	k_mutex_lock(&sfpga_lock, K_FOREVER);
+	int rc = burst(addr, n, hdr8);
+
+	if (rc == 0) {
+		stats(sh, sfpga_rx, n);
+		if (all) {
+			for (size_t i = 0; i < n; i += 32) {
+				char line[32 * 2 + 1];
+
+				for (size_t j = 0; j < 32 && i + j < n; j++) {
+					snprintf(&line[2 * j], 3, "%02x", sfpga_rx[i + j]);
+				}
+				shell_print(sh, "X %04zx %s", addr + i, line);
+			}
+		} else {
+			hexdump(sh, sfpga_rx, MIN(n, 64), addr);
+		}
+	}
+	k_mutex_unlock(&sfpga_lock);
+	return rc;
+}
+
+/* stock cap [div] [tbl] [n]: REG 0f = div, arm [c8][07][tbl], wait done, read the last n.
+ * Wait limit = 1.25 x ring fill time at 250 MS/s / (div+1); a trigger that never fires
+ * (no signal in normal sweep) shows as a timeout with the last status byte. */
+static int cmd_cap(const struct shell *sh, size_t argc, char **argv)
+{
+	diag_log_show();
+	uint32_t div = argc > 1 ? strtoul(argv[1], NULL, 0) : 49;   /* stock boot: 49 = 5 MS/s */
+	uint8_t tbl = argc > 2 ? strtoul(argv[2], NULL, 0) : 0x81;  /* 0x81-0x83 seen in an SWD dump */
+	size_t n = argc > 3 ? MIN(strtoul(argv[3], NULL, 0), MAX_RX) : 256;
+	uint32_t fill_us = (uint32_t)((uint64_t)RING_LEN * (div + 1) / 250);
+	uint32_t limit_ms = MAX(1, fill_us * 5 / 4 / 1000);
+	const uint8_t d4[4] = { div, div >> 8, div >> 16, div >> 24 };
+	const uint8_t arm[3] = { ST_CTRL, 0x07, tbl };
+	uint8_t st = 0;
+	int64_t t0;
+	int rc;
+
+	k_mutex_lock(&sfpga_lock, K_FOREVER);
+	rc = sfpga_write(0x0f, d4, 4);
+	rc = rc ?: sfpga_xfer(arm, sizeof(arm), 0);
+	if (rc == 0) {
+		sfpga_arm_val = tbl;
+	}
+	t0 = k_uptime_get();
+	while (rc == 0) {
+		rc = sfpga_status(&st);
+		if (rc || (st != 0xff && (st & ST_DONE)) || k_uptime_get() - t0 > limit_ms) {
+			break;
+		}
+		k_msleep(1);
+	}
+	int64_t took = k_uptime_get() - t0;
+
+	if (rc || st == 0xff || !(st & ST_DONE)) {
+		k_mutex_unlock(&sfpga_lock);
+		OUTE(sh, "cap: not done after %lld ms (limit %u ms, status 0x%02x, rc %d)",
+			    took, limit_ms, st, rc);
+		return rc ? rc : -ETIMEDOUT;
+	}
+	rc = sfpga_read(0x03, 2);
+	uint16_t e = sfpga_rx[0] | (sfpga_rx[1] << 8);
+
+	rc = rc ?: sfpga_read(0x01, 2);
+	uint16_t wp = sfpga_rx[0] | (sfpga_rx[1] << 8);
+	int32_t start = (int32_t)e * 2 - (int32_t)n;   /* stock single-channel read start */
+
+	if (start < 0) {
+		start += RING_LEN;
+	}
+	OUT(sh, "cap: done in %lld ms, status 0x%02x, REG03 0x%04x REG01 0x%04x, start 0x%04x",
+		    took, st, e, wp, start);
+	rc = rc ?: burst(start, n, false);
+	if (rc == 0) {
+		stats(sh, sfpga_rx, n);
+		hexdump(sh, sfpga_rx, MIN(n, 64), start);
+	}
+	k_mutex_unlock(&sfpga_lock);
+	return rc;
+}
+
+/* stock awgsine [amp]: stock fw_awg_mode_enable order: REG1c amplitude (LE, 0x6665 = 2 V),
+ * REG1e DC offset (0x7fff = 0 V; unset it wraps the sine into a square), full-scale table
+ * (BE int16, negated), REG02 bit6. No REG02 shadow here: we write 0x40 (stock RMWs it). */
+static int cmd_awgsine(const struct shell *sh, size_t argc, char **argv)
+{
+	diag_log_show();
+	uint16_t amp = argc > 1 ? strtoul(argv[1], NULL, 0) : 0x6665;
+	static uint8_t buf[2 + 2 * AWG_PTS];
+	const uint8_t amp_le[2] = { amp & 0xff, amp >> 8 };
+	const uint8_t off_le[2] = { 0xff, 0x7f };
+	const uint8_t en = 0x40;
+
+	buf[0] = ST_AWG;
+	buf[1] = 0x00;
+	for (int i = 0; i < AWG_PTS; i++) {
+		int16_t v = -(int16_t)(32767.0f * sinf(2.0f * 3.14159265f * i / AWG_PTS));
+
+		buf[2 + 2 * i] = (uint16_t)v >> 8;
+		buf[3 + 2 * i] = v & 0xff;
+	}
+	k_mutex_lock(&sfpga_lock, K_FOREVER);
+	int rc = sfpga_write(0x1c, amp_le, 2);
+
+	rc = rc ?: sfpga_write(0x1e, off_le, 2);
+	rc = rc ?: sfpga_xfer(buf, sizeof(buf), 0);
+	rc = rc ?: sfpga_write(0x02, &en, 1);
+	k_mutex_unlock(&sfpga_lock);
+	OUT(sh, "awg sine: REG1c=0x%04x REG1e=0x7fff table %d pts, REG02=0x40 rc=%d (freq: stock wr 0x18)",
+		    amp, AWG_PTS, rc);
+	return rc;
+}
+
+/* stock stats [clear]: register-read retry counters */
+static int cmd_stats(const struct shell *sh, size_t argc, char **argv)
+{
+	diag_log_show();
+	k_mutex_lock(&sfpga_lock, K_FOREVER);
+	OUT(sh, "reads %u retries %u no-answer %u", sfpga_reads, sfpga_retries, sfpga_noanswer);
+	if (argc > 1) {
+		sfpga_reads = sfpga_retries = sfpga_noanswer = 0;
+	}
+	k_mutex_unlock(&sfpga_lock);
+	return 0;
+}
+
+SHELL_STATIC_SUBCMD_SET_CREATE(sub_stock,
+	SHELL_CMD_ARG(stats, NULL, "stats [clear]: read retry counters", cmd_stats, 1, 1),
+	SHELL_CMD_ARG(rd, NULL, "rd <reg> [n]: [a0][reg][a0] + n", cmd_rd, 2, 1),
+	SHELL_CMD_ARG(wr, NULL, "wr <reg> <byte>...: [a8][reg][bytes]", cmd_wr, 3, 7),
+	SHELL_CMD_ARG(ctl, NULL, "ctl <b1> <b2>: [c8][b1][b2] (arm = 07 <tbl>)", cmd_ctl, 3, 0),
+	SHELL_CMD_ARG(afe, NULL, "afe <1|2> <cfg>: relay double-write", cmd_afe, 3, 0),
+	SHELL_CMD_ARG(status, NULL, "status [count] [ms]", cmd_status, 1, 2),
+	SHELL_CMD_ARG(burst, NULL, "burst <addr> <n> [8] [x]: ring read; x = all bytes", cmd_burst, 3, 2),
+	SHELL_CMD_ARG(cap, NULL, "cap [div] [tbl] [n]: set rate, arm, wait, read", cmd_cap, 1, 3),
+	SHELL_CMD_ARG(awgsine, NULL, "awgsine [amp]: REG1c amp (0x6665=2 V), REG1e 0 V, sine table, AWG on", cmd_awgsine, 1, 1),
+	SHELL_CMD_ARG(dummy, NULL, "dummy <ff|00>: read dummy byte", cmd_dummy, 2, 0),
+	SHELL_SUBCMD_SET_END);
+SHELL_CMD_REGISTER(stock, &sub_stock, "Hantek V07 FPGA design, stock SPI protocol (awto-2000#237)", NULL);
