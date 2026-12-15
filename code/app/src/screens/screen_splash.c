@@ -12,7 +12,31 @@
 #include <zephyr/kernel.h>
 #include <lvgl.h>
 
-extern const lv_image_dsc_t awto_logo;
+extern const lv_image_dsc_t awto_wordmark;   /* "awto-2000", Poppins SemiBold, white on red */
+
+/* Mark geometry from awto_logo_primary.svg (1024 canvas), scaled by K_NUM/K_DEN, cropped to its ink bbox */
+#define K_NUM 23
+#define K_DEN 100
+#define PX(v) (((v) * K_NUM + K_DEN / 2) / K_DEN)
+#define MARK_W PX(750)    /* box outer 134..884 */
+#define MARK_H PX(732)    /* circle top 128 .. box bottom 860 */
+#define GAP    12
+
+static lv_obj_t *mark_part(lv_obj_t *parent, int x, int y, int w, int h, int border, bool round, lv_color_t red)
+{
+	lv_obj_t *o = lv_obj_create(parent);
+
+	lv_obj_remove_style_all(o);
+	lv_obj_set_pos(o, PX(x), PX(y));
+	lv_obj_set_size(o, PX(w), PX(h));
+	lv_obj_set_style_border_width(o, border, 0);
+	lv_obj_set_style_border_color(o, lv_color_white(), 0);
+	lv_obj_set_style_border_opa(o, LV_OPA_COVER, 0);
+	lv_obj_set_style_bg_color(o, red, 0);
+	lv_obj_set_style_bg_opa(o, round ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+	lv_obj_set_style_radius(o, round ? LV_RADIUS_CIRCLE : 0, 0);
+	return o;
+}
 
 #define HOLD_MS    1200   /* logo on screen; a look, not a wait for hardware */
 #define FADE_MS     400
@@ -73,13 +97,24 @@ static void splash_enter(void *ctx)
 {
 	ARG_UNUSED(ctx);
 	s_scr = lv_obj_create(NULL);
-	lv_obj_set_style_bg_color(s_scr, lv_color_make(0xDC, 0x03, 0x08), LV_PART_MAIN);   /* brand red, awto_logo_primary.svg */
+	lv_obj_set_style_bg_color(s_scr, lv_color_make(0xDC, 0x03, 0x08), LV_PART_MAIN);   /* brand red */
 	lv_obj_set_style_bg_opa(s_scr, LV_OPA_COVER, LV_PART_MAIN);
+
+	lv_color_t red = lv_color_make(0xDC, 0x03, 0x08);
+	int top = (240 - (MARK_H + GAP + awto_wordmark.header.h)) / 2;
+
+	lv_obj_t *mark = lv_obj_create(s_scr);
+
+	lv_obj_remove_style_all(mark);
+	lv_obj_set_size(mark, MARK_W, MARK_H);
+	lv_obj_align(mark, LV_ALIGN_TOP_MID, 0, top);
+	mark_part(mark, 0, 120, 750, 612, PX(24), false, red);       /* box: 726x588 + stroke 24, y 248 */
+	mark_part(mark, 244, 0, 264, 264, PX(22), true, red);        /* ring: r 121 + stroke 22, centre (510,260) */
 
 	lv_obj_t *img = lv_image_create(s_scr);
 
-	lv_image_set_src(img, &awto_logo);
-	lv_obj_center(img);
+	lv_image_set_src(img, &awto_wordmark);
+	lv_obj_align(img, LV_ALIGN_TOP_MID, 0, top + MARK_H + GAP);
 	lv_screen_load(s_scr);
 	s_t0 = k_uptime_get();
 	s_pct = BL_ON_PCT;

@@ -26,7 +26,7 @@ target_sources(app PRIVATE
     src/screens/screen_placeholder.c
     src/screens/screen_splash.c
     src/screens/screen_home.c
-    src/screens/awto_logo.c
+    src/screens/awto_wordmark.c
     src/screens/screen_waveform.c
     src/screens/screen_dmm.c
     src/screens/font_dmm_pos.c
