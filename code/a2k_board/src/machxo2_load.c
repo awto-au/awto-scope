@@ -8,6 +8,7 @@
 #include <zephyr/shell/shell.h>
 #include <stdlib.h>
 #include <string.h>
+#include "a2k/util/hexarg.h"
 
 #define SSPI_NODE  DT_NODELABEL(machxo2_sspi)
 #define PROBE_NODE DT_NODELABEL(fpga_spi)
@@ -344,12 +345,10 @@ static int cmd_probe_rd(const struct shell *sh, size_t argc, char **argv)
 		shell_error(sh, "fpga probe rd: spi error %d", rc);
 		return rc;
 	}
-	size_t m = 2;
+	int mi = a2k_probe_marker(rx, PROBE_MAX_DUMMY);
+	size_t m = (size_t)mi;
 
-	while (m < 2 + PROBE_MAX_DUMMY && rx[m] != 0x00) {
-		m++;
-	}
-	if (m == 2 + PROBE_MAX_DUMMY) {
+	if (mi < 0) {
 		shell_error(sh, "fpga probe rd: no 00 marker in %d bytes (no probe image?)", PROBE_MAX_DUMMY);
 		shell_hexdump(sh, rx + 2, PROBE_MAX_DUMMY);
 		return -ENODEV;

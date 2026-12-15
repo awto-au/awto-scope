@@ -9,6 +9,7 @@ zephyr_library_sources(
     src/dsp/measure.c
     src/dsp/scale.c
     src/dsp/waveform.c
+    src/util/hexarg.c
     stm32/src/dma_fill.c
     stm32/src/fsmc.c
     zephyr/src/display_bridge.c

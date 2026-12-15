@@ -187,11 +187,11 @@ static int cmd_dummy(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
-/* stock rd <reg> [n] */
+/* stock rd <reg hex> [n] */
 static int cmd_rd(const struct shell *sh, size_t argc, char **argv)
 {
 	diag_log_show();
-	uint8_t reg = strtoul(argv[1], NULL, 0);
+	uint8_t reg = strtoul(argv[1], NULL, 16);
 	size_t n = argc > 2 ? strtoul(argv[2], NULL, 0) : read_len(reg);
 
 	k_mutex_lock(&s_lock, K_FOREVER);
@@ -205,16 +205,16 @@ static int cmd_rd(const struct shell *sh, size_t argc, char **argv)
 	return rc;
 }
 
-/* stock wr <reg> <byte>... */
+/* stock wr <reg hex> <byte hex>... */
 static int cmd_wr(const struct shell *sh, size_t argc, char **argv)
 {
 	diag_log_show();
-	uint8_t reg = strtoul(argv[1], NULL, 0);
+	uint8_t reg = strtoul(argv[1], NULL, 16);
 	uint8_t d[8];
 	size_t n = MIN(argc - 2, sizeof(d));
 
 	for (size_t i = 0; i < n; i++) {
-		d[i] = strtoul(argv[2 + i], NULL, 0);
+		d[i] = strtoul(argv[2 + i], NULL, 16);
 	}
 	k_mutex_lock(&s_lock, K_FOREVER);
 	int rc = st_write(reg, d, n);

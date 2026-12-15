@@ -10,6 +10,7 @@
 #include <string.h>
 #include <soc.h>
 #include "a2k_board/drv.h"
+#include "a2k/util/hexarg.h"
 #include "a2k_board/supervisor.h"
 
 LOG_MODULE_REGISTER(a2k_lcd, LOG_LEVEL_INF);
@@ -271,7 +272,7 @@ static void lcd_blit_dma(const uint16_t *src, uint32_t n)
 static void lcd_fill_pixels(uint32_t n, uint16_t colour)
 {
 #if defined(CONFIG_AW2_LCD_DMA)
-	if (n >= LCD_DMA_MINPX) {
+	if (a2k_use_dma(n, LCD_DMA_MINPX)) {
 		lcd_fill_dma(n, colour);
 		return;
 	}
@@ -308,7 +309,7 @@ static int zd_write(const struct device *dev, const uint16_t x, const uint16_t y
 		 * packed since LVGL's own draw buffer has no row padding. */
 		uint32_t n = (uint32_t)w * h;
 #if defined(CONFIG_AW2_LCD_DMA)
-		if (n >= LCD_DMA_MINPX) {
+		if (a2k_use_dma(n, LCD_DMA_MINPX)) {
 			lcd_blit_dma(p, n);
 		} else {
 			lcd_push_buf(p, n);
