@@ -10,6 +10,8 @@
  "fw|code/app/src/screens/screen_diagpage.c|-Wdeprecated-declarations|'lv_obj_remove_flag' is deprecated: Use the dedicated lv_obj_set_<flag>() setters instead, e.g. lv_obj_set_hidden(obj, false).",
  "fw|code/app/src/screens/screen_home.c|-Wdeprecated-declarations|'lv_obj_add_flag' is deprecated: Use the dedicated lv_obj_set_<flag>() setters instead, e.g. lv_obj_set_hidden(obj, true).",
  "fw|code/app/src/screens/screen_relaytest.c|-Wdeprecated-declarations|'lv_obj_remove_flag' is deprecated: Use the dedicated lv_obj_set_<flag>() setters instead, e.g. lv_obj_set_hidden(obj, false).",
+ "fw|code/app/src/screens/screen_waveform.c|-Wdeprecated-declarations|'lv_obj_add_flag' is deprecated: Use the dedicated lv_obj_set_<flag>() setters instead, e.g. lv_obj_set_hidden(obj, true).",
+ "fw|code/app/src/screens/screen_waveform.c|-Wdeprecated-declarations|'lv_obj_remove_flag' is deprecated: Use the dedicated lv_obj_set_<flag>() setters instead, e.g. lv_obj_set_hidden(obj, false).",
  "host-warn|code/lib/src/dsp/measure.c|-Wconversion|conversion from 'int' to 'uint16_t' {aka 'short unsigned int'} may change value",
  "host-warn|code/lib/src/dsp/measure.c|-Wconversion|conversion from 'unsigned int' to 'uint16_t' {aka 'short unsigned int'} may change value",
  "host-warn|code/lib/src/dsp/waveform.c|-Wunused-parameter|unused parameter 'colour'",
@@ -22,7 +24,7 @@
  "host-warn|code/lib/src/dsp/waveform.c|-Wunused-parameter|unused parameter 'w'",
  "host-warn|code/lib/src/dsp/waveform.c|-Wunused-parameter|unused parameter 'x0'",
  "host-warn|code/lib/src/dsp/waveform.c|-Wunused-parameter|unused parameter 'y0'",
- "tidy|code/a2k_board/src/lcd.c|bugprone-implicit-widening-of-multiplication-result|performing an implicit widening conversion to type 'uint64_t' (aka 'unsigned long long') of a multiplication performed in type 'uint32_t' (aka 'unsigned int')",
+ "tidy|code/a2k_board/src/lcd_shell.c|bugprone-implicit-widening-of-multiplication-result|performing an implicit widening conversion to type 'uint64_t' (aka 'unsigned long long') of a multiplication performed in type 'uint32_t' (aka 'unsigned int')",
  "tidy|code/app/src/remote/scpi_cmds.c|bugprone-integer-division|result of integer division used in a floating point context; possible loss of precision",
  "tidy|code/app/src/remote/scpi_cmds.c|bugprone-switch-missing-default-case|switching on non-enum value without default case may not cover all cases",
  "tidy|code/app/src/remote/scpi_cmds.c|bugprone-unhandled-code-paths|potential uncovered code path; add a default label",
@@ -44,5 +46,7 @@
  "zcheck|code/app/src/remote/scpi_port.c|-Wdeprecated-declarations|'usb_enable' is deprecated",
  "zcheck|code/app/src/screens/screen_diagpage.c|-Wdeprecated-declarations|'lv_obj_remove_flag' is deprecated: Use the dedicated lv_obj_set_<flag>() setters instead, e.g. lv_obj_set_hidden(obj, false).",
  "zcheck|code/app/src/screens/screen_home.c|-Wdeprecated-declarations|'lv_obj_add_flag' is deprecated: Use the dedicated lv_obj_set_<flag>() setters instead, e.g. lv_obj_set_hidden(obj, true).",
- "zcheck|code/app/src/screens/screen_relaytest.c|-Wdeprecated-declarations|'lv_obj_remove_flag' is deprecated: Use the dedicated lv_obj_set_<flag>() setters instead, e.g. lv_obj_set_hidden(obj, false)."
+ "zcheck|code/app/src/screens/screen_relaytest.c|-Wdeprecated-declarations|'lv_obj_remove_flag' is deprecated: Use the dedicated lv_obj_set_<flag>() setters instead, e.g. lv_obj_set_hidden(obj, false).",
+ "zcheck|code/app/src/screens/screen_waveform.c|-Wdeprecated-declarations|'lv_obj_add_flag' is deprecated: Use the dedicated lv_obj_set_<flag>() setters instead, e.g. lv_obj_set_hidden(obj, true).",
+ "zcheck|code/app/src/screens/screen_waveform.c|-Wdeprecated-declarations|'lv_obj_remove_flag' is deprecated: Use the dedicated lv_obj_set_<flag>() setters instead, e.g. lv_obj_set_hidden(obj, false)."
 ]

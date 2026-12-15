@@ -81,8 +81,11 @@ static int cmd_rd(const struct shell *sh, size_t argc, char **argv)
 	diag_log_show();
 	uint32_t reg, n;
 
-	if (!arg_hex(sh, argv[1], 0xFF, &reg) ||
-	    (argc > 2 ? !arg_num(sh, argv[2], MAX_RX, &n) : (n = sfpga_read_len(reg), false))) {
+	if (!arg_hex(sh, argv[1], 0xFF, &reg)) {
+		return -EINVAL;
+	}
+	n = sfpga_read_len(reg);
+	if (argc > 2 && !arg_num(sh, argv[2], MAX_RX, &n)) {
 		return -EINVAL;
 	}
 
