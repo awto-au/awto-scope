@@ -16,7 +16,14 @@
 #define FPGA_REG_TEDGE      0x1C10u   /* FPGA_EDGE_*; TLEVEL and THYST follow at +1, +2 */
 #define FPGA_REG_DECIM      0x1C14u   /* [3:0] log2 decimation: 250 MSa/s >> n */
 #define FPGA_REG_POSTDLY    0x1C18u   /* samples captured after the trigger */
+#define FPGA_REG_FORCE      0x1C08u   /* bit0: forced trigger, fires once the ring is full (EFB image) */
+#define FPGA_REG_AWG_CTRL   0x1E20u   /* [0] run, [2:1] wave, [3] pin 60 level (EFB image) */
+#define FPGA_REG_AWG_FREQ   0x1E24u   /* 4 bytes LE, f = word * 125 MHz / 2^32 */
+#define FPGA_REG_AWG_AMP    0x1E28u   /* 2 bytes LE, stock REG1c scale; bits [14:11] used: gain = word / 0x8000, max 15/16 */
+#define FPGA_REG_AWG_OFF    0x1E2Au   /* 2 bytes LE, stock REG1e scale: 0x7FFF = 0 V; bits [15:4] used */
 #define FPGA_REG_MEASOFF    0x1F04u   /* interleave-cal measured B-slice offset */
+#define FPGA_REG_PWM1       0x1D10u   /* CH1 offset PWM word, 2 bytes LE, pad 3; CH2 at +2, pad 2 */
+#define FPGA_REG_FAST       0x1D20u   /* bit0 FAST CH1, bit1 FAST CH2, bit2 drive the CH2 offset pad (EFB image) */
 #define FPGA_REG_AFE1       0x1D00u   /* CH1 front-end byte -> U1 74HC595; CH2 at +1 -> U7 */
 #define FPGA_REG_UNMAPPED   0x1FFFu   /* unmapped: reads FPGA_UNMAPPED_VALUE (alive probe) */
 #define FPGA_UNMAPPED_VALUE 0xA5u
@@ -46,14 +53,28 @@ struct fpga_trigger {
 	uint8_t hyst;
 	uint8_t post;
 	uint8_t decim;   /* log2; 0 = 250 MSa/s */
+	bool    force;   /* trigger without an edge once the ring has filled (EFB image only) */
 };
 
 int              fpga_init(void);
 const a2k_drv_t *fpga_status(void);
+/* true after loading the AW2G (EFB) image: reads use the SDBRE marker framing; false = V07/fabric. */
+void             fpga_set_efb_framing(bool efb);
 int              fpga_read(uint16_t addr, uint8_t *buf, size_t n);
 int              fpga_write(uint16_t addr, const uint8_t *buf, size_t n);
 /* Set the trigger, arm, wait for the freeze; *wp_trig = ring index of the trigger sample. */
 int              fpga_capture(const struct fpga_trigger *trig, uint8_t *wp_trig);
+/* AWG on the aw2 DDS (EFB image): wave 0 sine, 1 square, 2 ramp, 3 triangle; hz <= 62.5 MHz.
+ * amp/off use the stock REG1c/REG1e words (stock sine: amp 0x6665, off 0x7FFF = 0 V); amp is
+ * rounded to the gateware's 4 bits (step 0x800, max 0x7800). pin60 = level on the amp enable/mute pin
+ * (polarity unconfirmed). hz = 0 stops the output. */
+/* Stock volts -> words: amp = trunc(A * cal / 2.5 * 32767), off = 32767 - (V + trim) * cal / 2.5 * 32767,
+ * cal/trim from the stock UFM block (1 / 0 when absent; *cal_ok tells which). */
+void             fpga_awg_volts(int32_t peak_mv, int32_t off_mv, uint16_t *amp, uint16_t *off, bool *cal_ok);
+int              fpga_awg_set(unsigned int wave, uint32_t hz, uint16_t amp, uint16_t off, bool pin60);
+/* Offset PWM word for channel 0/1 (EFB image): pad high fraction = 1 - word / 65536. Channel 1 also
+ * enables its output pad. */
+int              fpga_offset_set(unsigned int ch, uint16_t word);
 /* Front-end settings for one channel. */
 struct fpga_afe {
 	uint16_t mv_per_div;   /* 10..10000, OEM steps */

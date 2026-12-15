@@ -61,6 +61,9 @@ int persist_init(void);
  * no valid volt block (flags at 0x1f8 / 0x2f4 != 1): callers use unity. */
 const struct a2k_cal *persist_stock_cal(void);
 
+/* Stock AWG cal factor and offset trim from UFM (flag 0x29C == 1); false = absent, use 1 and 0. */
+bool persist_stock_awg_cal(float *cal, float *trim);
+
 /* Apply loaded settings to the drivers. Call once, after all drivers are up and before arming. */
 void persist_apply_settings(void);
 

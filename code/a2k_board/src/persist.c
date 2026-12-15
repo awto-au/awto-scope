@@ -105,6 +105,27 @@ static bool stock_cal_load(void)
 	return true;
 }
 
+/* Stock AWG volt-cal: flag at 0x29C, float cal at 0x2A0, float trim at 0x2A4 (awto-2000#245). */
+#define STOCK_AWG_FLAG_OFS 0x29C
+#define STOCK_AWG_CAL_OFS  0x2A0
+
+bool persist_stock_awg_cal(float *cal, float *trim)
+{
+	uint8_t pg[UFM_PAGE_BYTES];
+	uint8_t flag;
+
+	if (ufm_read(STOCK_AWG_FLAG_OFS / UFM_PAGE_BYTES, 1, pg)) {
+		return false;
+	}
+	flag = pg[STOCK_AWG_FLAG_OFS % UFM_PAGE_BYTES];
+	if (flag != 1 || ufm_read(STOCK_AWG_CAL_OFS / UFM_PAGE_BYTES, 1, pg)) {
+		return false;
+	}
+	memcpy(cal, &pg[STOCK_AWG_CAL_OFS % UFM_PAGE_BYTES], sizeof(float));
+	memcpy(trim, &pg[(STOCK_AWG_CAL_OFS + 4) % UFM_PAGE_BYTES], sizeof(float));
+	return true;
+}
+
 const struct a2k_cal *persist_stock_cal(void)
 {
 	return s_stock_ok ? &s_stock : NULL;

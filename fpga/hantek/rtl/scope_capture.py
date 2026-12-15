@@ -26,7 +26,12 @@ EDGE_RISING, EDGE_FALLING, EDGE_ANY = 0, 1, 2
 class ScopeCapture(Elaboratable):
     LATENCY = 3   # input pair -> ring write (2 compare stages + Schmitt/edge stage)
 
-    def __init__(self, depth=256, sw=8, rd_domain="sync"):
+    def __init__(self, depth=256, sw=8, rd_domain="sync", split_mem=False, wr_domain="bus", pbits=16):
+        # split_mem: 4 byte-lane memories written one 4-sample word per wr_domain clock (half the
+        # pair rate, EBR clock limit); words are staged in sync and held for one wr_domain period.
+        self.split_mem = split_mem
+        self.wr_domain = wr_domain
+        assert not split_mem or sw == 8
         assert depth & (depth - 1) == 0 and depth >= 4    # power of 2: fill saturates on its top bit
         self.depth = depth
         self.rd_domain = rd_domain
@@ -41,12 +46,15 @@ class ScopeCapture(Elaboratable):
         self.trig_level = Signal(sw)
         self.trig_hyst  = Signal(sw)
         self.trig_edge  = Signal(2)
-        self.post_delay = Signal(16)
+        self.post_delay = Signal(pbits)
+        self.pbits = pbits
+        self.force      = Signal()         # level: trigger on the next pair once the ring has filled (auto/forced)
         # status registers
         self.armed      = Signal()
         self.triggered  = Signal()
         self.frozen     = Signal()
         self.wp_trig    = Signal(self.aw)
+        self.wr_dbg     = Signal(self.aw)  # pair write address (debug)
         # frozen-ring readback, per sample: synchronous in rd_domain (EBR has independent
         # port clocks); rd_data is valid after the edge that samples rd_addr
         self.rd_addr    = Signal(self.aw)
@@ -55,13 +63,26 @@ class ScopeCapture(Elaboratable):
     def elaborate(self, platform):
         m = Module()
         sw, pw = self.sw, self.aw - 1
-        m.submodules.mem = mem = Memory(shape=2 * sw, depth=self.depth // 2, init=[])
-        wrp = mem.write_port(granularity=sw)
-        rdp = mem.read_port(domain=self.rd_domain)
         rd_hi = Signal()
         m.d[self.rd_domain] += rd_hi.eq(self.rd_addr[0])
-        m.d.comb += [rdp.addr.eq(self.rd_addr[1:]),
-                     self.rd_data.eq(Mux(rd_hi, rdp.data[sw:], rdp.data[:sw]))]
+        if self.split_mem:
+            mems = [Memory(shape=sw, depth=self.depth // 4, init=[]) for _ in range(4)]
+            for i, mm in enumerate(mems):
+                m.submodules[f"mem{i}"] = mm
+            wports = [mm.write_port(domain=self.wr_domain) for mm in mems]
+            rports = [mm.read_port(domain=self.rd_domain) for mm in mems]
+            rd_sel = Signal(2)
+            m.d[self.rd_domain] += rd_sel.eq(self.rd_addr[:2])
+            m.d.comb += [r.addr.eq(self.rd_addr[2:]) for r in rports]
+            with m.Switch(rd_sel):
+                for i in range(4):
+                    with m.Case(i): m.d.comb += self.rd_data.eq(rports[i].data)
+        else:
+            m.submodules.mem = mem = Memory(shape=2 * sw, depth=self.depth // 2, init=[])
+            wrp = mem.write_port(granularity=sw)
+            rdp = mem.read_port(domain=self.rd_domain)
+            m.d.comb += [rdp.addr.eq(self.rd_addr[1:]),
+                         self.rd_data.eq(Mux(rd_hi, rdp.data[sw:], rdp.data[:sw]))]
 
         # ── trigger pipeline ───────────────────────────────────────────────
         # thresholds: registered twice (they change only on a config write), saturated to
@@ -103,13 +124,43 @@ class ScopeCapture(Elaboratable):
                 m.d.comb += [e0.eq(s0 ^ sch), e1.eq(s1 ^ s0)]
         m.d.sync += [a2.eq(a1), b2.eq(b1), v2.eq(v1), ev0.eq(0), fire.eq(0)]
         with m.If(v1):
-            m.d.sync += [sch.eq(s1), ev0.eq(e0), fire.eq(e0 | e1)]   # fire: edge on a or b
+            m.d.sync += [sch.eq(s1), ev0.eq(e0 | self.force), fire.eq(e0 | e1 | self.force)]   # fire: edge on a or b, or forced
 
         # ── ring write ─────────────────────────────────────────────────────
         wr = Signal(pw)                      # pair address
+        m.d.comb += self.wr_dbg.eq(wr)
         en_a = Signal(); en_b = Signal()
-        m.d.comb += [wrp.addr.eq(wr), wrp.data.eq(Cat(a2, b2)),
-                     wrp.en.eq(Cat(en_a & v2, en_b & v2))]
+        if self.split_mem:
+            # stage pairs into a 32-bit word (lane = 2*(pair&1) + slice); commit on the odd pair,
+            # or flush a lone even pair once frozen. Committed word/enables hold for 2 sync clocks
+            # = one wr_domain period (same-PLL clocks), so each commit is sampled exactly once.
+            wd = Signal(32); he = Signal(4); wadr = Signal(pw - 1)
+            cw = Signal(32); cadr = Signal(pw - 1); cen = Signal(4); hc = Signal(2)
+            odd_done = Signal(); wr_ev = Signal()
+            m.d.comb += wr_ev.eq(v2 & (en_a | en_b))
+            m.d.sync += odd_done.eq(wr_ev & wr[0])
+            with m.If(wr_ev):
+                m.d.sync += wadr.eq(wr[1:])
+                with m.If(wr[0]):
+                    m.d.sync += [wd[16:24].eq(a2), wd[24:32].eq(b2), he[2].eq(en_a), he[3].eq(en_b)]
+                with m.Else():
+                    m.d.sync += [wd[0:8].eq(a2), wd[8:16].eq(b2), he[0].eq(en_a), he[1].eq(en_b)]
+            with m.If(odd_done):
+                # a new even pair may land on this edge: keep its enables
+                m.d.sync += [cw.eq(wd), cadr.eq(wadr), cen.eq(he), hc.eq(2), he[2:].eq(0),
+                             he[:2].eq(Mux(wr_ev, Cat(en_a, en_b), 0))]
+            with m.Elif(self.frozen & (he != 0) & (hc == 0)):   # wait out the previous commit
+                m.d.sync += [cw.eq(wd), cadr.eq(wadr), cen.eq(he), he.eq(0), hc.eq(2)]
+            with m.Elif(hc != 0):
+                m.d.sync += hc.eq(hc - 1)
+            with m.If(self.arm):
+                m.d.sync += [he.eq(0), hc.eq(0)]
+            for i, wp_ in enumerate(wports):
+                m.d.comb += [wp_.addr.eq(cadr), wp_.data.eq(cw[8 * i:8 * i + 8]),
+                             wp_.en.eq(cen[i] & (hc != 0))]
+        else:
+            m.d.comb += [wrp.addr.eq(wr), wrp.data.eq(Cat(a2, b2)),
+                         wrp.en.eq(Cat(en_a & v2, en_b & v2))]
 
         # Pre-trigger fill hold-off: a trigger counts only once this capture's samples will
         # fill the ring (fill + 1 + post + 1 >= depth). fill_ok is one pair late: conservative.
@@ -122,7 +173,7 @@ class ScopeCapture(Elaboratable):
         # Post-trigger pairs, precomputed per trigger lane k (post_delay is static while armed):
         # post + k samples remain after the trigger pair -> ceil(/2) pairs; odd -> last pair
         # writes only a. Registered flags keep compares off the FSM's enable path.
-        npairs = [Signal(16, name=f"npairs{k}") for k in (0, 1)]
+        npairs = [Signal(self.pbits, name=f"npairs{k}") for k in (0, 1)]
         nlast = [Signal(name=f"nlast{k}") for k in (0, 1)]
         nodd = [Signal(name=f"nodd{k}") for k in (0, 1)]
         for k in (0, 1):
@@ -130,13 +181,13 @@ class ScopeCapture(Elaboratable):
                          nlast[k].eq(npairs[k] == 1), nodd[k].eq(self.post_delay[0] ^ k)]
         post_zero = Signal()
         m.d.sync += post_zero.eq(self.post_delay == 0)
-        left = Signal(16); last = Signal(); odd = Signal()
+        left = Signal(self.pbits); last = Signal(); odd = Signal()
 
         with m.FSM():
             with m.State("IDLE"):
                 m.d.comb += self.frozen.eq(1)
                 with m.If(self.arm):
-                    m.d.sync += [wr.eq(0), fill.eq(0)]
+                    m.d.sync += [wr.eq(0), fill.eq(0), fill_ok.eq(0)]   # fill_ok must not outlive the old fill
                     m.next = "ARMED"
             with m.State("ARMED"):
                 m.d.comb += [self.armed.eq(1), en_a.eq(1), en_b.eq(1)]
@@ -164,7 +215,7 @@ class ScopeCapture(Elaboratable):
             with m.State("FROZEN"):
                 m.d.comb += [self.triggered.eq(1), self.frozen.eq(1)]
                 with m.If(self.arm):
-                    m.d.sync += [wr.eq(0), fill.eq(0)]
+                    m.d.sync += [wr.eq(0), fill.eq(0), fill_ok.eq(0)]   # fill_ok must not outlive the old fill
                     m.next = "ARMED"
         return m
 
