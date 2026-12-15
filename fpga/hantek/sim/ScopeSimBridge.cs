@@ -12,7 +12,10 @@
 // Wiring (see README.md). Two connections:
 //   1) MMIO at the SPI1 controller registers (replaces the SPI1 stub):
 //        scopeSim: Video.ScopeSimBridge @ sysbus <0x40013000, +0x400>
-//   2) The CS line. The firmware toggles CS on GPIOA PA4; route that edge here so the
+//   2) SPI DMA: RxDMARequest pulses once per received byte while CR2.RXDMAEN is set:
+//        RxDMARequest -> dma1@2
+//      TX DMA needs no request line: Renode's DMA copies the whole TX buffer on channel enable.
+//   3) The CS line. The firmware toggles CS on GPIOA PA4; route that edge here so the
 //      bridge can frame transactions (the SPI-v2 slave resets its phase on CS high):
 //        gpioPortA: ... { 4 -> scopeSim@0 }
 //
@@ -40,6 +43,9 @@ namespace Antmicro.Renode.Peripherals.Video
         }
 
         public long Size => 0x400;
+
+        // One pulse per byte received while CR2.RXDMAEN is set; the DMA read of DR clears RXNE.
+        public GPIO RxDMARequest { get; } = new GPIO();
 
         public void Reset()
         {
@@ -78,6 +84,10 @@ namespace Antmicro.Renode.Peripherals.Video
             {
                 lastResponse = Xfer((byte)value);
                 rxPending = true;
+                if((regs[0x04 >> 2] & CR2_RXDMAEN) != 0)
+                {
+                    RxDMARequest.Blink();
+                }
             }
             else if(offset != 0x08)
             {
@@ -145,6 +155,7 @@ namespace Antmicro.Renode.Peripherals.Video
             client = null; stream = null;
         }
 
+        private const uint CR2_RXDMAEN = 1u << 0;
         private readonly string host;
         private readonly int port;
         private TcpClient client;
