@@ -16,15 +16,30 @@ LOG_MODULE_REGISTER(a2k_fpga, LOG_LEVEL_INF);
 /* Minimum STATUS polls before giving up on a freeze; fpga_capture() also waits the window time. */
 #define CAPTURE_POLLS 16
 
+#define POST_LOAD_LIMIT_MS 22
+
 static a2k_drv_t s_status = { .name = "fpga" };
 static uint8_t s_last_status;
+
+static int fpga_probe(bool quiet);
 
 void fpga_set_efb_framing(bool efb)
 {
 	fpga_efb = efb;
 	s_status.ok = false;   /* backend follows the loaded image: aw2 when it answers, else stock */
-	if (efb) {
-		fpga_init();
+	if (!efb) {
+		return;
+	}
+	/* Registers answer once the PLL locks: tLOCK 17.5 ms max (DS-02056) x1.25. */
+	const int64_t t0 = k_uptime_get();
+	int rc;
+
+	while ((rc = fpga_probe(true)) != 0 && k_uptime_get() - t0 < POST_LOAD_LIMIT_MS) {
+		k_msleep(1);
+	}
+	if (rc) {
+		LOG_ERR("fpga: aw2 not answering %lld ms after load (limit %d ms), rc=%d",
+			k_uptime_get() - t0, POST_LOAD_LIMIT_MS, rc);
 	}
 }
 
@@ -64,7 +79,7 @@ int fpga_capture(const struct fpga_trigger *trig, uint8_t *wp_trig)
 	return rc;
 }
 
-int fpga_init(void)
+static int fpga_probe(bool quiet)
 {
 	uint8_t alive = 0;
 	uint8_t st = 0;
@@ -79,13 +94,20 @@ int fpga_init(void)
 
 	rc = rc ?: fpga_read(FPGA_REG_STATUS, &st, 1);
 	if (rc || alive != FPGA_UNMAPPED_VALUE) {
-		LOG_WRN("fpga: no aw2_gateware on SPI1 (rc=%d probe=0x%02x, want 0x%02x)",
-			rc, alive, FPGA_UNMAPPED_VALUE);
+		if (!quiet) {
+			LOG_WRN("fpga: no aw2_gateware on SPI1 (rc=%d probe=0x%02x, want 0x%02x)",
+				rc, alive, FPGA_UNMAPPED_VALUE);
+		}
 		return rc ? rc : -ENODEV;
 	}
 	s_status.ok = true;
 	LOG_INF("fpga: aw2_gateware alive on SPI1 (status=0x%02x)", st);
 	return 0;
+}
+
+int fpga_init(void)
+{
+	return fpga_probe(false);
 }
 
 int fpga_offset_set(unsigned int ch, uint16_t word)
