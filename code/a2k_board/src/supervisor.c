@@ -15,6 +15,7 @@
 #include "a2k_board/usb_diag.h"
 #include "a2k_board/awg.h"
 #include "a2k_board/keypad.h"
+#include "a2k_board/diag_log.h"
 #if defined(CONFIG_AW2_UFM)
 #include "a2k_board/persist.h"
 #endif
@@ -186,7 +187,12 @@ void supervisor_run(void)
 #endif
                 break;
             case MSG_KEYPAD:
-                LOG_INF("key %2u", msg.arg);   /* thread context: logging in the keypad ISR overflowed the ISR stack */
+                /* thread context: logging in the keypad ISR overflowed the ISR stack */
+                if (msg.arg >= DIAG_KEY_SHOW) {   /* virtual keys (>20) come from bench commands, not the panel */
+                    LOG_INF("vkey %2u", msg.arg);
+                } else {
+                    LOG_INF("key %2u", msg.arg);
+                }
 #if defined(CONFIG_AW2_LCD)
                 a2k_screen_key((uint8_t)msg.arg);
 #endif
