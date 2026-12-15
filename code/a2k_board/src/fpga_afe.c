@@ -5,6 +5,9 @@
 
 #include <errno.h>
 #include "fpga_priv.h"
+#ifdef CONFIG_AW2_STOCK_FPGA
+#include "a2k_board/stock_fpga.h"
+#endif
 #ifdef CONFIG_AW2_UFM
 #include "a2k_board/persist.h"
 #endif
@@ -50,6 +53,11 @@ int fpga_afe_set(unsigned int ch, uint8_t cfg)
 	if (ch > 1) {
 		return -EINVAL;
 	}
+#ifdef CONFIG_AW2_STOCK_FPGA
+	if (!fpga_status()->ok && stock_fpga_v07()) {
+		return stock_fpga_afe_set(ch, cfg);   /* V07 front end: REG 00/01, not SPI-v2 */
+	}
+#endif
 	const uint16_t reg = FPGA_REG_AFE1 + ch;
 	const uint8_t held = cfg & ~FPGA_AFE_COILS;
 	int rc = fpga_write(reg, &cfg, 1);

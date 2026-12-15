@@ -110,7 +110,11 @@ static int cmd_afe(const struct shell *sh, size_t argc, char **argv)
 	diag_log_show();
 	unsigned int ch = strtoul(argv[1], NULL, 0);
 	uint8_t cfg = strtoul(argv[2], NULL, 0);
-	int rc = stock_fpga_afe_write(ch, cfg);
+
+	if (ch < 1 || ch > 2) {
+		return -EINVAL;
+	}
+	int rc = stock_fpga_afe_set(ch - 1, cfg);
 
 	OUT(sh, "CH%u cfg 0x%02x then 0x%02x rc=%d", ch, cfg, cfg & 0xf6, rc);
 	return rc;
@@ -142,14 +146,6 @@ static int cmd_status(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
-static int burst(uint16_t addr, size_t n, bool hdr8)
-{
-	const uint8_t hdr[8] = { ST_BURST, 0x01, addr & 0xff, addr >> 8,
-				 ST_BURST, 0x01, ST_BURST, 0x01 };
-
-	return sfpga_xfer(hdr, hdr8 ? 8 : 6, n);
-}
-
 /* stock burst <addr> <n> [8] [x]: ring read, 6-byte header (read_samples_full) or 8 (live view);
  * x = print all n bytes (host parsers), not just the first 64 */
 static int cmd_burst(const struct shell *sh, size_t argc, char **argv)
@@ -164,7 +160,7 @@ static int cmd_burst(const struct shell *sh, size_t argc, char **argv)
 		all |= !strcmp(argv[i], "x");
 	}
 	k_mutex_lock(&sfpga_lock, K_FOREVER);
-	int rc = burst(addr, n, hdr8);
+	int rc = sfpga_burst(addr, n, hdr8);
 
 	if (rc == 0) {
 		stats(sh, sfpga_rx, n);
@@ -186,15 +182,15 @@ static int cmd_burst(const struct shell *sh, size_t argc, char **argv)
 }
 
 /* stock cap [div] [tbl] [n]: REG 0f = div, arm [c8][07][tbl], wait done, read the last n.
- * Wait limit = 1.25 x ring fill time at 250 MS/s / (div+1); a trigger that never fires
+ * Wait limit = 1.25 x ring fill time at 500 MHz / (tbl+1) / (div+1); a trigger that never fires
  * (no signal in normal sweep) shows as a timeout with the last status byte. */
 static int cmd_cap(const struct shell *sh, size_t argc, char **argv)
 {
 	diag_log_show();
 	uint32_t div = argc > 1 ? strtoul(argv[1], NULL, 0) : 49;   /* stock boot: 49 = 5 MS/s */
-	uint8_t tbl = argc > 2 ? strtoul(argv[2], NULL, 0) : 0x81;  /* 0x81-0x83 seen in an SWD dump */
+	uint8_t tbl = argc > 2 ? strtoul(argv[2], NULL, 0) : 0x31;  /* stock tb 10+; 0x81 never refills */
 	size_t n = argc > 3 ? MIN(strtoul(argv[3], NULL, 0), MAX_RX) : 256;
-	uint32_t fill_us = (uint32_t)((uint64_t)RING_LEN * (div + 1) / 250);
+	uint32_t fill_us = (uint32_t)((uint64_t)RING_LEN * (div + 1) * (tbl + 1) / 500);
 	uint32_t limit_ms = MAX(1, fill_us * 5 / 4 / 1000);
 	const uint8_t d4[4] = { div, div >> 8, div >> 16, div >> 24 };
 	const uint8_t arm[3] = { ST_CTRL, 0x07, tbl };
@@ -236,7 +232,7 @@ static int cmd_cap(const struct shell *sh, size_t argc, char **argv)
 	}
 	OUT(sh, "cap: done in %lld ms, status 0x%02x, REG03 0x%04x REG01 0x%04x, start 0x%04x",
 		    took, st, e, wp, start);
-	rc = rc ?: burst(start, n, false);
+	rc = rc ?: sfpga_burst(start, n, false);
 	if (rc == 0) {
 		stats(sh, sfpga_rx, n);
 		hexdump(sh, sfpga_rx, MIN(n, 64), start);
@@ -247,7 +243,7 @@ static int cmd_cap(const struct shell *sh, size_t argc, char **argv)
 
 /* stock awgsine [amp] [hz]: stock fw_awg_mode_enable order: REG1c amplitude (LE, 0x6665 = 2 V),
  * REG1e offset (0x7fff = 0 V), REG18 DDS word (LE, Hz * 2^32 / 250 MHz, fw_fpga_awg_freq),
- * full-scale table (BE int16, negated), REG02 bit6 (stock RMWs it; we write 0x40). */
+ * full-scale table (BE int16, negated), REG02 bit6 set on top of the last REG02 write. */
 #define AWG_DDS_HZ 250000000ULL
 static int cmd_awgsine(const struct shell *sh, size_t argc, char **argv)
 {
@@ -259,7 +255,10 @@ static int cmd_awgsine(const struct shell *sh, size_t argc, char **argv)
 	const uint8_t amp_le[2] = { amp & 0xff, amp >> 8 };
 	const uint8_t off_le[2] = { 0xff, 0x7f };
 	const uint8_t freq_le[4] = { word, word >> 8, word >> 16, word >> 24 };
-	const uint8_t en = 0x40;
+	uint32_t r02 = 0;
+
+	stock_fpga_shadow(0x02, &r02);
+	const uint8_t en = r02 | 0x40;
 
 	buf[0] = ST_AWG;
 	buf[1] = 0x00;
@@ -277,8 +276,8 @@ static int cmd_awgsine(const struct shell *sh, size_t argc, char **argv)
 	rc = rc ?: sfpga_xfer(buf, sizeof(buf), 0);
 	rc = rc ?: sfpga_write(0x02, &en, 1);
 	k_mutex_unlock(&sfpga_lock);
-	OUT(sh, "awg sine: REG1c=0x%04x REG1e=0x7fff REG18=0x%08x (%u Hz) table %d pts, REG02=0x40 rc=%d",
-		    amp, word, hz, AWG_PTS, rc);
+	OUT(sh, "awg sine: REG1c=0x%04x REG1e=0x7fff REG18=0x%08x (%u Hz) table %d pts, REG02=0x%02x rc=%d",
+		    amp, word, hz, AWG_PTS, en, rc);
 	return rc;
 }
 

@@ -2,6 +2,7 @@
 #define A2K_BOARD_STOCK_FPGA_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 /* Hantek V07 design REG 05 ident; id[6] = bitstream version (awto-2000#237). */
@@ -17,7 +18,12 @@ int stock_fpga_arm(void);
 /* Last front-end write with a relay coil bit for channel 0/1 (0 = none): it names the V/div step. */
 int stock_fpga_afe_coil(unsigned int ch);
 
-/* Relay write for ch 1|2: cfg (coil bits pulse), 50 ms, cfg & 0xf6, 50 ms. Blocks ~100 ms. */
+/* Stock fw_fpga_ch1_frontend: coil write, 50 ms, held write, 50 ms (fw_delay_ms(0x32)). */
+#define STOCK_FPGA_RELAY_MS      50
+/* Stock fw_apply_capture_mode: delay after the arm byte, before REG 0f. */
+#define STOCK_FPGA_ARM_SETTLE_MS 50
+
+/* Relay write for ch 1|2: cfg (coil bits pulse), RELAY_MS, cfg & 0xf6, RELAY_MS. */
 int stock_fpga_afe_write(unsigned int ch, uint8_t cfg);
 
 struct stock_live {
@@ -27,5 +33,29 @@ struct stock_live {
 };
 /* Read REG 00/01/03; -EBUSY if a shell command holds the bus. */
 int stock_fpga_live(struct stock_live *l);
+
+/* Ident says V07 (byte 6 == 7). Only a positive answer is cached. */
+bool stock_fpga_v07(void);
+/* Front end for channel 0/1: stock relay double-write (coil bits cleared on the second). */
+int stock_fpga_afe_set(unsigned int ch, uint8_t cfg);
+
+/* Capture settings: dual channel (REG 0e both on), trigger source CH1. */
+struct stock_cap {
+	uint8_t  arm;       /* [c8][07] clock pre-divider */
+	uint32_t div;       /* REG 0f; rate = 500 MHz / (arm + 1) / (div + 1) */
+	uint8_t  band[3];   /* REG 03 trigger band; byte order sets the edge (awto-2000#237) */
+	uint16_t post;      /* REG 06 / 08 */
+	uint16_t off[2];    /* REG 0a / 0c offset DAC */
+};
+#define STOCK_RING 0x1800u   /* ring bytes: even = CH1, odd = CH2 */
+int stock_fpga_cap_config(const struct stock_cap *c);
+/* True if the last writes (shell commands included) already match c. */
+bool stock_fpga_cap_is(const struct stock_cap *c);
+/* Re-arm (REG 17, as stock does every frame). */
+int stock_fpga_cap_arm(void);
+/* 0 = done, *trig / *end = trigger / end byte address; -EAGAIN = not done; -EIO = no answer. */
+int stock_fpga_cap_poll(uint16_t *trig, uint16_t *end);
+/* 'pairs' CH1/CH2 samples from even ring byte 'start', wrapping at STOCK_RING. */
+int stock_fpga_cap_read(uint16_t start, uint8_t *ch1, uint8_t *ch2, size_t pairs);
 
 #endif /* A2K_BOARD_STOCK_FPGA_H */

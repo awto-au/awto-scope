@@ -43,6 +43,7 @@ target_sources(app PRIVATE
     src/remote/scpi_cmds.c
     src/remote/scpi_dmm.c
 )
+target_sources_ifdef(CONFIG_AW2_STOCK_FPGA app PRIVATE src/scope_acq_stock.c)
 target_sources_ifdef(CONFIG_AW2_KEY_TEST app PRIVATE src/screens/screen_boot.c src/screens/screen_diagpage.c)
 target_sources_ifdef(CONFIG_AW2_STOCK_FPGA app PRIVATE src/screens/screen_relaytest.c)
 
