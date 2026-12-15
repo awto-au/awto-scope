@@ -6,6 +6,8 @@
 #include "a2k/ui/screen_mgr.h"
 #include "a2k_board/dmm.h"
 #include <zephyr/kernel.h>
+#include "screens/dmm_text.h"
+#include "fonts/aw_font_syms.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,7 +29,6 @@
  * A character is a label of strip lines; strips keep LVGL's per-band glyph decode short. */
 LV_FONT_DECLARE(font_dmm_pos);
 LV_FONT_DECLARE(font_dmm_neg);
-LV_FONT_DECLARE(font_dmm_small);   /* Noto Sans Bold 16, subset: montserrat_14 too thin (Dan) */
 extern const char font_dmm_pos_chars[], font_dmm_neg_chars[];
 extern const uint8_t font_dmm_pos_strips, font_dmm_neg_strips, font_dmm_pos_ink_h, font_dmm_neg_ink_h;
 #define POS_Y   24   /* ink right under the top bar */
@@ -97,7 +98,7 @@ static lv_obj_t *label(lv_obj_t *p, lv_color_t c, lv_align_t a, int x, int y, co
 	lv_obj_t *l = lv_label_create(p);
 
 	lv_obj_set_style_text_color(l, c, LV_PART_MAIN);
-	lv_obj_set_style_text_font(l, &font_dmm_small, LV_PART_MAIN);
+	lv_obj_set_style_text_font(l, &aw_b16, LV_PART_MAIN);
 	lv_obj_align(l, a, x, y);
 	lv_label_set_text(l, t);
 	return l;
@@ -127,11 +128,6 @@ static double scale10(int e)
 /* reading -> base units, and back to a count at the reading's own resolution */
 static double to_val(const struct dmm_reading *r) { return r->count * scale10(r->exp10); }
 static int64_t to_count(double v, const struct dmm_reading *r) { return llround(v / scale10(r->exp10)); }
-
-static const char *prefix(int8_t e)
-{
-	return e == -9 ? "n" : e == -6 ? "u" : e == -3 ? "m" : e == 3 ? "k" : e == 6 ? "M" : "";
-}
 
 static void fmt_count(char *b, size_t n, int64_t c, const struct dmm_reading *r)
 {
@@ -358,7 +354,7 @@ static void update_minmax(double nv, const struct dmm_reading *r)
 
 void screen_dmm_render(void *ctx)
 {
-	static const char *const tag_names[] = { "AC", "DC", "AUTO", "DIODE", "BEEP", NULL, NULL, "BAT" };
+	static const char *const tag_names[] = { AW_SYM_AC, AW_SYM_DC, "AUTO", AW_SYM_DIODE, AW_SYM_CONT, NULL, NULL, "BAT" };
 	struct dmm_reading r;
 	uint32_t seq = 0;
 	char tags[48] = "";
@@ -431,8 +427,7 @@ void screen_dmm_render(void *ctx)
 	}
 	char u[16];
 
-	snprintf(u, sizeof(u), "%s%s", prefix(r.prefix_exp10),
-		 r.unit == DMM_UNIT_OHM ? "Ohm" : dmm_unit_name(r.unit));
+	dmm_unit_text(&r, u, sizeof(u));
 	set_text(s_unit, u);
 	for (int i = 0; i < ARRAY_SIZE(tag_names); i++) {
 		if (tag_names[i] && (r.flags & BIT(i))) {

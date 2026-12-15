@@ -44,7 +44,7 @@ float a2k_volts_per_code(uint16_t mv_per_div)
 
 void a2k_fmt_si(char *buf, size_t n, float v, const char *unit)
 {
-	static const char pfx[] = "pnum kM";   /* index 4 = no prefix */
+	static const char *const pfx[] = { "p", "n", "\xc2\xb5", "m", "", "k", "M" };   /* UTF-8 micro; [4] = none */
 	static const int pow10[] = { 1, 10, 100 };
 
 	if (isnan(v) || isinf(v)) {
@@ -79,7 +79,7 @@ void a2k_fmt_si(char *buf, size_t n, float v, const char *unit)
 		}
 		r = (r + 5) / 10;
 	}
-	char p[2] = { pfx[e] == ' ' ? '\0' : pfx[e], '\0' };
+	const char *p = pfx[e];
 
 	if (dec == 0) {
 		snprintf(buf, n, "%s%ld%s%s", sign, r, p, unit);

@@ -208,6 +208,7 @@ static void make_graticule(lv_obj_t *parent)
     s_trig = lv_label_create(bg);
     lv_label_set_text(s_trig, "T");
     lv_obj_set_style_text_color(s_trig, COL_TRIG, LV_PART_MAIN);
+    lv_obj_set_style_text_font(s_trig, &aw_s12, LV_PART_MAIN);
     lv_obj_set_pos(s_trig, 2, 0);   /* top-left based: render sets y to the level */
 }
 
@@ -261,6 +262,7 @@ void screen_waveform_enter(void *ctx)
     s_meas = lv_label_create(measbar);
     lv_label_set_text(s_meas, "pp ---\nwaiting for trigger");
     lv_obj_set_style_text_color(s_meas, COL_CH1, LV_PART_MAIN);
+    lv_obj_set_style_text_font(s_meas, &aw_s12, LV_PART_MAIN);
     lv_obj_align(s_meas, LV_ALIGN_LEFT_MID, 4, 0);
 
     /* divider */
@@ -275,6 +277,7 @@ void screen_waveform_enter(void *ctx)
 
     /* status right — run state; trigger mode is Normal (wait for a trigger) */
     s_run = lv_label_create(measbar);
+    lv_obj_set_style_text_font(s_run, &aw_s12, LV_PART_MAIN);
     lv_obj_align(s_run, LV_ALIGN_RIGHT_MID, -4, 0);
 
     lv_screen_load(s_scr);

@@ -30,6 +30,7 @@ static void test_fmt(void)
 	fmt(9.996f, "V", "10.0V");
 	fmt(999.6e-3f, "V", "1.00V");
 	fmt(5e-9f, "s", "5.00ns");
+	fmt(250e-6f, "A", "250\xc2\xb5" "A");
 	fmt(NAN, "V", "---");
 }
 

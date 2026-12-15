@@ -1,5 +1,5 @@
 /* Diag text page: FPGA registers, derived values and cal rows for the stock V07 design and
- * aw2_gateware (awto-2000#247). Plain unscii_8 labels, 4 rows each; only changed blocks redraw. */
+ * aw2_gateware (awto-2000#247). Plain aw_s12 labels, 4 rows each; only changed blocks redraw. */
 #include "screens/screen_diagpage.h"
 #include "screens/keys.h"
 #include "screens/screen_fonts.h"
@@ -13,10 +13,11 @@
 #include <stdio.h>
 #include <string.h>
 #include <zephyr/kernel.h>
+#include "fonts/aw_font_syms.h"
 #include <lvgl.h>
 
 #define REFRESH_MS 250   /* 4 Hz: registers change at human speed */
-#define LINE_H     9     /* unscii_8 line height in LVGL */
+#define LINE_H     12    /* aw_s12 line pitch: its 17 px line packed by line_space */
 #define COLS       DIAG_LOG_COLS
 #define LCD_H      240   /* 2D82 panel: 320x240 */
 #define LINES      (LCD_H / LINE_H)
@@ -52,6 +53,9 @@ static void row(struct emit *e, const char *fmt, ...)
 	char tmp[COLS + 1];
 	va_list ap;
 
+	if (e->line >= N_BLK * BLK_LINES) {   /* page longer than the screen: drop the tail */
+		return;
+	}
 	va_start(ap, fmt);
 	vsnprintf(tmp, sizeof(tmp), fmt, ap);
 	va_end(ap);
@@ -209,7 +213,7 @@ static void stock_channel(struct emit *e, unsigned int ch, unsigned int mode)
 	row(e, "CH%u  W%02x front-end %s", ch + 1, ch, wok ? "" : "--");
 	if (wok) {
 		row(e, "  0x%02x (coil 0x%02x) %s/div", raw, coil, (raw & 0xE0) == 0xE0 ? "GND" : vd);
-		row(e, "  %s bw=%s %s step %d", raw & FPGA_AFE_DC ? "DC" : "AC",
+		row(e, "  %s bw=%s %s step %d", raw & FPGA_AFE_DC ? AW_SYM_DC : AW_SYM_AC,
 		    raw & FPGA_AFE_BW_LIMIT ? "on" : "off", raw & FPGA_AFE_CH_OFF ? "off" : "on", step);
 	} else {
 		row(e, "");
@@ -354,7 +358,7 @@ static void pg_aw2_fpga(struct emit *e)
 		rd_hex(a, sizeof(a), FPGA_REG_AFE1 + ch, 1, live);
 		if (fpga_afe_get(ch, &af) == 0) {
 			fmt_vdiv(vd, sizeof(vd), af.mv_per_div);
-			row(e, " CH%u 1D0%u %s %s/div %s%s%s", ch + 1, ch, a, vd, af.dc ? "DC" : "AC",
+			row(e, " CH%u 1D0%u %s %s/div %s%s%s", ch + 1, ch, a, vd, af.dc ? AW_SYM_DC : AW_SYM_AC,
 			    af.bw_limit ? " bw" : "", af.gnd ? " GND" : "");
 		} else {
 			row(e, " CH%u 1D0%u %s relays unknown", ch + 1, ch, a);
@@ -422,7 +426,8 @@ static void diagpage_enter(void *ctx)
 	for (int i = 0; i < N_BLK; i++) {
 		lv_obj_t *l = lv_label_create(s_scr);
 
-		lv_obj_set_style_text_font(l, &lv_font_unscii_8, LV_PART_MAIN);
+		lv_obj_set_style_text_font(l, &aw_s12, LV_PART_MAIN);
+		lv_obj_set_style_text_line_space(l, LINE_H - 17, LV_PART_MAIN);
 		lv_obj_set_style_text_color(l, lv_color_white(), LV_PART_MAIN);
 		lv_obj_set_pos(l, 0, i * BLK_LINES * LINE_H);
 		lv_obj_set_size(l, LV_HOR_RES, BLK_LINES * LINE_H);
