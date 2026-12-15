@@ -159,7 +159,7 @@ static int cmd_offset(const struct shell *sh, size_t argc, char **argv)
 	return rc;
 }
 
-/* fpga awg <sine|square|ramp|tri|off> [hz] [peak_mV] [offset_mV] [raw] [mute0]
+/* fpga awg <sine|square|ramp|tri|off> [hz] [peak_mV] [offset_mV] [raw] [mute0] [p61=0..3]
  * Volts as stock (stock UFM cal applied); raw: the two values are hex REG1c / REG1e words. */
 static int cmd_awg(const struct shell *sh, size_t argc, char **argv)
 {
@@ -167,6 +167,7 @@ static int cmd_awg(const struct shell *sh, size_t argc, char **argv)
 	unsigned int wave = 0;
 	uint32_t hz = 0;
 	bool raw = false, pin60 = true;
+	unsigned int p61 = 0;
 	uint16_t amp, off;
 	bool cal_ok = false;
 
@@ -186,15 +187,18 @@ static int cmd_awg(const struct shell *sh, size_t argc, char **argv)
 	for (size_t i = 3; i < argc; i++) {
 		raw = raw || !strcmp(argv[i], "raw");
 		pin60 = pin60 && strcmp(argv[i], "mute0");
+		if (!strncmp(argv[i], "p61=", 4) && argv[i][4] >= '0' && argv[i][4] <= '3' && !argv[i][5]) {
+			p61 = argv[i][4] - '0';
+		}
 	}
 	uint32_t v1 = raw ? 0x5CAE : 2000, v2 = raw ? 0x7FFF : 0;
 	bool neg2 = argc > 4 && argv[4][0] == '-';
 
-	if ((argc > 3 && strcmp(argv[3], "raw") && strcmp(argv[3], "mute0") &&
+	if ((argc > 3 && strcmp(argv[3], "raw") && strcmp(argv[3], "mute0") && strncmp(argv[3], "p61=", 4) &&
 	     !(raw ? a2k_parse_hex(argv[3], 0xFFFF, &v1) : a2k_parse_num(argv[3], 10000, &v1))) ||
-	    (argc > 4 && strcmp(argv[4], "raw") && strcmp(argv[4], "mute0") &&
+	    (argc > 4 && strcmp(argv[4], "raw") && strcmp(argv[4], "mute0") && strncmp(argv[4], "p61=", 4) &&
 	     !(raw ? a2k_parse_hex(argv[4], 0xFFFF, &v2) : a2k_parse_num(argv[4] + neg2, 10000, &v2)))) {
-		shell_error(sh, "fpga awg: <wave|off> [hz] [peak_mV | amp hex] [off_mV | off hex] [raw] [mute0]");
+		shell_error(sh, "fpga awg: <wave|off> [hz] [peak_mV | amp hex] [off_mV | off hex] [raw] [mute0] [p61=0..3]");
 		return -EINVAL;
 	}
 	if (raw) {
@@ -203,10 +207,10 @@ static int cmd_awg(const struct shell *sh, size_t argc, char **argv)
 	} else {
 		fpga_awg_volts(v1, neg2 ? -(int32_t)v2 : (int32_t)v2, &amp, &off, &cal_ok);
 	}
-	int rc = fpga_awg_set(wave, hz, amp, off, pin60);
+	int rc = fpga_awg_set(wave, hz, amp, off, pin60, p61);
 
-	shell_print(sh, "fpga awg: %s %u Hz, REG1c 0x%04x REG1e 0x%04x%s, pin60=%d, rc=%d", hz ? argv[1] : "off", hz, amp,
-		    off, raw ? " (raw)" : cal_ok ? " (stock cal)" : " (no stock cal: 1/0)", pin60, rc);
+	shell_print(sh, "fpga awg: %s %u Hz, REG1c 0x%04x REG1e 0x%04x%s, pin60=%d, p61=%u, rc=%d", hz ? argv[1] : "off", hz, amp,
+		    off, raw ? " (raw)" : cal_ok ? " (stock cal)" : " (no stock cal: 1/0)", pin60, p61, rc);
 	return rc;
 }
 
@@ -349,7 +353,7 @@ SHELL_SUBCMD_ADD((fpga), read, NULL, "read <addr hex> [n dec]", cmd_read, 2, 1);
 SHELL_SUBCMD_ADD((fpga), write, NULL, "write <addr hex> <byte hex>...", cmd_write, 3, 15);
 SHELL_SUBCMD_ADD((fpga), capture, NULL, "capture [level hex] [n dec] [force] [decim dec]: arm, wait, print window; decim = log2", cmd_capture, 1, 4);
 SHELL_SUBCMD_ADD((fpga), offset, NULL, "offset <1|2> <hex word>: front-end offset PWM, 8000 = 50 %", cmd_offset, 3, 0);
-SHELL_SUBCMD_ADD((fpga), awg, NULL, "awg <sine|square|ramp|tri|off> [hz] [peak_mV] [off_mV] [raw] [mute0]", cmd_awg, 2, 5);
+SHELL_SUBCMD_ADD((fpga), awg, NULL, "awg <sine|square|ramp|tri|off> [hz] [peak_mV] [off_mV] [raw] [mute0] [p61=0..3]", cmd_awg, 2, 6);
 SHELL_SUBCMD_ADD((fpga), dbg, NULL, "dbg: ring write address moves = ADC clock domain running", cmd_dbg, 1, 0);
 SHELL_SUBCMD_ADD((fpga), afe, NULL, "afe <1|2> <mV/div> [ac|dc|gnd] [bw]: set front end", cmd_afe, 3, 2);
 #if defined(CONFIG_AW2_BENCH_LOAD)

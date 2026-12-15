@@ -124,7 +124,7 @@ void fpga_awg_volts(int32_t peak_mv, int32_t off_mv, uint16_t *amp, uint16_t *of
 	*off = o < 0 ? 0 : o > 65535.0f ? 65535 : (uint16_t)o;
 }
 
-int fpga_awg_set(unsigned int wave, uint32_t hz, uint16_t amp, uint16_t off, bool pin60)
+int fpga_awg_set(unsigned int wave, uint32_t hz, uint16_t amp, uint16_t off, bool pin60, unsigned int p61)
 {
 	if (wave > 3 || hz > 62500000u) {
 		return -EINVAL;
@@ -133,7 +133,7 @@ int fpga_awg_set(unsigned int wave, uint32_t hz, uint16_t amp, uint16_t off, boo
 	const uint8_t freq[4] = { w, w >> 8, w >> 16, w >> 24 };
 	const uint32_t q = MIN(((uint32_t)amp + 0x400u) >> 11, 15u);   /* gateware gain = q / 16, max 15/16 */
 	const uint8_t ao[4] = { 0, q << 3, off, off >> 8 };            /* amp at 1E28, off at 1E2A */
-	const uint8_t ctrl = (hz ? BIT(0) : 0) | (wave << 1) | (pin60 ? BIT(3) : 0);
+	const uint8_t ctrl = (hz ? BIT(0) : 0) | (wave << 1) | (pin60 ? BIT(3) : 0) | ((p61 & 3u) << 4);
 	int rc = fpga_write(FPGA_REG_AWG_FREQ, freq, sizeof(freq));
 
 	rc = rc ?: fpga_write(FPGA_REG_AWG_AMP, &ao[0], 2);

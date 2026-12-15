@@ -15,7 +15,7 @@ from pathlib import Path
 IN, OUT = "in", "out"
 PINS = [("clk_in", 1, IN, None, "NONE"), ("spi_cs_n", 27, IN, None, None),
         ("pwm_ch2", 2, OUT, 8, "NONE"), ("pwm_ch1", 3, OUT, 8, "NONE"), ("fast_ch1", 4, OUT, 8, "NONE"), ("fast_ch2", 99, OUT, 8, "NONE"),
-        ("awg_mute", 60, OUT, 8, "NONE"), ("dac_pd", 35, OUT, 8, "NONE"),
+        ("awg_mute", 60, OUT, 8, "NONE"), ("aux61", 61, OUT, 8, "NONE"), ("dac_pd", 35, OUT, 8, "NONE"),
         ("dac_clk", 54, OUT, 4, "KEEPER"),             # same board net as ENCB
         ("enca", 65, OUT, 24, "UP"), ("encb", 98, OUT, 24, "UP"),
         ("afe2_ds", 8, OUT, 8, "NONE"), ("afe2_shcp", 9, OUT, 8, "NONE"), ("afe2_stcp", 10, OUT, 8, "NONE"),

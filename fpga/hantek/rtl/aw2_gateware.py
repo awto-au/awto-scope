@@ -51,7 +51,7 @@ R_PWM2L, R_PWM2H   = 0x1D12, 0x1D13   # CH2 offset PWM word (pin 2, drive enable
 R_FAST             = 0x1D20           # bit0 FAST CH1 (pin 4), bit1 FAST CH2 (pin 99), bit2 drive CH2 offset PWM (pin 2)
 R_FORCE            = 0x1C08           # bit0: forced trigger (fires once the ring is full)
 R_AWG_CTRL         = 0x1E20           # [0] run + DAC_PD low, [2:1] wave 0 sine 1 square 2 ramp 3 triangle,
-                                      # [3] pin 60 level (role unconfirmed)
+                                      # [3] pin 60 level (role unconfirmed), [5:4] pin 61: 0 low, 3 high, 1/2 125 MHz clock
 R_AWG_FREQ         = 0x1E24           # 4 bytes LE; f = word * 125 MHz / 2^32
 R_AWG_AMP          = 0x1E28           # 2 bytes LE, stock REG1c scale: gain = word / 0x8000, bits [14:11] used
 R_AWG_OFF          = 0x1E2A           # 2 bytes LE, stock REG1e scale: 0x7FFF = 0 V, bits [15:4] used
@@ -91,13 +91,14 @@ class Aw2Gateware(Elaboratable):
         self.pwm_ch1     = Signal(); self.pwm_ch2 = Signal(); self.pwm2_oe = Signal()
         self.fast_ch1    = Signal(); self.fast_ch2 = Signal()
         self.dac_d       = Signal(12, init=0x800); self.dac_pd = Signal(init=1); self.awg_mute = Signal()
+        self.p61         = Signal(2)
 
     def ports(self):
         if self.byte_mode:
             return [self.adc_a, self.adc_b, self.stb, self.frame_end, self.rx_valid, self.rx_data,
                     self.tx_en, self.tx_data, self.tx_pop, self.pll_lock,
                     self.pwm_ch1, self.pwm_ch2, self.pwm2_oe, self.fast_ch1, self.fast_ch2,
-                    self.dac_d, self.dac_pd, self.awg_mute,
+                    self.dac_d, self.dac_pd, self.awg_mute, self.p61,
                     *self.afe_ds, *self.afe_shcp, *self.afe_stcp,
                     ClockSignal("bus"), ResetSignal("bus")]
         return [self.adc_a, self.adc_b, self.stb, self.sck, self.cs_n, self.mosi, self.miso,
@@ -216,7 +217,7 @@ class Aw2Gateware(Elaboratable):
             pa = Signal(12); pb = Signal(12); pab = Signal(12)
             m.d.sync += [pa.eq(tm[0] + tm[1]), pb.eq(tm[2] + tm[3]), pab.eq(pa + pb)]
             m.d.sync += [self.dac_d.eq(r_off - pab),
-                         self.dac_pd.eq(~run), self.awg_mute.eq(r_awg[3])]
+                         self.dac_pd.eq(~run), self.awg_mute.eq(r_awg[3]), self.p61.eq(r_awg[4:6])]
 
         def paged(a, entries, act):
             """Two-level decode (page byte, then low byte): shares the page compare."""
@@ -522,6 +523,11 @@ def simulate_byte():
         res["awg_ofs"] = await awg_span(0x09)
         await frame(ctx, CMD_WRITE, 0x1E28, data=[0x00, 0x00])
         res["awg_amp0"] = await awg_span(0x09)
+        p61 = []
+        for ctl in (0x19, 0x29, 0x39, 0x09):
+            await frame(ctx, CMD_WRITE, 0x1E20, data=[ctl]); await bus_tick(ctx, 4); await ctx.tick(); await ctx.tick()
+            p61.append(ctx.get(dut.p61))
+        res["awg_p61"] = p61
         res["awg_rb"] = await frame(ctx, CMD_READ, 0x1E20, reads=1) + await frame(ctx, CMD_READ, 0x1E24, reads=4)
         await frame(ctx, CMD_WRITE, 0x1E20, data=[0x00])
         await bus_tick(ctx, 4); await ctx.tick(); await ctx.tick()
@@ -563,7 +569,7 @@ def simulate_byte():
               and abs(awg[2][1] - 142) <= 2 and awg[2][2] == 3967 and abs(awg[3][1] - 157) <= 2 and awg[3][2] == 3967
               and abs(st[0] - 513) <= 2 and abs(st[1] - 3583) <= 2 and abs(ofs[0] - (0x900 - 1535)) <= 2
               and abs(ofs[1] - (0x900 + 1535)) <= 2 and a0 == (0x900, 0x900)
-              and res.get("awg_rb") == [0x09, 0, 0, 0, 1] and res.get("awg_off") == (0x900, 1))
+              and res.get("awg_p61") == [1, 2, 3, 0] and res.get("awg_rb") == [0x09, 0, 0, 0, 1] and res.get("awg_off") == (0x900, 1))
     ok_force = bool(res.get("force", 0) & 0b100) and len(res.get("ring", [])) == 256 and 80 < min(res["ring"]) and max(res["ring"]) < 100
     dbg = res.get("dbg", (False, [], []))
     ok_dbg = dbg[0] and len(dbg[2]) == 1

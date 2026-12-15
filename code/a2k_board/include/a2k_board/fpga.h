@@ -71,7 +71,7 @@ int              fpga_capture(const struct fpga_trigger *trig, uint8_t *wp_trig)
 /* Stock volts -> words: amp = trunc(A * cal / 2.5 * 32767), off = 32767 - (V + trim) * cal / 2.5 * 32767,
  * cal/trim from the stock UFM block (1 / 0 when absent; *cal_ok tells which). */
 void             fpga_awg_volts(int32_t peak_mv, int32_t off_mv, uint16_t *amp, uint16_t *off, bool *cal_ok);
-int              fpga_awg_set(unsigned int wave, uint32_t hz, uint16_t amp, uint16_t off, bool pin60);
+int              fpga_awg_set(unsigned int wave, uint32_t hz, uint16_t amp, uint16_t off, bool pin60, unsigned int p61);
 /* Offset PWM word for channel 0/1 (EFB image): pad high fraction = 1 - word / 65536. Channel 1 also
  * enables its output pad. */
 int              fpga_offset_set(unsigned int ch, uint16_t word);

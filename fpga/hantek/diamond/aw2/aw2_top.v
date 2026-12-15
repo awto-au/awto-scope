@@ -22,6 +22,7 @@ module aw2_top #(
     output wire        afe1_ds, afe1_shcp, afe1_stcp,
     output wire        afe2_ds, afe2_shcp, afe2_stcp,
     output wire        awg_mute,     // pin 60
+    output wire        aux61,        // pin 61, REG1E20 bits 5:4
     output wire        dac_pd,       // pin 35
     output wire        dac_clk,      // pin 54, same board net as ENCB
     output wire [11:0] dac_d
@@ -62,6 +63,8 @@ module aw2_top #(
     ODDRXE oddr_a (.D0(1'b1), .D1(1'b0), .SCLK(clkos), .RST(1'b0), .Q(enca));
     ODDRXE oddr_b (.D0(1'b0), .D1(1'b1), .SCLK(clkos), .RST(1'b0), .Q(encb));
     ODDRXE oddr_d (.D0(1'b0), .D1(1'b1), .SCLK(clkos), .RST(1'b0), .Q(dac_clk));
+    wire [1:0] p61;
+    ODDRXE oddr_61 (.D0(p61[0]), .D1(p61[1]), .SCLK(clkos), .RST(1'b0), .Q(aux61));
 
     // ---- clocks and resets ----
     wire bus_clk = BUS_FROM_PLL ? clkos2 : clk_in;
@@ -94,7 +97,7 @@ module aw2_top #(
         .frame_end(frame_end), .rx_valid(rx_valid), .rx_data(rx_data),
         .tx_en(tx_en), .tx_data(tx_data), .tx_pop(tx_pop), .pll_lock(pll_lock),
         .pwm_ch1(pwm_ch1), .pwm_ch2(pwm2_v), .pwm2_oe(pwm2_oe), .fast_ch1(fast_ch1), .fast_ch2(fast_ch2),
-        .dac_d(dac_d), .dac_pd(dac_pd), .awg_mute(awg_mute),
+        .dac_d(dac_d), .dac_pd(dac_pd), .awg_mute(awg_mute), .p61(p61),
         .afe1_ds(afe1_ds), .afe1_shcp(afe1_shcp), .afe1_stcp(afe1_stcp),
         .afe2_ds(afe2_ds), .afe2_shcp(afe2_shcp), .afe2_stcp(afe2_stcp)
     );
