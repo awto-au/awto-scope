@@ -73,18 +73,13 @@ static void splash_enter(void *ctx)
 {
 	ARG_UNUSED(ctx);
 	s_scr = lv_obj_create(NULL);
-	lv_obj_set_style_bg_color(s_scr, lv_color_white(), LV_PART_MAIN);
+	lv_obj_set_style_bg_color(s_scr, lv_color_make(0xDC, 0x03, 0x08), LV_PART_MAIN);   /* brand red, awto_logo_primary.svg */
+	lv_obj_set_style_bg_opa(s_scr, LV_OPA_COVER, LV_PART_MAIN);
 
 	lv_obj_t *img = lv_image_create(s_scr);
 
 	lv_image_set_src(img, &awto_logo);
-	lv_obj_align(img, LV_ALIGN_CENTER, 0, -10);
-
-	lv_obj_t *l = lv_label_create(s_scr);
-
-	lv_label_set_text_static(l, "aw2 scope firmware");
-	lv_obj_set_style_text_color(l, lv_color_make(0x60, 0x60, 0x60), LV_PART_MAIN);
-	lv_obj_align(l, LV_ALIGN_BOTTOM_MID, 0, -10);
+	lv_obj_center(img);
 	lv_screen_load(s_scr);
 	s_t0 = k_uptime_get();
 	s_pct = BL_ON_PCT;
