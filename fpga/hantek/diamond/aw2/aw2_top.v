@@ -1,6 +1,6 @@
 // aw2 top for the Hantek 2D82 (LCMXO2-1200HC-4TG100C), Diamond build.
 // Core = Amaranth aw2_gateware (byte frontend); SPI = spi_frontend_efb (swappable).
-// Pins: aw2_pins.py (LPF). Pin 2 is input-only: CH2 offset PWM is not driven (awto-2000#27).
+// Pins: aw2_pins.py (LPF). Pin 2 = CH2 offset PWM, high-Z until R_FAST bit 2 is set (awto-2000#27).
 `default_nettype none
 
 module aw2_top #(
@@ -16,7 +16,7 @@ module aw2_top #(
     output wire        enca,         // pin 65
     output wire        encb,         // pin 98
     output wire        pwm_ch1,      // pin 3
-    input  wire        pin2_in,      // pin 2
+    output wire        pwm_ch2,      // pin 2, tri-state
     output wire        fast_ch1,     // pin 4
     output wire        fast_ch2,     // pin 99
     output wire        afe1_ds, afe1_shcp, afe1_stcp,
@@ -74,11 +74,9 @@ module aw2_top #(
     wire rst_sync = rst_sync_s[1];
     wire rst_bus  = rst_bus_s[1];
 
-    // ---- ADC inputs: one register stage in the 125 MHz domain ----
-    reg [7:0] adc_a, adc_b;
-    always @(posedge clkos) begin adc_a <= da; adc_b <= db; end
-
     // ---- SPI front-end <-> core ----
+    wire       pwm2_v, pwm2_oe;
+    assign pwm_ch2 = pwm2_oe ? pwm2_v : 1'bz;
     wire       frame_end, rx_valid, tx_en, tx_pop;
     wire [7:0] rx_data, tx_data;
     spi_frontend_efb #(.WB_CLK_FREQ(BUS_FROM_PLL ? "62.5" : "25")) fe (
@@ -92,10 +90,10 @@ module aw2_top #(
 
     aw2_gateware core (
         .clk(clkos), .rst(rst_sync), .bus_clk(bus_clk), .bus_rst(rst_bus),
-        .adc_a(adc_a), .adc_b(adc_b), .stb(1'b1),
+        .adc_a(da), .adc_b(db), .stb(1'b1),
         .frame_end(frame_end), .rx_valid(rx_valid), .rx_data(rx_data),
         .tx_en(tx_en), .tx_data(tx_data), .tx_pop(tx_pop), .pll_lock(pll_lock),
-        .pwm_ch1(pwm_ch1), .pwm_ch2(), .fast_ch1(fast_ch1), .fast_ch2(fast_ch2),
+        .pwm_ch1(pwm_ch1), .pwm_ch2(pwm2_v), .pwm2_oe(pwm2_oe), .fast_ch1(fast_ch1), .fast_ch2(fast_ch2),
         .dac_d(dac_d), .dac_pd(dac_pd), .awg_mute(awg_mute),
         .afe1_ds(afe1_ds), .afe1_shcp(afe1_shcp), .afe1_stcp(afe1_stcp),
         .afe2_ds(afe2_ds), .afe2_shcp(afe2_shcp), .afe2_stcp(afe2_stcp)

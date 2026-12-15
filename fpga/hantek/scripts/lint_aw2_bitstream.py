@@ -8,7 +8,7 @@ Fails (exit 1) unless:
   - every used pin is in the V07 iomap, every output pin is an iomap output,
     none of the reserved pins (11-26, power) are used; SPI pads 31/32/49 required (EFB user SPI)
 SLAVE_SPI_PORT is read from Diamond's own bitgen report, not decoded from the bit.
-  - every pad is a port in aw2_pins.py on its table pin; pin 2 is never an output
+  - every pad is a port in aw2_pins.py on its table pin; pin 2 is an output only through a tri-state buffer (OBZ)
 Usage: lint_aw2_bitstream.py --iomap V07.iomap.tsv --impl DIR [--emit-load-bin OUT.bit]  (OUT = whole .bit, header included)
 Log: tmp/logs/lint_aw2_bitstream.log (under the repo root)
 """
@@ -169,7 +169,10 @@ def main() -> int:
     table = {p[0]: p[1] for p in aw2_pins.PINS} | {k: v[0] for k, v in aw2_pins.SPI_PADS.items()}
     for port, (pin, d) in sorted(pad.items(), key=lambda kv: kv[1][0]):
         check(table.get(port) == pin, f"pad {port} on pin {pin} matches aw2_pins.py (table {table.get(port)})")
-    check(not any(pin == 2 and d in ("OUT", "BIDI") for pin, d in pad.values()), "pin 2 not an output (awto-2000#27)")
+    prim = Path(a.impl) / "aw2_top_prim.v"
+    tri = prim.exists() and re.search(r"\bOBZ\s+pwm_ch2_pad\b", prim.read_text()) is not None
+    check(tri or not any(pin == 2 and d in ("OUT", "BIDI") for pin, d in pad.values()),
+          "pin 2 high-Z until enabled: OBZ tri-state buffer (awto-2000#27)")
     check(set(SPI_PADS) <= set(pad), "EFB SPI SCK/MISO/MOSI pads present (SPISCKI/MISOI/MOSII must not be tied off)")
 
     if a.ref_config and a.got_config:

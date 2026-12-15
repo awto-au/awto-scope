@@ -14,8 +14,7 @@ from pathlib import Path
 # port, pin, dir, drive, pull
 IN, OUT = "in", "out"
 PINS = [("clk_in", 1, IN, None, "NONE"), ("spi_cs_n", 27, IN, None, None),
-        ("pin2_in", 2, IN, None, "NONE"),              # input-only until awto-2000#27 is settled
-        ("pwm_ch1", 3, OUT, 8, "NONE"), ("fast_ch1", 4, OUT, 8, "NONE"), ("fast_ch2", 99, OUT, 8, "NONE"),
+        ("pwm_ch2", 2, OUT, 8, "NONE"), ("pwm_ch1", 3, OUT, 8, "NONE"), ("fast_ch1", 4, OUT, 8, "NONE"), ("fast_ch2", 99, OUT, 8, "NONE"),
         ("awg_mute", 60, OUT, 8, "NONE"), ("dac_pd", 35, OUT, 8, "NONE"),
         ("dac_clk", 54, OUT, 4, "KEEPER"),             # same board net as ENCB
         ("enca", 65, OUT, 24, "UP"), ("encb", 98, OUT, 24, "UP"),
@@ -29,7 +28,6 @@ PINS += [(f"da[{i}]", p, IN, None, "UP") for i, p in enumerate(DA)]
 PINS += [(f"db[{i}]", p, IN, None, "UP") for i, p in enumerate(DB)]
 # EFB user SPI: hard-wired to the sysCONFIG pins, placed by PAR (LOCATE refused under SLAVE_SPI_PORT=ENABLE)
 SPI_PADS = {"spi_sck": (31, None), "spi_miso": (32, None), "spi_mosi": (49, "UP")}   # pulls as benched probe6
-INPUT_ON_OUT_OK = {2}      # V07 drives pin 2; we only read it
 RESERVED = set(range(11, 27)) | {44, 46, 47, 48, 50}
 USERCODE = "AW2G"
 
@@ -51,7 +49,7 @@ def check(iomap):
         elif pin in RESERVED: bad.append(f"{port}: pin {pin} reserved")
         elif pin == 1:
             if r["conn"] != "hardip" or r["dir"] != "in": bad.append("clk_in: pin 1 not hardip input")
-        elif r["dir"] != d and not (pin in INPUT_ON_OUT_OK and d == IN): bad.append(f"{port}: pin {pin} iomap dir {r['dir']} != {d}")
+        elif r["dir"] != d: bad.append(f"{port}: pin {pin} iomap dir {r['dir']} != {d}")
     for port, (pin, _) in SPI_PADS.items():
         r = iomap.get(pin)
         if r is None or r["conn"] != "hardip": bad.append(f"{port}: pin {pin} not hardip in iomap")

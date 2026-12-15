@@ -7,7 +7,7 @@ module tb;
   wire pwm1, enca, encb, f1, f2, a1d, a1s, a1t, a2d, a2s, a2t, mute, pd, dclk;
   wire [11:0] dd;
   aw2_top #(.BUS_FROM_PLL(1)) dut (.clk_in(clk_in), .spi_cs_n(cs_n), .da(8'h5A), .db(8'hA5),
-    .enca(enca), .encb(encb), .spi_sck(), .spi_miso(), .spi_mosi(), .pin2_in(1'b0), .pwm_ch1(pwm1),
+    .enca(enca), .encb(encb), .spi_sck(), .spi_miso(), .spi_mosi(), .pwm_ch2(), .pwm_ch1(pwm1),
     .fast_ch1(f1), .fast_ch2(f2), .afe1_ds(a1d), .afe1_shcp(a1s), .afe1_stcp(a1t),
     .afe2_ds(a2d), .afe2_shcp(a2s), .afe2_stcp(a2t), .awg_mute(mute), .dac_pd(pd), .dac_clk(dclk), .dac_d(dd));
   reg [7:0] m;
@@ -37,7 +37,7 @@ module tb;
     chk(rd[0], "A", "id0"); chk(rd[1], "W", "id1"); chk(rd[2], "2", "id2"); chk(rd[3], "G", "id3");
     writen(16'h1D10, 8'h00, 8'h40); readn(16'h1D10, 2);
     chk(rd[0], 8'h00, "pwm1lo"); chk(rd[1], 8'h40, "pwm1hi");
-    readn(16'h1D12, 2); chk(rd[0], 8'h00, "pwm2lo"); chk(rd[1], 8'h80, "pwm2hi");
+    writen(16'h1D12, 8'hCD, 8'hAB); readn(16'h1D12, 2); chk(rd[0], 8'hCD, "pwm2lo"); chk(rd[1], 8'hAB, "pwm2hi");
     writen(16'h1D20, 8'h01, 8'h00); chk({7'b0, f1}, 8'h01, "fast_ch1"); chk({7'b0, f2}, 8'h00, "fast_ch2");
     chk({7'b0, pd}, 8'h01, "dac_pd"); chk({7'b0, mute}, 8'h00, "mute");
     readn(16'h0000, 2);   // ring read path alive (value not checked)

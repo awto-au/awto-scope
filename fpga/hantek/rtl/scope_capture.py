@@ -26,7 +26,7 @@ EDGE_RISING, EDGE_FALLING, EDGE_ANY = 0, 1, 2
 class ScopeCapture(Elaboratable):
     LATENCY = 3   # input pair -> ring write (2 compare stages + Schmitt/edge stage)
 
-    def __init__(self, depth=256, sw=8, rd_domain="sync", split_mem=False, wr_domain="bus"):
+    def __init__(self, depth=256, sw=8, rd_domain="sync", split_mem=False, wr_domain="bus", pbits=16):
         # split_mem: 4 byte-lane memories written one 4-sample word per wr_domain clock (half the
         # pair rate, EBR clock limit); words are staged in sync and held for one wr_domain period.
         self.split_mem = split_mem
@@ -46,7 +46,8 @@ class ScopeCapture(Elaboratable):
         self.trig_level = Signal(sw)
         self.trig_hyst  = Signal(sw)
         self.trig_edge  = Signal(2)
-        self.post_delay = Signal(16)
+        self.post_delay = Signal(pbits)
+        self.pbits = pbits
         self.force      = Signal()         # level: trigger on the next pair once the ring has filled (auto/forced)
         # status registers
         self.armed      = Signal()
@@ -148,7 +149,7 @@ class ScopeCapture(Elaboratable):
                 # a new even pair may land on this edge: keep its enables
                 m.d.sync += [cw.eq(wd), cadr.eq(wadr), cen.eq(he), hc.eq(2), he[2:].eq(0),
                              he[:2].eq(Mux(wr_ev, Cat(en_a, en_b), 0))]
-            with m.Elif(self.frozen & (he != 0)):
+            with m.Elif(self.frozen & (he != 0) & (hc == 0)):   # wait out the previous commit
                 m.d.sync += [cw.eq(wd), cadr.eq(wadr), cen.eq(he), he.eq(0), hc.eq(2)]
             with m.Elif(hc != 0):
                 m.d.sync += hc.eq(hc - 1)
@@ -172,7 +173,7 @@ class ScopeCapture(Elaboratable):
         # Post-trigger pairs, precomputed per trigger lane k (post_delay is static while armed):
         # post + k samples remain after the trigger pair -> ceil(/2) pairs; odd -> last pair
         # writes only a. Registered flags keep compares off the FSM's enable path.
-        npairs = [Signal(16, name=f"npairs{k}") for k in (0, 1)]
+        npairs = [Signal(self.pbits, name=f"npairs{k}") for k in (0, 1)]
         nlast = [Signal(name=f"nlast{k}") for k in (0, 1)]
         nodd = [Signal(name=f"nodd{k}") for k in (0, 1)]
         for k in (0, 1):
@@ -180,13 +181,13 @@ class ScopeCapture(Elaboratable):
                          nlast[k].eq(npairs[k] == 1), nodd[k].eq(self.post_delay[0] ^ k)]
         post_zero = Signal()
         m.d.sync += post_zero.eq(self.post_delay == 0)
-        left = Signal(16); last = Signal(); odd = Signal()
+        left = Signal(self.pbits); last = Signal(); odd = Signal()
 
         with m.FSM():
             with m.State("IDLE"):
                 m.d.comb += self.frozen.eq(1)
                 with m.If(self.arm):
-                    m.d.sync += [wr.eq(0), fill.eq(0)]
+                    m.d.sync += [wr.eq(0), fill.eq(0), fill_ok.eq(0)]   # fill_ok must not outlive the old fill
                     m.next = "ARMED"
             with m.State("ARMED"):
                 m.d.comb += [self.armed.eq(1), en_a.eq(1), en_b.eq(1)]
@@ -214,7 +215,7 @@ class ScopeCapture(Elaboratable):
             with m.State("FROZEN"):
                 m.d.comb += [self.triggered.eq(1), self.frozen.eq(1)]
                 with m.If(self.arm):
-                    m.d.sync += [wr.eq(0), fill.eq(0)]
+                    m.d.sync += [wr.eq(0), fill.eq(0), fill_ok.eq(0)]   # fill_ok must not outlive the old fill
                     m.next = "ARMED"
         return m
 

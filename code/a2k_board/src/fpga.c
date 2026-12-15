@@ -27,8 +27,7 @@ LOG_MODULE_REGISTER(a2k_fpga, LOG_LEVEL_INF);
  * 12 bytes (benched marker lag 1..2 bytes, headroom for a slower WB clock). */
 #define EFB_MAX_DUMMY 12u
 
-/* STATUS polls before giving up on a freeze. The socket co-sim test freezes within this
- * bound; on hardware the wait depends on the input signal (trigger modes come later). */
+/* Minimum STATUS polls before giving up on a freeze; fpga_capture() also waits the window time. */
 #define CAPTURE_POLLS 16
 
 /* Latching AFE relay: coil on for PULSE, off, then SETTLE before the next change. OEM
@@ -121,13 +120,16 @@ int fpga_capture(const struct fpga_trigger *trig, uint8_t *wp_trig)
 	const uint8_t force = trig->force;
 	uint8_t st = 0;
 	int rc;
+	/* Fill + post at 250 MSa/s >> decim, x1.25 (aggressive limit) + 2 ms of SPI poll overhead. */
+	const int64_t limit_ms = (((((uint32_t)FPGA_CAPTURE_DEPTH + trig->post) << trig->decim) / 250u) * 5u / 4u) / 1000u + 2;
+	const int64_t end = k_uptime_get() + limit_ms;
 
 	rc = fpga_write(FPGA_REG_FORCE, &force, 1);
 	rc = rc ?: fpga_write(FPGA_REG_TEDGE, tcfg, sizeof(tcfg));
 	rc = rc ?: fpga_write(FPGA_REG_DECIM, &trig->decim, 1);
 	rc = rc ?: fpga_write(FPGA_REG_POSTDLY, &trig->post, 1);
 	rc = rc ?: fpga_write(FPGA_REG_CTRL, &arm, 1);
-	for (int i = 0; rc == 0 && i < CAPTURE_POLLS; i++) {
+	for (int i = 0; rc == 0 && (i < CAPTURE_POLLS || k_uptime_get() < end); i++) {
 		rc = fpga_read(FPGA_REG_STATUS, &st, 1);
 		if (rc == 0 && (st & FPGA_STATUS_FROZEN)) {
 			return fpga_read(FPGA_REG_WPTRIG, wp_trig, 1);
@@ -247,9 +249,26 @@ int fpga_init(void)
 	return 0;
 }
 
+int fpga_offset_set(unsigned int ch, uint16_t word)
+{
+	if (ch > 1) {
+		return -EINVAL;
+	}
+	const uint8_t w[2] = { word, word >> 8 };
+	uint8_t fast = 0;
+	int rc = fpga_write(FPGA_REG_PWM1 + 2 * ch, w, sizeof(w));
+
+	if (rc == 0 && ch == 1) {
+		rc = fpga_read(FPGA_REG_FAST, &fast, 1);
+		fast |= BIT(2);
+		rc = rc ?: fpga_write(FPGA_REG_FAST, &fast, 1);
+	}
+	return rc;
+}
+
 int fpga_awg_set(unsigned int wave, uint32_t hz, unsigned int shift, bool pin60)
 {
-	if (wave > 3 || shift > 7 || hz > 62500000u) {
+	if (wave > 3 || shift > 3 || hz > 62500000u) {
 		return -EINVAL;
 	}
 	const uint32_t w = (uint32_t)(((uint64_t)hz << 32) / 125000000u);
@@ -341,11 +360,12 @@ static int cmd_write(const struct shell *sh, size_t argc, char **argv)
 	return rc;
 }
 
-/* fpga capture [level] [n]: rising edge, hysteresis 8, 30 post-trigger samples. */
+/* fpga capture [level] [n] [force] [decim]: rising edge, hysteresis 8, n/2 post-trigger samples.
+ * decim = log2: sample period 4 ns << decim; 10 puts a 256-sample ring at about 1 ms. */
 static int cmd_capture(const struct shell *sh, size_t argc, char **argv)
 {
-	struct fpga_trigger trig = { .edge = FPGA_EDGE_RISING, .level = 128, .hyst = 8, .post = 30 };
-	size_t n = argc > 2 ? MIN(strtoul(argv[2], NULL, 0), FPGA_CAPTURE_DEPTH) : 16;
+	struct fpga_trigger trig = { .edge = FPGA_EDGE_RISING, .level = 128, .hyst = 8 };
+	size_t n = argc > 2 ? MIN(strtoul(argv[2], NULL, 0), 250) : 16;
 	static uint8_t win[FPGA_CAPTURE_DEPTH];
 	uint8_t wp = 0;
 
@@ -353,6 +373,8 @@ static int cmd_capture(const struct shell *sh, size_t argc, char **argv)
 		trig.level = strtoul(argv[1], NULL, 0);
 	}
 	trig.force = argc > 3 && !strcmp(argv[3], "force");
+	trig.decim = argc > 4 ? MIN(strtoul(argv[4], NULL, 0), 15) : 0;
+	trig.post = MAX(n / 2, 1);
 	int rc = fpga_capture(&trig, &wp);
 
 	if (rc) {
@@ -368,10 +390,26 @@ static int cmd_capture(const struct shell *sh, size_t argc, char **argv)
 		shell_error(sh, "fpga capture: window read rc=%d", rc);
 		return rc;
 	}
-	shell_print(sh, "fpga capture: frozen, level=%u wp_trig=%u, window from %u:",
-		    trig.level, wp, start);
+	shell_print(sh, "fpga capture: frozen, level=%u decim=%u (%u ns/sample) wp_trig=%u, window from %u:",
+		    trig.level, trig.decim, 4u << trig.decim, wp, start);
 	hexdump(sh, start, win, n);
 	return 0;
+}
+
+/* fpga offset <1|2> <hex word>: front-end offset PWM (pads 3 and 2); high fraction = 1 - word / 65536 */
+static int cmd_offset(const struct shell *sh, size_t argc, char **argv)
+{
+	unsigned int ch = strtoul(argv[1], NULL, 0);
+	uint16_t word = strtoul(argv[2], NULL, 16);
+
+	if (ch < 1 || ch > 2) {
+		shell_error(sh, "fpga offset: channel is 1 or 2");
+		return -EINVAL;
+	}
+	int rc = fpga_offset_set(ch - 1, word);
+
+	shell_print(sh, "fpga offset: CH%u word 0x%04x, rc=%d", ch, word, rc);
+	return rc;
 }
 
 /* fpga awg <sine|square|ramp|tri|off> [hz] [shift] [mute0]: aw2 DDS to the DAC (EFB image) */
@@ -399,36 +437,29 @@ static int cmd_awg(const struct shell *sh, size_t argc, char **argv)
 	return rc;
 }
 
-/* fpga dbg [pat]: ADC clock/data and ring-write diagnostics (EFB image, regs 0x1F20..0x1F2E) */
+/* fpga dbg: ADC/ring clock check. Arms a capture that cannot trigger (level 255, rising) and
+ * samples the ring pair write address (reg 0x1F28): it moves only while the 125 MHz domain runs. */
 static int cmd_dbg(const struct shell *sh, size_t argc, char **argv)
 {
-	uint8_t c0, c1, seen[2], wr0, wr1, z = 0, one = 1, pat = 0;
+	ARG_UNUSED(argc); ARG_UNUSED(argv);
+	const uint8_t tcfg[] = { FPGA_EDGE_RISING, 255, 8 }, z = 0, post = 30, go = 1;
+	uint8_t wr[3];
+	int rc = fpga_write(FPGA_REG_FORCE, &z, 1);
 
-	if (argc > 1) {
-		pat = !strcmp(argv[1], "pat") ? 2 : 0;
+	rc = rc ?: fpga_write(FPGA_REG_TEDGE, tcfg, sizeof(tcfg));
+	rc = rc ?: fpga_write(FPGA_REG_DECIM, &z, 1);
+	rc = rc ?: fpga_write(FPGA_REG_POSTDLY, &post, 1);
+	rc = rc ?: fpga_write(FPGA_REG_CTRL, &go, 1);
+	for (int i = 0; rc == 0 && i < 3; i++) {
+		rc = fpga_read(0x1F28, &wr[i], 1);
+		k_busy_wait(137); /* odd, so the 128-pair address cannot alias to the same value */
 	}
-	int rc = fpga_write(0x1F2E, &one, 1);
-	rc = rc ?: fpga_write(0x1F2E, &z, 1);
-	if (pat) {
-		rc = rc ?: fpga_write(0x1F2E, &pat, 1);
-	}
-	k_msleep(10); /* 1.25M ADC clocks: any live bit toggles in this window */
-	rc = rc ?: fpga_read(0x1F20, &c0, 1);
-	rc = rc ?: fpga_read(0x1F28, &wr0, 1);
-	k_msleep(2); /* counter bits 19:12 tick every 32.8 us: ~61 counts in 2 ms */
-	rc = rc ?: fpga_read(0x1F20, &c1, 1);
-	rc = rc ?: fpga_read(0x1F28, &wr1, 1);
-	rc = rc ?: fpga_read(0x1F26, seen, 2);
 	if (rc) {
 		shell_error(sh, "fpga dbg: rc=%d", rc);
 		return rc;
 	}
-	shell_print(sh, "adc clk : cnt[19:12] %02x -> %02x (expect ~+61 per 2 ms, mod 256) %s", c0, c1,
-		    c1 != c0 ? "RUNNING" : "STOPPED");
-	shell_print(sh, "adc data: ch A ones=%02x zeros=%02x (bit in both = toggles; ones=00 stuck low, zeros=00 stuck high)",
-		    seen[0], seen[1]);
-	shell_print(sh, "ring wr : pair addr low byte %02x -> %02x (moves while armed, holds when frozen)", wr0, wr1);
-	shell_print(sh, "test pattern: %s", pat ? "ON (ring gets counter / ~counter instead of ADC)" : "off");
+	shell_print(sh, "ring wr : pair addr low byte %02x %02x %02x (moves while armed) %s", wr[0], wr[1], wr[2],
+		    (wr[0] != wr[1] || wr[1] != wr[2]) ? "RUNNING" : "STOPPED");
 	return 0;
 }
 
@@ -460,9 +491,10 @@ SHELL_SUBCMD_ADD((fpga), ping, NULL, "Check aw2_gateware responds on SPI1", cmd_
 SHELL_SUBCMD_ADD((fpga), ident, NULL, "Stock design ident register (REG 0x05)", cmd_ident, 0, 0);
 SHELL_SUBCMD_ADD((fpga), read, NULL, "read <addr hex> [n]", cmd_read, 2, 1);
 SHELL_SUBCMD_ADD((fpga), write, NULL, "write <addr> <byte>...", cmd_write, 3, 15);
-SHELL_SUBCMD_ADD((fpga), capture, NULL, "capture [level] [n] [force]: arm, wait, print window; force = trigger without an edge", cmd_capture, 1, 3);
+SHELL_SUBCMD_ADD((fpga), capture, NULL, "capture [level] [n] [force] [decim]: arm, wait, print window; force = trigger without an edge; decim = log2 (10 = ~1 ms ring)", cmd_capture, 1, 4);
+SHELL_SUBCMD_ADD((fpga), offset, NULL, "offset <1|2> <hex word>: front-end offset PWM, 8000 = 50 %", cmd_offset, 3, 0);
 SHELL_SUBCMD_ADD((fpga), awg, NULL, "awg <sine|square|ramp|tri|off> [hz] [shift] [mute0]: DDS out (EFB image)", cmd_awg, 2, 3);
-SHELL_SUBCMD_ADD((fpga), dbg, NULL, "dbg [pat]: ADC clock/data seen-bits + ring write counters; pat = counter test pattern", cmd_dbg, 1, 1);
+SHELL_SUBCMD_ADD((fpga), dbg, NULL, "dbg: ring write address moves = ADC clock domain running", cmd_dbg, 1, 0);
 SHELL_SUBCMD_ADD((fpga), afe, NULL, "afe <1|2> <mV/div> [ac|dc|gnd] [bw]: set front end", cmd_afe, 3, 2);
 SHELL_CMD_REGISTER(fpga, &sub_fpga, "aw2_gateware SPI-v2 access", NULL);
 
