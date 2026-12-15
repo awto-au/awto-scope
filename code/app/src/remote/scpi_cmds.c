@@ -28,6 +28,15 @@ static struct scpi_port *port(scpi_t *ctx)
 	return ctx->user_context;
 }
 
+/* Query failed, error already queued: reply 9.9e37 so the client's read returns. The parser
+ * ends the line only after a successful callback, so mark the output started by hand. */
+static scpi_result_t qfail(scpi_t *ctx)
+{
+	SCPI_ResultFloat(ctx, RIGOL_INVALID);
+	ctx->first_output = FALSE;
+	return SCPI_RES_ERR;
+}
+
 /* ── common ──────────────────────────────────────────────────────────── */
 
 static scpi_result_t core_tst_q(scpi_t *ctx)
@@ -249,7 +258,7 @@ static scpi_result_t chan_scale_q(scpi_t *ctx)
 	struct fpga_afe a;
 
 	if (!channel(ctx, &ch) || !afe_known(ctx, ch, &a)) {
-		return SCPI_RES_ERR;
+		return qfail(ctx);
 	}
 	SCPI_ResultDouble(ctx, a.mv_per_div / 1000.0);
 	return SCPI_RES_OK;
@@ -281,7 +290,7 @@ static scpi_result_t chan_coupling_q(scpi_t *ctx)
 	struct fpga_afe a;
 
 	if (!channel(ctx, &ch) || !afe_known(ctx, ch, &a)) {
-		return SCPI_RES_ERR;
+		return qfail(ctx);
 	}
 	SCPI_ResultMnemonic(ctx, a.gnd ? "GND" : a.dc ? "DC" : "AC");
 	return SCPI_RES_OK;
@@ -316,7 +325,7 @@ static scpi_result_t chan_bwlimit_q(scpi_t *ctx)
 	struct fpga_afe a;
 
 	if (!channel(ctx, &ch) || !afe_known(ctx, ch, &a)) {
-		return SCPI_RES_ERR;
+		return qfail(ctx);
 	}
 	SCPI_ResultMnemonic(ctx, a.bw_limit ? "20M" : "OFF");
 	return SCPI_RES_OK;
@@ -407,7 +416,7 @@ static scpi_result_t wav_points_q(scpi_t *ctx)
 static scpi_result_t wav_preamble_q(scpi_t *ctx)
 {
 	if (!frame(ctx)) {
-		return SCPI_RES_ERR;
+		return qfail(ctx);
 	}
 	const struct scope_frame *f = &port(ctx)->frame;
 	const uint8_t *s;
@@ -415,7 +424,7 @@ static scpi_result_t wav_preamble_q(scpi_t *ctx)
 	float xinc = f->ts;
 
 	if (!chan_data(ctx, port(ctx)->src, &s, &mv)) {
-		return SCPI_RES_ERR;
+		return qfail(ctx);
 	}
 
 	SCPI_ResultInt32(ctx, 0);                      /* BYTE */
@@ -434,13 +443,13 @@ static scpi_result_t wav_preamble_q(scpi_t *ctx)
 /* Raw ADC codes, oldest first, trigger at sample FPGA_CAPTURE_DEPTH / 2. */
 static scpi_result_t wav_data_q(scpi_t *ctx)
 {
-	if (!frame(ctx)) {
-		return SCPI_RES_ERR;
-	}
 	const uint8_t *s;
 	uint16_t mv;
 
-	if (!chan_data(ctx, port(ctx)->src, &s, &mv)) {
+	if (!frame(ctx) || !chan_data(ctx, port(ctx)->src, &s, &mv)) {
+		/* a binary-block client can't parse 9.9e37: empty block, error queued */
+		SCPI_ResultArbitraryBlock(ctx, "", 0);
+		ctx->first_output = FALSE;
 		return SCPI_RES_ERR;
 	}
 	SCPI_ResultArbitraryBlock(ctx, s, FPGA_CAPTURE_DEPTH);
@@ -461,14 +470,14 @@ static scpi_result_t meas_item_q(scpi_t *ctx)
 	a2k_measure_t m;
 
 	if (!SCPI_ParamChoice(ctx, s_items, &item, TRUE)) {
-		return SCPI_RES_ERR;
+		return qfail(ctx);
 	}
 	uint8_t ch = port(ctx)->src;
 	const uint8_t *s;
 	uint16_t mv;
 
 	if (!source(ctx, FALSE, &ch) || !frame(ctx) || !chan_data(ctx, ch, &s, &mv)) {
-		return SCPI_RES_ERR;
+		return qfail(ctx);
 	}
 	a2k_measure(s, FPGA_CAPTURE_DEPTH, &m);
 

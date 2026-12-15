@@ -1,10 +1,12 @@
 /* scope_acq backend for the stock Hantek V07 design: both channels, one burst per frame.
  * Registers and ring layout: awto-2000#237, #245. */
 #include <errno.h>
+#include <math.h>
 #include <string.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/sys/util.h>
+#include "a2k/dsp/acq_limit.h"
 #include "a2k/dsp/cal.h"
 #include "a2k/dsp/scale.h"
 #include "a2k_board/fpga.h"
@@ -167,4 +169,27 @@ static int stock_capture(struct scope_frame *f, atomic_val_t gen)
 	return rc;
 }
 
-const struct acq_backend acq_stock = { .capture = stock_capture, .sample_s = stock_sample_s };
+#define SPI_HZ   DT_PROP(DT_NODELABEL(fpga_spi), spi_max_frequency)
+#define CFG_XACT 10   /* REG 0a 0c 02 03, arm, 0f 0e 06 08, and the re-arm 17 */
+#define UFM_XACT (1 + ZERO_PAGES)
+
+/* Trigger wait <= one record, then POST samples; plus what one capture does on the bus:
+ * first-use relay defaults, zero-code load, config with its settle, poll reads, burst
+ * (split at the ring end) with READ_TRIES (3) attempts each. SPI time from a2k_spi_ms. */
+static uint32_t stock_worst_ms(uint8_t tb)
+{
+	struct fpga_afe a;
+	uint32_t ms = (uint32_t)ceilf((PAIRS + POST) * (float)rate_for(tb).ns * 1e-6f) + SCOPE_ACQ_POLL_MS;
+
+	for (unsigned int ch = 0; ch < 2; ch++) {
+		ms += fpga_afe_get(ch, &a) ? 2 * STOCK_FPGA_RELAY_MS : 0;
+	}
+	ms += s_zero_loaded ? 0 : UFM_XACT * a2k_spi_ms(4 + 16, SPI_HZ);
+	ms += STOCK_FPGA_ARM_SETTLE_MS + CFG_XACT * a2k_spi_ms(8, SPI_HZ);
+	ms += 3 * a2k_spi_ms(3 + 2, SPI_HZ);
+	return ms + 2 * 3 * a2k_spi_ms(6 + 2 * PAIRS, SPI_HZ);
+}
+
+const struct acq_backend acq_stock = {
+	.capture = stock_capture, .sample_s = stock_sample_s, .worst_ms = stock_worst_ms,
+};

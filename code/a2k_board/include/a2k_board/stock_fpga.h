@@ -18,7 +18,12 @@ int stock_fpga_arm(void);
 /* Last front-end write with a relay coil bit for channel 0/1 (0 = none): it names the V/div step. */
 int stock_fpga_afe_coil(unsigned int ch);
 
-/* Relay write for ch 1|2: cfg (coil bits pulse), 50 ms, cfg & 0xf6, 50 ms. Blocks ~100 ms. */
+/* Stock fw_fpga_ch1_frontend: coil write, 50 ms, held write, 50 ms (fw_delay_ms(0x32)). */
+#define STOCK_FPGA_RELAY_MS      50
+/* Stock fw_apply_capture_mode: delay after the arm byte, before REG 0f. */
+#define STOCK_FPGA_ARM_SETTLE_MS 50
+
+/* Relay write for ch 1|2: cfg (coil bits pulse), RELAY_MS, cfg & 0xf6, RELAY_MS. */
 int stock_fpga_afe_write(unsigned int ch, uint8_t cfg);
 
 struct stock_live {
