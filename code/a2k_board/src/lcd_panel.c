@@ -115,7 +115,7 @@ static void st7789_init_seq(bool skip_delays)
 	lcd_cmd(0x29);              /* DISPON */
 }
 
-void lcd_set_window(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1)
+static void lcd_set_area(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1)
 {
 	lcd_cmd(0x2A);
 	lcd_dat(x0 >> 8); lcd_dat(x0 & 0xFF);
@@ -123,7 +123,72 @@ void lcd_set_window(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1)
 	lcd_cmd(0x2B);
 	lcd_dat(y0 >> 8); lcd_dat(y0 & 0xFF);
 	lcd_dat(y1 >> 8); lcd_dat(y1 & 0xFF);
+}
+
+void lcd_set_window(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1)
+{
+	lcd_set_area(x0, y0, x1, y1);
 	lcd_cmd(0x2C);              /* RAMWR */
+}
+
+/* Serialises the LVGL flush thread (zd_write) against GRAM readback */
+static K_MUTEX_DEFINE(s_lcd_bus);
+static uint8_t s_colmod;    /* 16 bpp COLMOD value of the detected panel, restored after a read */
+
+/* FSMC read timing for GRAM reads: ST7789V TRDLFM 355 ns, TRDHFM 90 ns, TRCFM 450 ns
+ * (ILI9341 same). Rounded up to whole HCLKs; the ID-read timing is too fast for GRAM. */
+static uint32_t gram_read_btr(void)
+{
+	uint32_t mhz = sys_clock_hw_cycles_per_sec() / 1000000U;
+	uint32_t ds = (355U * mhz + 999U) / 1000U, as = MIN((90U * mhz + 999U) / 1000U, 15U);
+
+	return (as << FSMC_BTRx_ADDSET_Pos) | (MIN(ds, 255U) << FSMC_BTRx_DATAST_Pos) |
+	       FSMC_BTRx_ACCMOD_0;
+}
+
+static inline uint16_t rgb666_to_565(uint16_t r, uint16_t g, uint16_t b)
+{
+	return (uint16_t)(((r & 0x3E) << 10) | ((g & 0x3F) << 5) | ((b & 0x3E) >> 1));
+}
+
+/* Read n pixels of row y from x as RGB565. RAMRD is 18-bit only and needs COLMOD 0x66
+ * (ST7789V 9.1.23); on the 16-bit bus 3 words carry 2 pixels, 6-bit fields in D15..10 / D7..2. */
+int lcd_read_px(uint16_t x, uint16_t y, uint16_t n, uint16_t *out)
+{
+	if (!s_status.ok || n == 0 || x + n > LCD_W || y >= LCD_H) {
+		return -EINVAL;
+	}
+	bool renode = a2k_is_renode();
+
+	k_mutex_lock(&s_lcd_bus, K_FOREVER);
+	uint32_t btr = 0;
+
+	if (!renode) {   /* Renode has no FSMC registers */
+		btr = FSMC_Bank1->BTCR[1];
+		FSMC_Bank1->BTCR[1] = gram_read_btr();
+	}
+	lcd_cmd(0x3A);
+	lcd_dat(0x66);
+	lcd_set_area(x, y, x + n - 1, y);
+	lcd_cmd(0x2E);              /* RAMRD */
+	(void)*LCD_DATA_ADDR;       /* dummy */
+	for (uint16_t i = 0; i < n; i += 2) {
+		uint16_t w0 = *LCD_DATA_ADDR, w1 = *LCD_DATA_ADDR;
+
+		out[i] = rgb666_to_565(w0 >> 10, w0 >> 2, w1 >> 10);
+		if (i + 1 < n) {
+			uint16_t w2 = *LCD_DATA_ADDR;
+
+			out[i + 1] = rgb666_to_565(w1 >> 2, w2 >> 10, w2 >> 2);
+		}
+	}
+	lcd_cmd(0x3A);              /* any command ends the read */
+	lcd_dat(s_colmod);
+	if (!renode) {
+		FSMC_Bank1->BTCR[1] = btr;
+	}
+	k_mutex_unlock(&s_lcd_bus);
+	return 0;
 }
 
 /* ---- Zephyr display driver API ------------------------------------------
@@ -146,6 +211,7 @@ static int zd_write(const struct device *dev, const uint16_t x, const uint16_t y
 	const uint16_t pitch = desc->pitch;   /* pixels between row starts; may exceed width */
 	const uint16_t *p = (const uint16_t *)buf;
 
+	k_mutex_lock(&s_lcd_bus, K_FOREVER);
 	lcd_set_window(x, y, x + w - 1, y + h - 1);   /* ends with RAMWR cmd */
 	if (pitch == w) {
 		/* LVGL partial-render flush: one tightly packed block per VDB buffer */
@@ -157,6 +223,7 @@ static int zd_write(const struct device *dev, const uint16_t x, const uint16_t y
 			p += pitch;
 		}
 	}
+	k_mutex_unlock(&s_lcd_bus);
 	return 0;
 }
 
@@ -247,10 +314,12 @@ static int lcd_hw_init(void)
 
 	lcd_reset_pulse(renode);
 	if (id4 == 0x9341) {
+		s_colmod = 0x55;
 		ili9341_init_seq(renode);
 		LOG_INF("lcd: ok, ILI9341 (ID4 0x%04x) 320x240 RGB565", id4);
 	} else if (rddid == ST7789_RDDID) {
 		/* ST7789V reads ID4 as 0: the old "LCD_ID=0 means no panel" rule was wrong */
+		s_colmod = 0x05;
 		st7789_init_seq(renode);
 		LOG_INF("lcd: ok, ST7789V (RDDID 0x%06x) 320x240 RGB565", rddid);
 	} else {

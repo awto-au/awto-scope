@@ -90,12 +90,30 @@ static void redraw_step(void)
 }
 #endif
 
-static volatile bool s_paused;
+static volatile bool s_paused, s_running;
 
-/* While paused, a2k_lvgl_run is a no-op: the idle reference of `lcd bench load` sees no render. */
-void a2k_lvgl_pause(bool on)
+/* While paused, a2k_lvgl_run is a no-op. Pausing waits for a render in progress to end:
+ * limit 1.25 x a forced full redraw (awto-2000#235) or the worst run seen; expiry logs. */
+#define FULL_REDRAW_LIMIT_MS 115U
+int a2k_lvgl_pause(bool on)
 {
 	s_paused = on;
+#ifdef CONFIG_LVGL
+	if (!on) {
+		return 0;
+	}
+	uint32_t limit_ms = MAX(s_run_max_us * 5U / 4000U, FULL_REDRAW_LIMIT_MS) + 1U;
+	uint32_t t0 = k_uptime_get_32();
+
+	while (s_running) {
+		if (k_uptime_get_32() - t0 > limit_ms) {
+			LOG_ERR("lvgl pause: render still running after %u ms", limit_ms);
+			return -ETIMEDOUT;
+		}
+		k_msleep(1);
+	}
+#endif
+	return 0;
 }
 
 void a2k_lvgl_run(void)
@@ -106,7 +124,9 @@ void a2k_lvgl_run(void)
 	}
 	uint32_t t0 = k_cycle_get_32();
 
+	s_running = true;
 	lv_timer_handler();
+	s_running = false;
 	s_run_us = k_cyc_to_us_floor32(k_cycle_get_32() - t0);
 	s_run_max_us = MAX(s_run_max_us, s_run_us);
 	s_run_slow += s_run_us > 20000;

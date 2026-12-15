@@ -6,6 +6,7 @@
 #include <zephyr/shell/shell.h>
 #include <stdlib.h>
 #include <string.h>
+#include <zephyr/sys/crc.h>
 #include "a2k/zephyr/lvgl_task.h"
 
 LOG_MODULE_DECLARE(a2k_lcd);
@@ -244,8 +245,54 @@ static int cmd_lcd_bench(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+/* `lcd dump [x y w h]`: GRAM readback as "LCDD <y> <x> <RGB565 hex>" lines, then
+ * "LCDD END <crc32>" over the pixels (LE). Host side: code/scripts/lcd_dump.py writes the BMP. */
+#define DUMP_PX 32
+static int cmd_lcd_dump(const struct shell *sh, size_t argc, char **argv)
+{
+	unsigned long a[4] = { 0, 0, LCD_W, LCD_H };
+
+	for (size_t i = 1; i < argc; i++) {
+		a[i - 1] = strtoul(argv[i], NULL, 10);
+	}
+	if ((argc != 1 && argc != 5) || a[2] == 0 || a[3] == 0 || a[0] + a[2] > LCD_W || a[1] + a[3] > LCD_H) {
+		shell_error(sh, "usage: lcd dump [x y w h dec], inside %ux%u", LCD_W, LCD_H);
+		return -EINVAL;
+	}
+	uint16_t px[DUMP_PX];
+	char hex[DUMP_PX * 4 + 1];
+	uint32_t crc = 0;
+	int rc = a2k_lvgl_pause(true);   /* a render mid-dump would tear the image */
+
+	shell_print(sh, "LCDD BEGIN %lu %lu %lu %lu", a[0], a[1], a[2], a[3]);
+	for (unsigned long y = a[1]; rc == 0 && y < a[1] + a[3]; y++) {
+		for (unsigned long x = a[0]; x < a[0] + a[2]; x += DUMP_PX) {
+			uint16_t n = MIN(DUMP_PX, a[0] + a[2] - x);
+
+			rc = lcd_read_px((uint16_t)x, (uint16_t)y, n, px);
+			if (rc) {
+				break;
+			}
+			crc = crc32_ieee_update(crc, (const uint8_t *)px, n * 2U);
+			for (uint16_t i = 0; i < n; i++) {
+				snprintk(&hex[i * 4], 5, "%04x", px[i]);
+			}
+			shell_print(sh, "LCDD %lu %lu %s", y, x, hex);
+		}
+	}
+	a2k_lvgl_pause(false);
+	if (rc) {
+		shell_error(sh, "LCDD FAIL %d", rc);
+		return rc;
+	}
+	shell_print(sh, "LCDD END %08x", crc);
+	return 0;
+}
+
 SHELL_STATIC_SUBCMD_SET_CREATE(sub_lcd,
 	SHELL_CMD(test, NULL, "draw corner test pattern", cmd_lcd_test),
+	SHELL_CMD_ARG(dump, NULL, "dump [x y w h dec]: GRAM as LCDD hex lines (code/scripts/lcd_dump.py)",
+		      cmd_lcd_dump, 1, 4),
 	SHELL_CMD(madctl, NULL, "set MADCTL <hex>", cmd_lcd_madctl),
 	SHELL_CMD(timing, NULL, "FSMC write timing [<addset> <datast>]", cmd_lcd_timing),
 	SHELL_CMD(bench, NULL, "time 8 full-screen writes [poll|pblit|dma|blit]; load <mode> [n]: CPU free", cmd_lcd_bench),
