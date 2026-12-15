@@ -52,6 +52,11 @@ R_FORCE            = 0x1C08           # bit0: forced trigger (fires once the rin
 R_AWG_CTRL         = 0x1E20           # [0] run + DAC_PD low, [2:1] wave 0 sine 1 square 2 ramp 3 triangle,
                                       # [3] pin 60 level (role unconfirmed), [6:4] amplitude right-shift
 R_AWG_FREQ         = 0x1E24           # 4 bytes LE; f = word * 125 MHz / 2^32
+R_DBG_CNT          = 0x1F20           # 4 bytes LE: free-running sync-domain counter
+R_DBG_ADC          = 0x1F24           # live raw adc_a, adc_b
+R_DBG_SEEN         = 0x1F26           # a_ones, a_zeros, b_ones, b_zeros (bits ever seen 1 / 0)
+R_DBG_WR           = 0x1F2A           # ring pair write addr (2 B LE), committed word count (2 B LE)
+R_DBG_CTRL         = 0x1F2E           # bit0 clear seen-bits (level), bit1 counter test pattern replaces ADC
 R_VER, R_PLL       = 0x1F08, 0x1F09   # version byte, bit0 = PLL lock
 R_IDENT            = 0x1F10           # 4 bytes "AW2G"
 IDENT = b"AW2G"
@@ -109,7 +114,19 @@ class Aw2Gateware(Elaboratable):
         m.submodules.cap  = cap  = ScopeCapture(depth=self.depth, rd_domain=rdd, split_mem=bm)
 
         # front-end: corrected B clamped to 8 bits from its sign and bit 8 (no carry chain)
-        m.d.comb += [ical.a.eq(self.adc_a), ical.b.eq(self.adc_b), ical.stb.eq(self.stb)]
+        dbg_cnt = Signal(32); r_dbgc = Signal(2)
+        seen = [Signal(8, name=n) for n in ("a_ones", "a_zeros", "b_ones", "b_zeros")]
+        dbg_clr = Signal(); dbg_pat = Signal()
+        m.d.sync += dbg_cnt.eq(dbg_cnt + 1)
+        if bm:
+            m.submodules.dbgc_sync = FFSynchronizer(r_dbgc, Cat(dbg_clr, dbg_pat), o_domain="sync")
+            with m.If(dbg_clr):
+                m.d.sync += [seen[0].eq(0), seen[1].eq(0), seen[2].eq(0), seen[3].eq(0)]
+            with m.Else():
+                m.d.sync += [seen[0].eq(seen[0] | self.adc_a), seen[1].eq(seen[1] | ~self.adc_a),
+                             seen[2].eq(seen[2] | self.adc_b), seen[3].eq(seen[3] | ~self.adc_b)]
+        m.d.comb += [ical.a.eq(Mux(dbg_pat, dbg_cnt[:8], self.adc_a)),
+                     ical.b.eq(Mux(dbg_pat, ~dbg_cnt[:8], self.adc_b)), ical.stb.eq(self.stb)]
         cb = ical.out_b
         ca = Signal(8); cbc = Signal(8); cv = Signal()
         m.d.sync += [ca.eq(ical.out_a), cv.eq(ical.out_stb),
@@ -221,6 +238,7 @@ class Aw2Gateware(Elaboratable):
                     with m.Case(R_PWM2H): m.d[cfgd] += r_pwm[1][8:].eq(data)
                     with m.Case(R_FAST):  m.d[cfgd] += r_fast.eq(data)
                     with m.Case(R_FORCE): m.d[cfgd] += r_force.eq(data)
+                    with m.Case(R_DBG_CTRL): m.d[cfgd] += r_dbgc.eq(data)
                     with m.Case(R_AWG_CTRL): m.d[cfgd] += r_awg.eq(data)
                     for i in range(4):
                         with m.Case(R_AWG_FREQ + i): m.d[cfgd] += r_freq[8 * i:8 * i + 8].eq(data)
@@ -245,6 +263,17 @@ class Aw2Gateware(Elaboratable):
                 with m.Elif(a == R_PWM2H): m.d[frmd] += reg_byte.eq(r_pwm[1][8:])
                 with m.Elif(a == R_FAST):  m.d[frmd] += reg_byte.eq(r_fast)
                 with m.Elif(a == R_FORCE): m.d[frmd] += reg_byte.eq(r_force)
+                with m.Elif(a == R_DBG_CTRL): m.d[frmd] += reg_byte.eq(r_dbgc)
+                for i in range(4):
+                    with m.Elif(a == R_DBG_CNT + i): m.d[frmd] += reg_byte.eq(dbg_cnt[8 * i:8 * i + 8])
+                with m.Elif(a == R_DBG_ADC):     m.d[frmd] += reg_byte.eq(self.adc_a)
+                with m.Elif(a == R_DBG_ADC + 1): m.d[frmd] += reg_byte.eq(self.adc_b)
+                for i in range(4):
+                    with m.Elif(a == R_DBG_SEEN + i): m.d[frmd] += reg_byte.eq(seen[i])
+                with m.Elif(a == R_DBG_WR):     m.d[frmd] += reg_byte.eq(cap.wr_dbg[:8])
+                with m.Elif(a == R_DBG_WR + 1): m.d[frmd] += reg_byte.eq(cap.wr_dbg[8:])
+                with m.Elif(a == R_DBG_WR + 2): m.d[frmd] += reg_byte.eq(cap.wcnt[:8])
+                with m.Elif(a == R_DBG_WR + 3): m.d[frmd] += reg_byte.eq(cap.wcnt[8:])
                 with m.Elif(a == R_AWG_CTRL): m.d[frmd] += reg_byte.eq(r_awg)
                 for i in range(4):
                     with m.Elif(a == R_AWG_FREQ + i): m.d[frmd] += reg_byte.eq(r_freq[8 * i:8 * i + 8])
@@ -494,6 +523,16 @@ def simulate_byte():
         await frame(ctx, CMD_WRITE, 0x1C01, data=[1])
         await bus_tick(ctx, 200)
         res["force"] = (await frame(ctx, CMD_READ, 0x1C00, reads=1))[0]
+        # debug regs: counter runs, raw ADC, seen-bits (after clear), ring write counters
+        c1 = await frame(ctx, CMD_READ, 0x1F20, reads=2)
+        await bus_tick(ctx, 30)
+        c2 = await frame(ctx, CMD_READ, 0x1F20, reads=2)
+        await frame(ctx, CMD_WRITE, 0x1F2E, data=[1])
+        await bus_tick(ctx, 8)
+        await frame(ctx, CMD_WRITE, 0x1F2E, data=[0])
+        await bus_tick(ctx, 8)
+        res["dbg"] = (c1 != c2, await frame(ctx, CMD_READ, 0x1F24, reads=2),
+                      await frame(ctx, CMD_READ, 0x1F26, reads=4), await frame(ctx, CMD_READ, 0x1F2A, reads=4))
         res["ident"] = await frame(ctx, CMD_READ, 0x1F08, reads=2) + await frame(ctx, CMD_READ, 0x1F10, reads=4)
         await frame(ctx, CMD_WRITE, 0x1D00, data=[0x81])
         await bus_tick(ctx, 200)
@@ -518,15 +557,17 @@ def simulate_byte():
               and awg[2][1] > 0x800 - 520 and awg[2][2] < 0x800 + 520
               and res.get("awg_rb") == [0x29, 0, 0, 0, 1] and res.get("awg_off") == (0x800, 1))
     ok_force = bool(res.get("force", 0) & 0b100)
+    dbg = res.get("dbg", (False, [], [], []))
+    ok_dbg = (dbg[0] and dbg[1] == [60, 66] and dbg[2] == [60, 195, 66, 189] and dbg[3][2] | dbg[3][3] != 0)
     ok_id = res.get("ident") == [0x01, 0x01, *b"AW2G"]
     ok_afe = hc[0].q == 0x81
     for name, ok, info in (("capture", ok_cap, [c[1:] for c in caps]), ("pwm/fast", ok_pwm, (res.get("pwm"), res.get("fast"))),
                            ("ver/pll/ident", ok_id, res.get("ident")), ("afe", ok_afe, hc[0].q)):
         print(f"  byte frontend {name:<14}: {info}  {'PASS' if ok else 'FAIL'}")
     for name, ok, info in (("awg", ok_awg, (awg, res.get("awg_rb"), res.get("awg_off"))),
-                           ("forced trig", ok_force, res.get("force"))):
+                           ("forced trig", ok_force, res.get("force")), ("debug regs", ok_dbg, dbg)):
         print(f"  byte frontend {name:<14}: {info}  {'PASS' if ok else 'FAIL'}")
-    return ok_cap and ok_pwm and ok_id and ok_afe and ok_awg and ok_force
+    return ok_cap and ok_pwm and ok_id and ok_afe and ok_awg and ok_force and ok_dbg
 
 
 def emit_byte(path):

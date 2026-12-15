@@ -292,8 +292,8 @@ static int load_sram(const struct shell *sh)
 #ifdef CONFIG_AW2_FPGA
 	fpga_set_efb_framing(uc == AW2G_USERCODE);
 #endif
-	shell_print(sh, "fpga: loaded %u B, burst %u us, total %u us, USERCODE 0x%08x status 0x%08x",
-		    s_img_hdr.len, burst_us, us_since(t_all), uc, st);
+	shell_print(sh, "fpga: loaded %u B, burst %u us at SCK cfg %u Hz, total %u us, USERCODE 0x%08x status 0x%08x",
+		    s_img_hdr.len, burst_us, (unsigned int)s_sspi.config.frequency, us_since(t_all), uc, st);
 	/* TODO #257: re-send the safe AFE front-end bytes (pads tri-state during config) */
 	return 0;
 fail:

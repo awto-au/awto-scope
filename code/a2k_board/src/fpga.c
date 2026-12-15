@@ -1,4 +1,5 @@
 #include <zephyr/kernel.h>
+#include <zephyr/sys/byteorder.h>
 
 #if defined(CONFIG_AW2_FPGA)
 
@@ -398,6 +399,43 @@ static int cmd_awg(const struct shell *sh, size_t argc, char **argv)
 	return rc;
 }
 
+/* fpga dbg [pat|nopat]: ADC clock/data and ring-write diagnostics (EFB image, regs 0x1F20..0x1F2E) */
+static int cmd_dbg(const struct shell *sh, size_t argc, char **argv)
+{
+	uint8_t c0[4], c1[4], adc[2], seen[4], wr[4], z = 0, one = 1, pat = 0;
+
+	if (argc > 1) {
+		pat = !strcmp(argv[1], "pat") ? 2 : 0;
+	}
+	int rc = fpga_write(0x1F2E, &one, 1);
+	rc = rc ?: fpga_write(0x1F2E, &z, 1);
+	if (pat) {
+		rc = rc ?: fpga_write(0x1F2E, &pat, 1);
+	}
+	k_msleep(10); /* >= 1.2M ADC clocks at 125 MHz: any live bit toggles in this window */
+	rc = rc ?: fpga_read(0x1F20, c0, 4);
+	k_msleep(5);
+	rc = rc ?: fpga_read(0x1F20, c1, 4);
+	rc = rc ?: fpga_read(0x1F24, adc, 2);
+	rc = rc ?: fpga_read(0x1F26, seen, 4);
+	rc = rc ?: fpga_read(0x1F2A, wr, 4);
+	if (rc) {
+		shell_error(sh, "fpga dbg: rc=%d", rc);
+		return rc;
+	}
+	uint32_t n0 = sys_get_le32(c0), n1 = sys_get_le32(c1);
+
+	shell_print(sh, "adc clk : cnt %08x -> %08x (+%u in 5 ms, expect ~625000) %s", n0, n1, n1 - n0,
+		    n1 != n0 ? "RUNNING" : "STOPPED");
+	shell_print(sh, "adc data: A=%02x B=%02x  A ones=%02x zeros=%02x  B ones=%02x zeros=%02x", adc[0], adc[1],
+		    seen[0], seen[1], seen[2], seen[3]);
+	shell_print(sh, "          (bit in both ones and zeros = toggles; ones=00 = stuck low, zeros=00 = stuck high)");
+	shell_print(sh, "ring wr : pair addr %u, committed words %u  (read again: must move while armed, stop when frozen)",
+		    sys_get_le16(&wr[0]), sys_get_le16(&wr[2]));
+	shell_print(sh, "test pattern: %s", pat ? "ON (ring gets counter / ~counter instead of ADC)" : "off");
+	return 0;
+}
+
 /* fpga afe <1|2> <mV/div> [ac|dc|gnd] [bw] */
 static int cmd_afe(const struct shell *sh, size_t argc, char **argv)
 {
@@ -428,6 +466,7 @@ SHELL_SUBCMD_ADD((fpga), read, NULL, "read <addr hex> [n]", cmd_read, 2, 1);
 SHELL_SUBCMD_ADD((fpga), write, NULL, "write <addr> <byte>...", cmd_write, 3, 15);
 SHELL_SUBCMD_ADD((fpga), capture, NULL, "capture [level] [n] [force]: arm, wait, print window; force = trigger without an edge", cmd_capture, 1, 3);
 SHELL_SUBCMD_ADD((fpga), awg, NULL, "awg <sine|square|ramp|tri|off> [hz] [shift] [mute0]: DDS out (EFB image)", cmd_awg, 2, 3);
+SHELL_SUBCMD_ADD((fpga), dbg, NULL, "dbg [pat]: ADC clock/data seen-bits + ring write counters; pat = counter test pattern", cmd_dbg, 1, 1);
 SHELL_SUBCMD_ADD((fpga), afe, NULL, "afe <1|2> <mV/div> [ac|dc|gnd] [bw]: set front end", cmd_afe, 3, 2);
 SHELL_CMD_REGISTER(fpga, &sub_fpga, "aw2_gateware SPI-v2 access", NULL);
 
