@@ -180,7 +180,7 @@ All 45 pads discovered from JQ/JA arcs in the bitstream + iomap. Full table in `
 
 **Shared-net pads (2):** Multiple output pads on the same fabric net — netlist recovery gap where a net was discovered via multiple pad arcs:
 - n1147: pin 54 (DAC_CLK) + pin 98 (ADC_ENCB) — same 125 MHz clock net (CLKOS)
-- n2508: pin 35 (DAC_PD) + pin 61 + pin 65 (ADC_ENCA) — the shared clock-output fanout (pin 61 = a deliberate clock tap, not a short)
+- n2508: pin 35 (DAC_PD) + pin 61 + pin 65 (ADC_ENCA) — the shared clock-output fanout (pin 61 = AWG output-amp enable, active low; a clock here also enables it, awto-2000#257)
 
 > The fabric-trace **verdicts** for these unknown/orphan pads (pin 3/4/60/61/99, U7)
 > live in [v07-fabric-datapath.md](v07-fabric-datapath.md) §3 — the "orphan"/"shared-net"
@@ -240,7 +240,7 @@ Both are 74HC595 8-bit SIPO shift registers driven by the FPGA. Not daisy-chaine
 1. **ADC→EBR write path** — trace DA0–DA7/DB0–DB7 forward to EBR write ports (confirms bit packing and interleave)
 2. **EBR→MISO path** — complete the SPI burst read forward cone
 3. **Timebase divisor table** — REG 0x0f values for all 10 timebase settings
-4. **Board traces** — confirm the physical destinations of pins 3/4/60/61/99 (fabric roles resolved in [v07-fabric-datapath.md](v07-fabric-datapath.md) §3: pin60 = AWG output-amp enable/mute, pin99 = DAC-B-phase output, pin61 = 125 MHz clock-output tap, pin3 = status/control, pin4 = edge-CIB orphan — but which board net each drives is untraced)
+4. **Board traces** — confirm the physical destinations of pins 3/4/60/99 (pin61 = AWG output-amp enable, active low, bench-proven; fabric roles in [v07-fabric-datapath.md](v07-fabric-datapath.md) §3: pin60 = DAC-domain output, not the amp enable; pin99 = DAC-B-phase output; pin3 = status/control; pin4 = edge-CIB orphan)
 5. **Orphan pad investigation** — U7_DS/STCP (pins 8/10) and DAC_D0/D2/D6/D7 are orphan pads — EBR output path or netlist gap (#127)
 6. **U600** — unknown 74HC595, FPGA pins 11–26 unconfigured in V07
 

@@ -101,7 +101,7 @@ Identical structure to REG 0x00. FPGA drives U7 (74HC595): pins 8/9/10 (order un
 
 | Bit | Field | Description |
 |-----|-------|-------------|
-| [6] | `AWG_ENABLE` | 1 = AWG output stage enabled. Gates the AWG output-amp enable/mute — the leading reading for pin60 (see [v07-fabric-datapath.md](v07-fabric-datapath.md) §3). |
+| [6] | `AWG_ENABLE` | 1 = AWG output on. In V07 it releases the DAC_CLK ODDR reset (DAC clocked only while set). The output-amp enable is pin 61, active low ([v07-fabric-datapath.md](v07-fabric-datapath.md) §3). |
 | [5] | `FREQ_GATE` | Frequency-counter / gate enable |
 | [4:3] | `TRIG_TYPE` | Trigger type select |
 | [2:0] | — | trigger mode bits (see [trigger.md](trigger.md)) |

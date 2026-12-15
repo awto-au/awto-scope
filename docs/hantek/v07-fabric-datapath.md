@@ -65,7 +65,7 @@ pads by `(select count(*) from reachability where dst=net)`.
 | **pin99** | **507** | DAC-B-phase fabric output (same cone, different phase) |
 | U1_DS/SHCP, U7_SHCP/STCP | 507–548 | AFE shift registers (CH1/CH2 gain) |
 | **pin3** | 3 | minor status/control output (cf. XTAL_FB cone=2) — not datapath |
-| **pin61** | — | clock net (PLL-driven, fanin=0) |
+| **pin61** | — | AWG output-amp enable, active low (bench, awto-2000#257); V07 drives the PLL clock net here |
 | **pin4** | 0 | orphan — edge-CIB missing-driver group (with DAC_D6/D7, U7_DS) |
 
 - **pin60** — driver FF `ff_r7c19_B1` on **clk_17** (HPBX0100), physically adjacent
@@ -73,19 +73,16 @@ pads by `(select count(*) from reachability where dst=net)`.
   **DAC-A data register bank**. ADC inputs reach pad_60 at the same hop counts as
   DAC_D9/10/11, and pad_60 appears in every EBR read-port→output-pad set alongside
   the confirmed DAC bits (§4). It is **NOT a DAC data bit** (see the 2-bit-DAC result
-  below); leading reading = **AWG output-amp enable/mute**, gated by SPI REG 0x02
-  bit6 `AWG_ENABLE` (`board.md` documents an "AWG enable / EL5166 output-amp enable"
-  on this chain). Board trace needed to settle the destination.
+  below), and **not the output-amp enable**: with aw2, pin60 high or low leaves the AWG
+  output unchanged (awto-2000#257); the enable is pin61. Role still open.
 - **pin99** — driver FF `ff_r3c11_B1` on **clk_dac_data_b**, a **different
   clock/phase (DAC-B)** and tile region from pin60. Same 507-net DAC-domain cone but
   a **distinct signal** from pin60. Board trace needed.
-- **pin61** — a **clock-output tap on the shared PLL clock net, not a short**. Its
-  driver is a hard-IP/spine net (no fabric FF/LUT driver, ~22 arcs) that fans out to
-  five output pads: DAC_PD(35), DAC_CLK(54), **pin61**, ADC_ENCA(65), ADC_ENCB(98).
-  The encode/sample clock is a spine-net family distributed to these pads via A+B PIO
-  pins (DDR/differential); pin61 taps the same phase as DAC_PD/ENCB. This is the
-  **CLKOS = 125 MHz** net (see [fpga.md](fpga.md) §PLL). The fanout is deliberate —
-  only "which board net pin61 clocks" remains open (board trace).
+- **pin61** — **AWG output-amp enable, active low** (bench 2026-12-15, awto-2000#257).
+  - aw2 left it undriven: output = DAC current into 50 Ω only, 0..0.98 V.
+  - Driven low, or with a 125 MHz clock in either phase: full inverted ±2.7 V, like V07. High: amp off.
+  - In V07 its driver is the shared PLL spine net (no fabric FF/LUT, ~22 arcs), fanning out to
+    DAC_PD(35), DAC_CLK(54), **pin61**, ADC_ENCA(65), ADC_ENCB(98) — CLKOS 125 MHz ([fpga.md](fpga.md) §PLL).
 - **pin3** — driver FF `ff_r7c2_A0` on HPBX0100; tiny fan-in cone (3–4 nets), no ADC
   input reaches it → a low-fanin status/control output, independent of the ADC/DAC
   datapath.
@@ -103,8 +100,8 @@ register map) found **no OEM routine that writes 2 bits to any DAC**: the voffse
 is 16-bit (REG 0x0a/0x0c), AWG amplitude is 16-bit (REG 0x1c), the waveform table is
 8-bit (cmd 0x50). The only 2-bit register in the whole system is our own spy-bitstream
 GPIO. So pin60/pin99 are FPGA-internal fabric outputs the MCU never bit-addresses —
-consistent with pin60 = AWG output-amp enable and pin99 = a separate DAC-B-phase
-control. A voffset-DAC PWM output remains possible (there is **no offset-DAC chip in
+pin99 = a separate DAC-B-phase control; pin60's role is open (it is not the amp enable,
+§3). A voffset-DAC PWM output remains possible (there is **no offset-DAC chip in
 the BOM**, so the FPGA must generate the offset voltage itself) but is unconfirmed.
 
 ## 4. ADC → 7×EBR → DAC macro datapath (structural)
@@ -167,8 +164,8 @@ that annotation is stale.
   remaining fabric gap.
 - 8 ADC input bits + DAC_D0/D2/D6/D7 drivers: unrecovered edge-CIB routing (#57 /
   F24–F27, pluribus#29 item 3). Fabric — fixable in the lifter/DB, independent of 0x72.
-- pin60, pin99, pin61 board destinations: fabric role resolved (§3), but which
-  physical board net each drives still needs a board trace. pin4 is a spine-driven
+- pin61 = AWG output-amp enable, active low (bench, §3). pin60 and pin99 board
+  destinations still need a board trace. pin4 is a spine-driven
   edge-CIB orphan (§3).
 
 ## Threads BLOCKED on the 0x72 decoder fix (what re-decoding unlocks)
