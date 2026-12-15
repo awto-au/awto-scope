@@ -12,6 +12,7 @@
 #include <zephyr/drivers/uart.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/shell/shell.h>
+#include "a2k/util/hexarg.h"
 #include "a2k_board/drv.h"
 #include "a2k_board/dmm.h"
 #ifdef CONFIG_AW2_UFM
@@ -447,7 +448,13 @@ static int cmd_dmm(const struct shell *sh, size_t argc, char **argv)
 static int cmd_sr(const struct shell *sh, size_t argc, char **argv)
 {
 	if (argc == 3) {
-		dmm_sr_write(strtoul(argv[1], NULL, 0) - 1, strtoul(argv[2], NULL, 16));
+		uint32_t sr, v;
+
+		if (!a2k_parse_num(argv[1], 2, &sr) || sr < 1 || !a2k_parse_hex(argv[2], 0xFF, &v)) {
+			shell_error(sh, "dmm sr: <1|2 dec> <byte hex 0..ff>");
+			return -EINVAL;
+		}
+		dmm_sr_write(sr - 1, v);
 	}
 	shell_print(sh, "SR1 0x%02x  SR2 0x%02x", dmm_sr_get(0), dmm_sr_get(1));
 	return 0;
@@ -461,7 +468,7 @@ static int cmd_dcv(const struct shell *sh, size_t argc, char **argv)
 }
 
 SHELL_STATIC_SUBCMD_SET_CREATE(sub_dmm,
-	SHELL_CMD_ARG(sr, NULL, "sr [<1|2> <hex>]: show/write 74HC595 register", cmd_sr, 1, 2),
+	SHELL_CMD_ARG(sr, NULL, "sr [<1|2 dec> <byte hex>]: show/write 74HC595 register", cmd_sr, 1, 2),
 	SHELL_CMD(dcv, NULL, "select DC volts (stock fw_dmm_range_set)", cmd_dcv),
 	SHELL_SUBCMD_SET_END);
 #define DMM_SUB &sub_dmm

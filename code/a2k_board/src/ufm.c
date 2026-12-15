@@ -6,6 +6,7 @@
 #include <zephyr/sys/crc.h>
 #include <zephyr/logging/log.h>
 #include <string.h>
+#include "a2k/util/hexarg.h"
 #include "a2k_board/ufm.h"
 
 #define SSPI_NODE DT_NODELABEL(machxo2_sspi)
@@ -723,8 +724,14 @@ static bool yes(const struct shell *sh, size_t argc, char **argv)
 
 static int cmd_read(const struct shell *sh, size_t argc, char **argv)
 {
-	unsigned int p = strtoul(argv[1], NULL, 0), n = argc > 2 ? strtoul(argv[2], NULL, 0) : 1;
+	uint32_t p, n = 1;
 	uint8_t pg[UFM_PAGE_BYTES];
+
+	/* page = hex (0x optional), n = decimal */
+	if (!a2k_parse_hex(argv[1], UFM_PAGES, &p) || (argc > 2 && !a2k_parse_num(argv[2], UFM_PAGES, &n))) {
+		shell_error(sh, "ufm read: <page hex 0..%x> [n dec]", UFM_PAGES);
+		return -EINVAL;
+	}
 
 	if (!n || p + n > UFM_PAGES) {
 		shell_error(sh, "page %u + %u out of range (%d pages)", p, n, UFM_PAGES);
@@ -863,7 +870,7 @@ uint8_t *ufm_shell_scratch(void)
 }
 
 SHELL_STATIC_SUBCMD_SET_CREATE(sub_ufm,
-	SHELL_CMD_ARG(read, NULL, "read <page> [n]: hex pages (read-only)", cmd_read, 2, 1),
+	SHELL_CMD_ARG(read, NULL, "read <page hex> [n dec]: hex pages (read-only)", cmd_read, 2, 1),
 	SHELL_CMD(info, NULL, "scan the aw2 region (read-only)", cmd_info),
 	SHELL_CMD_ARG(load, NULL, "load <id>: latest blob (read-only)", cmd_load, 2, 0),
 	SHELL_CMD_ARG(save-test, NULL, "save-test --yes: append a 32 B record (programs UFM)",

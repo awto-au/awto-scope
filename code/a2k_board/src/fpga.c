@@ -316,16 +316,21 @@ static int cmd_write(const struct shell *sh, size_t argc, char **argv)
 	return rc;
 }
 
-/* fpga capture [level] [n]: rising edge, hysteresis 8, 30 post-trigger samples. */
+/* fpga capture [level hex] [n dec]: rising edge, hysteresis 8, 30 post-trigger samples. */
 static int cmd_capture(const struct shell *sh, size_t argc, char **argv)
 {
 	struct fpga_trigger trig = { .edge = FPGA_EDGE_RISING, .level = 128, .hyst = 8, .post = 30 };
-	size_t n = argc > 2 ? MIN(strtoul(argv[2], NULL, 0), FPGA_CAPTURE_DEPTH) : 16;
+	uint32_t n = 16, level;
 	static uint8_t win[FPGA_CAPTURE_DEPTH];
 	uint8_t wp = 0;
 
+	if ((argc > 1 && !a2k_parse_hex(argv[1], 0xFF, &level)) ||
+	    (argc > 2 && !a2k_parse_num(argv[2], FPGA_CAPTURE_DEPTH, &n))) {
+		shell_error(sh, "fpga capture: [level hex 0..ff] [n 0..%u]", FPGA_CAPTURE_DEPTH);
+		return -EINVAL;
+	}
 	if (argc > 1) {
-		trig.level = strtoul(argv[1], NULL, 0);
+		trig.level = level;
 	}
 	int rc = fpga_capture(&trig, &wp);
 
@@ -372,9 +377,9 @@ static int cmd_afe(const struct shell *sh, size_t argc, char **argv)
 SHELL_SUBCMD_SET_CREATE(sub_fpga, (fpga));
 SHELL_SUBCMD_ADD((fpga), ping, NULL, "Check aw2_gateware responds on SPI1", cmd_probe, 0, 0);
 SHELL_SUBCMD_ADD((fpga), ident, NULL, "Stock design ident register (REG 0x05)", cmd_ident, 0, 0);
-SHELL_SUBCMD_ADD((fpga), read, NULL, "read <addr hex> [n]", cmd_read, 2, 1);
+SHELL_SUBCMD_ADD((fpga), read, NULL, "read <addr hex> [n dec]", cmd_read, 2, 1);
 SHELL_SUBCMD_ADD((fpga), write, NULL, "write <addr hex> <byte hex>...", cmd_write, 3, 15);
-SHELL_SUBCMD_ADD((fpga), capture, NULL, "capture [level] [n]: arm, wait, print window", cmd_capture, 1, 2);
+SHELL_SUBCMD_ADD((fpga), capture, NULL, "capture [level hex] [n dec]: arm, wait, print window", cmd_capture, 1, 2);
 SHELL_SUBCMD_ADD((fpga), afe, NULL, "afe <1|2> <mV/div> [ac|dc|gnd] [bw]: set front end", cmd_afe, 3, 2);
 SHELL_CMD_REGISTER(fpga, &sub_fpga, "aw2_gateware SPI-v2 access", NULL);
 
