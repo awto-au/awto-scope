@@ -430,7 +430,7 @@ static void diagpage_enter(void *ctx)
 		lv_obj_set_style_text_line_space(l, LINE_H - 17, LV_PART_MAIN);
 		lv_obj_set_style_text_color(l, lv_color_white(), LV_PART_MAIN);
 		lv_obj_set_pos(l, 0, i * BLK_LINES * LINE_H);
-		lv_obj_set_size(l, LV_HOR_RES, BLK_LINES * LINE_H);
+		lv_obj_set_size(l, LV_HOR_RES, BLK_LINES * LINE_H + 5);   /* + the 5 px line_space trims */
 		lv_label_set_long_mode(l, LV_LABEL_LONG_CLIP);
 		lv_label_set_text_static(l, "");
 		s_blk[i] = l;
