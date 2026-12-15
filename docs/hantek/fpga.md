@@ -168,15 +168,15 @@ All 45 pads discovered from JQ/JA arcs in the bitstream + iomap. Full table in `
 | ADC channel A (DA0–DA7 + ENCA) | 65–75 | 9 |
 | ADC channel B (DB0–DB7 + ENCB) | 83–98 | 9 |
 | DAC D0–D11 + CLK + PD | 35–54 | 14 |
-| AFE shift reg U7 (DS/SHCP/STCP) | 8–10 | 3 |
-| AFE shift reg U1 (DS/SHCP/STCP) | 62–64 | 3 |
+| AFE shift reg U7 (DS/RCLK/SRCLK) | 8–10 | 3 |
+| AFE shift reg U1 (DS/RCLK/SRCLK) | 62–64 | 3 |
 | Fabric role resolved, board dest untraced | 3, 4, 60, 61, 99 | 5 |
 
 ### Known anomalies (from `patterns.py`)
 
 **Stuck output pads (13):** Output pads driven by a FF with D=0, CE=1, LSR=0 — permanently low. Includes pin 3 (PCLKT3_2), DAC_D1/D3/D4/D5/D8/D9/D10/D11, DAC_CLK, ADC_ENCB. The DAC data + CLK pins being stuck-at-zero in this bitstream is consistent with the DAC being loaded via EBR — the FF output seen here is the register output path, not the EBR readout path, which bypasses the cone-of-influence analysis.
 
-**Orphan output pads (12):** Output pads with no fabric driver in the recovered netlist (fanin=0). Includes pin 4 (PCLKC3_2), U7_DS/STCP, DAC_D0/D2/D6/D7, DAC_PD, ADC_ENCA, U1_STCP, pins 61/99. Cause: spine/global routing, EBR output path, or genuine netlist gap.
+**Orphan output pads (12):** Output pads with no fabric driver in the recovered netlist (fanin=0). Includes pin 4 (PCLKC3_2), U7_DS/SRCLK, DAC_D0/D2/D6/D7, DAC_PD, ADC_ENCA, U1_SRCLK, pins 61/99. Cause: spine/global routing, EBR output path, or genuine netlist gap.
 
 **Shared-net pads (2):** Multiple output pads on the same fabric net — netlist recovery gap where a net was discovered via multiple pad arcs:
 - n1147: pin 54 (DAC_CLK) + pin 98 (ADC_ENCB) — same 125 MHz clock net (CLKOS)
@@ -228,10 +228,10 @@ Both are 74HC595 8-bit SIPO shift registers driven by the FPGA. Not daisy-chaine
 
 | Chip | FPGA pins | Status | Role |
 |------|-----------|--------|------|
-| U1 | 62 (DS), 63 (SHCP), 64 (STCP) | confirmed (board-traced) | CH1 AFE relay/gain |
-| U7 | 8 (DS), 9 (SHCP), 10 (STCP) | inferred | CH2 AFE relay/gain |
+| U7 | 8 (DS), 9 (RCLK), 10 (SRCLK) | bench (awto-2000#275) | CH1 AFE relay/gain |
+| U1 | 62 (DS), 63 (RCLK), 64 (SRCLK) | V07 decode; CH2 by elimination | CH2 AFE relay/gain |
 
-74HC595 pinout: DS=pin14 (serial data), SHCP=pin11 (shift clock), STCP=pin12 (latch clock).
+74HC595 pinout: DS=pin14 (serial data), SRCLK=pin11 (shift clock, idle low), RCLK=pin12 (latch, idle high, rising edge latches). DS and SRCLK are shared nets between the two chips; RCLK is per chip.
 
 ---
 
@@ -241,7 +241,7 @@ Both are 74HC595 8-bit SIPO shift registers driven by the FPGA. Not daisy-chaine
 2. **EBR→MISO path** — complete the SPI burst read forward cone
 3. **Timebase divisor table** — REG 0x0f values for all 10 timebase settings
 4. **Board traces** — confirm the physical destinations of pins 3/4/60/99 (pin61 = AWG output-amp enable, active low, bench-proven; fabric roles in [v07-fabric-datapath.md](v07-fabric-datapath.md) §3: pin60 = DAC-domain output, not the amp enable; pin99 = DAC-B-phase output; pin3 = status/control; pin4 = edge-CIB orphan)
-5. **Orphan pad investigation** — U7_DS/STCP (pins 8/10) and DAC_D0/D2/D6/D7 are orphan pads — EBR output path or netlist gap (#127)
+5. **Orphan pad investigation** — U7_DS/SRCLK (pins 8/10) and DAC_D0/D2/D6/D7 are orphan pads — EBR output path or netlist gap (#127)
 6. **U600** — unknown 74HC595, FPGA pins 11–26 unconfigured in V07
 
 ---

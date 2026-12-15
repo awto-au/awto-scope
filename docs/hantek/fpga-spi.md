@@ -67,7 +67,7 @@ All runtime transactions: CS LOW → 2-byte command+register header → optional
 
 | Bit | Field | Description |
 |-----|-------|-------------|
-| [7:5] | `RANGE[2:0]` | Voltage range → FPGA → U1 74HC595 → relays |
+| [7:5] | `RANGE[2:0]` | Voltage range → FPGA → 74HC595 (U7 for CH1) → relays |
 | [4] | `COUPLING` | 1=DC, 0=AC |
 | [3] | `RELAY_COIL_A` | High-gain relay pulse (500 mV–10 V). Cleared in second write. |
 | [2] | `BW_LIMIT` | 1=bandwidth-limit filter enabled |
@@ -90,11 +90,11 @@ All runtime transactions: CS LOW → 2-byte command+register header → optional
 | 10 V | 0x68 | 011 | 1 | 0 |
 
 GND coupling override: `RANGE[7:5]` forced to `0b111` (`|0xE0`) regardless of V/div.  
-FPGA drives U1 (74HC595): FPGA pin 62=DS, 63=SHCP, 64=STCP → QA-QH → CH1 relays (confirmed).
+FPGA drives U7 (74HC595): pin 8=DS, 9=RCLK (latch), 10=SRCLK (shift clock) → QA-QH → CH1 relays (bench, awto-2000#275).
 
 ### REG 0x01 — CH2 Front-End Control
 `fw_fpga_ch2_frontend` @ `0x0801f5b0` · Shadow: `*DAT_08010ebc` · 1 byte  
-Identical structure to REG 0x00. FPGA drives U7 (74HC595): pins 8/9/10 (order unverified).
+Identical structure to REG 0x00. FPGA drives U1 (74HC595): pins 62/63/64 = DS/RCLK/SRCLK; CH2 by elimination, not yet bench-confirmed (awto-2000#275).
 
 ### REG 0x02 — Trigger Mode + AWG Enable
 `1 byte`
@@ -338,8 +338,8 @@ After calibration: `corrected = clamp(raw − zero_offset − 0x80, 0, 0xFF)`
 
 | SPI Reg | Bytes | Function | FPGA Pins |
 |---------|-------|----------|-----------|
-| 0x00 | 1 | CH1 AFE range/coupling/relay | 62,63,64 → U1 → relays |
-| 0x01 | 1 | CH2 AFE range/coupling/relay | 8,9,10 → U7 → relays |
+| 0x00 | 1 | CH1 AFE range/coupling/relay | 8,9,10 → U7 → relays |
+| 0x01 | 1 | CH2 AFE range/coupling/relay | 62,63,64 → U1 → relays |
 | 0x02 | 1 | Trigger mode + AWG enable | bit6 gates DAC_CLK (54) in V07 (decode); the amp enable is pin 61, not driven by this bit in aw2 |
 | 0x03 | 3 | Trigger hysteresis lo/ctr/hi | internal only |
 | 0x06 | 2 | Post-trigger sample count (bench; stock feeds it from the trigger cursor) | internal only |
@@ -417,17 +417,17 @@ ENCA/ENCB are 180° out of phase at 125 MHz. Per channel the bench gets 125 MS/s
 
 | FPGA Pin | Signal | Target | Confidence |
 |----------|--------|--------|------------|
-| 62 | U1_DS | U1 pin 14 DS (CH1 AFE data) | confirmed |
-| 63 | U1_SHCP | U1 pin 11 (CH1 shift clk) | confirmed |
-| 64 | U1_STCP | U1 pin 12 (CH1 latch clk) | confirmed |
-| 8 | U7_DS? | U7 pin 14 DS (CH2 AFE data) | inferred |
-| 9 | U7_SHCP? | U7 pin 11 | inferred |
-| 10 | U7_STCP? | U7 pin 12 | inferred |
+| 8 | U7_DS | U7 DS (CH1 AFE data, shared net with pin 62) | bench (#275) |
+| 9 | U7_RCLK | U7 latch, idle high, low during the shift, rising edge latches | bench (#275) |
+| 10 | U7_SRCLK | U7 shift clock, idle low, 8 rising edges, MSB first (shared net with pin 64) | bench (#275) |
+| 62 | U1_DS | U1 DS (CH2 AFE data) | decode (V07 netlist) |
+| 63 | U1_RCLK | U1 latch, same role as pin 9 | decode (V07 netlist) |
+| 64 | U1_SRCLK | U1 shift clock, same role as pin 10 | decode (V07 netlist) |
 
 U1 and U7 are NOT daisy-chained.
-- **Open (awto-2000#275):** with aw2 driving these pads, V/div and DC coupling have no effect (CH1 acts AC-coupled, gain ~5x low). V07 drives the same front end correctly. 595 OE/MR pads, if FPGA-driven, are not in this table.
-  - aw2 shifts at a 0.49 MHz SHCP by default (REG 0x1D02 = 31), the rate of the audible hb_relay image; the first AFE builds ran 15.6 MHz.
-  - Bench bit-bang: REG 0x1D04 (U1) / 0x1D05 (U7), bit 3 = pads follow bits 2:0 = {STCP, SHCP, DS}; REG 0x1D03 bit 0 = LSB first, bit 1 = invert.
+- The earlier TSV names had SHCP/STCP swapped on both chips; the roles above are from the V07 decode and the bench bit-bang (awto-2000#275). 595 OE/MR have no FPGA pad.
+  - aw2 shift step: REG 0x1D02 (default 31 fabric clocks per step).
+  - Bench bit-bang: REG 0x1D04 (U1) / 0x1D05 (U7), bit 3 = pads follow bits 2:0 = {SRCLK, RCLK, DS}; REG 0x1D03 bit 0 = LSB first, bit 1 = invert.
 
 ### Unknown / Unresolved Pins
 

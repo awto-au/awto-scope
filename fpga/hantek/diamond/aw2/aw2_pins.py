@@ -18,8 +18,8 @@ PINS = [("clk_in", 1, IN, None, "NONE"), ("spi_cs_n", 27, IN, None, None),
         ("awg_mute", 60, OUT, 8, "NONE"), ("aux61", 61, OUT, 8, "NONE"), ("dac_pd", 35, OUT, 8, "NONE"),
         ("dac_clk", 54, OUT, 4, "KEEPER"),             # same board net as ENCB
         ("enca", 65, OUT, 24, "UP"), ("encb", 98, OUT, 24, "UP"),
-        ("afe2_ds", 8, OUT, 8, "NONE"), ("afe2_shcp", 9, OUT, 8, "NONE"), ("afe2_stcp", 10, OUT, 8, "NONE"),
-        ("afe1_ds", 62, OUT, 8, "NONE"), ("afe1_shcp", 63, OUT, 8, "NONE"), ("afe1_stcp", 64, OUT, 8, "NONE")]
+        ("u7_ds", 8, OUT, 8, "NONE"), ("u7_rclk", 9, OUT, 8, "NONE"), ("u7_srclk", 10, OUT, 8, "NONE"),
+        ("u1_ds", 62, OUT, 8, "NONE"), ("u1_rclk", 63, OUT, 8, "NONE"), ("u1_srclk", 64, OUT, 8, "NONE")]
 DAC = [36, 37, 38, 39, 40, 41, 42, 43, 45, 51, 52, 53]
 DA = [75, 74, 71, 70, 69, 68, 67, 66]       # da[0..7]
 DB = [83, 84, 85, 86, 87, 88, 96, 97]       # db[0..7]

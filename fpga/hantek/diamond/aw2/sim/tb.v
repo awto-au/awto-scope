@@ -8,8 +8,8 @@ module tb;
   wire [11:0] dd;
   aw2_top #(.BUS_FROM_PLL(1)) dut (.clk_in(clk_in), .spi_cs_n(cs_n), .da(8'h5A), .db(8'hA5),
     .enca(enca), .encb(encb), .spi_sck(), .spi_miso(), .spi_mosi(), .pwm_ch2(), .pwm_ch1(pwm1),
-    .fast_ch1(f1), .fast_ch2(f2), .afe1_ds(a1d), .afe1_shcp(a1s), .afe1_stcp(a1t),
-    .afe2_ds(a2d), .afe2_shcp(a2s), .afe2_stcp(a2t), .awg_mute(mute), .aux61(), .dac_pd(pd), .dac_clk(dclk), .dac_d(dd));
+    .fast_ch1(f1), .fast_ch2(f2), .u1_ds(a1d), .u1_rclk(a1s), .u1_srclk(a1t),
+    .u7_ds(a2d), .u7_rclk(a2s), .u7_srclk(a2t), .awg_mute(mute), .aux61(), .dac_pd(pd), .dac_clk(dclk), .dac_d(dd));
   reg [7:0] m;
   integer i, n, bad = 0;
   reg [7:0] rd [0:15];

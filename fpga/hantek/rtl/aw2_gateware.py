@@ -44,10 +44,10 @@ R_TEDGE, R_TLEVEL, R_THYST = 0x1C10, 0x1C11, 0x1C12
 R_DECIM            = 0x1C14           # [3:0] log2 decimation
 R_POSTDLY          = 0x1C18
 R_MEASOFF          = 0x1F04
-R_AFE1, R_AFE2     = 0x1D00, 0x1D01   # CH1/CH2 front-end byte -> U1/U7 74HC595
-R_AFE_DIV          = 0x1D02           # shift step = value + 1 fabric clocks (default 31: SHCP 0.49 MHz)
+R_AFE1, R_AFE2     = 0x1D00, 0x1D01   # CH1/CH2 front-end byte -> U7/U1 74HC595
+R_AFE_DIV          = 0x1D02           # shift step = value + 1 fabric clocks (default 31)
 R_AFE_CFG          = 0x1D03           # bit0 LSB first, bit1 invert the byte
-R_AFE_RAW1, R_AFE_RAW2 = 0x1D04, 0x1D05   # bench bit-bang: [0] DS [1] SHCP [2] STCP, [3] pads follow these bits
+R_AFE_RAW1, R_AFE_RAW2 = 0x1D04, 0x1D05   # bench bit-bang: [0] DS [1] RCLK [2] SRCLK, [3] pads follow these bits
 AFE_DIV_INIT       = 31
 # byte-frontend (Diamond) variant only
 R_PWM1L, R_PWM1H   = 0x1D10, 0x1D11   # CH1 offset PWM word (pin 3)
@@ -80,10 +80,10 @@ class Aw2Gateware(Elaboratable):
         self.stb   = Signal(init=1)
         # SPI-v2
         self.sck = Signal(); self.cs_n = Signal(); self.mosi = Signal(); self.miso = Signal()
-        # AFE shift registers: U1 (CH1, FPGA pins 62/63/64), U7 (CH2, pins 8/9/10)
-        self.afe_ds = [Signal(name=f"afe{c}_ds") for c in (1, 2)]
-        self.afe_shcp = [Signal(name=f"afe{c}_shcp") for c in (1, 2)]
-        self.afe_stcp = [Signal(name=f"afe{c}_stcp") for c in (1, 2)]
+        # AFE 595s: index 0 = U1 (CH2, pins 62/63/64), 1 = U7 (CH1, pins 8/9/10); DS/SRCLK/RCLK
+        self.afe_ds = [Signal(name=f"u{c}_ds") for c in (1, 7)]
+        self.afe_sclk = [Signal(name=f"u{c}_srclk") for c in (1, 7)]
+        self.afe_latch = [Signal(name=f"u{c}_rclk", init=1) for c in (1, 7)]
         # byte frontend contract (all in the "bus" domain)
         self.frame_end   = Signal()        # in: pulse, frame done and front-end flushed (CS high)
         self.rx_valid    = Signal()        # in: pulse, rx_data holds a received byte
@@ -103,10 +103,10 @@ class Aw2Gateware(Elaboratable):
                     self.tx_en, self.tx_data, self.tx_pop, self.pll_lock,
                     self.pwm_ch1, self.pwm_ch2, self.pwm2_oe, self.fast_ch1, self.fast_ch2,
                     self.dac_d, self.dac_pd, self.awg_mute, self.p61,
-                    *self.afe_ds, *self.afe_shcp, *self.afe_stcp,
+                    *self.afe_ds, *self.afe_sclk, *self.afe_latch,
                     ClockSignal("bus"), ResetSignal("bus")]
         return [self.adc_a, self.adc_b, self.stb, self.sck, self.cs_n, self.mosi, self.miso,
-                *self.afe_ds, *self.afe_shcp, *self.afe_stcp]
+                *self.afe_ds, *self.afe_sclk, *self.afe_latch]
 
     def elaborate(self, platform):
         m = Module()
@@ -159,26 +159,26 @@ class Aw2Gateware(Elaboratable):
         m.d.comb += cap.arm.eq(toggle_pulse(arm_tgl))
 
         # AFE bytes: written in the config domain, shifted out by the fabric clock
-        afe_val = [Signal(8, name=f"afe{c}_val") for c in (1, 2)]
-        afe_tgl = [Signal(name=f"afe{c}_tgl") for c in (1, 2)]
+        afe_val = [Signal(8, name=f"u{c}_val") for c in (1, 7)]
+        afe_tgl = [Signal(name=f"u{c}_tgl") for c in (1, 7)]
         r_afe_div = Signal(8, init=AFE_DIV_INIT); r_afe_cfg = Signal(2)
-        r_afe_raw = [Signal(4, name=f"afe{c}_raw") for c in (1, 2)]
+        r_afe_raw = [Signal(4, name=f"u{c}_raw") for c in (1, 7)]
         pre = Signal(8); afe_step = Signal()
         m.d.comb += afe_step.eq(pre == 0)
         m.d.sync += pre.eq(Mux(afe_step, r_afe_div, pre - 1))
         for c in range(2):
             sh = AfeShift()
-            m.submodules[f"afe{c + 1}"] = sh
+            m.submodules[f"u{(1, 7)[c]}"] = sh
             m.d.comb += [sh.step.eq(afe_step), sh.lsb.eq(r_afe_cfg[0]), sh.inv.eq(r_afe_cfg[1]),
                          sh.raw_en.eq(r_afe_raw[c][3]), sh.raw.eq(r_afe_raw[c][:3])]
-            pend = Signal(name=f"afe{c + 1}_pend")
+            pend = Signal(name=f"u{(1, 7)[c]}_pend")
             with m.If(toggle_pulse(afe_tgl[c])):
                 m.d.sync += pend.eq(1)
             with m.Elif(pend & ~sh.busy):
                 m.d.sync += pend.eq(0)
             m.d.comb += [sh.value.eq(afe_val[c]), sh.go.eq(pend & ~sh.busy),
-                         self.afe_ds[c].eq(sh.ds), self.afe_shcp[c].eq(sh.shcp),
-                         self.afe_stcp[c].eq(sh.stcp)]
+                         self.afe_ds[c].eq(sh.ds), self.afe_sclk[c].eq(sh.sclk),
+                         self.afe_latch[c].eq(sh.latch)]
 
         # byte-variant extras: offset PWMs, FAST selects, PLL lock, ident (all in "bus")
         r_pwm = [Signal(16, init=0x8000, name=f"r_pwm{c}") for c in (1, 2)]
@@ -245,8 +245,8 @@ class Aw2Gateware(Elaboratable):
             w = [(R_CTRL, [arm_tgl.eq(~arm_tgl)]), (R_TEDGE, [r_edge.eq(data)]),
                  (R_TLEVEL, [r_level.eq(data)]), (R_THYST, [r_hyst.eq(data)]),
                  (R_POSTDLY, [r_post.eq(data)]), (R_DECIM, [r_decim.eq(data)]),
-                 (R_AFE1, [afe_val[0].eq(data), afe_tgl[0].eq(~afe_tgl[0])]),
-                 (R_AFE2, [afe_val[1].eq(data), afe_tgl[1].eq(~afe_tgl[1])]),
+                 (R_AFE1, [afe_val[1].eq(data), afe_tgl[1].eq(~afe_tgl[1])]),
+                 (R_AFE2, [afe_val[0].eq(data), afe_tgl[0].eq(~afe_tgl[0])]),
                  (R_AFE_DIV, [r_afe_div.eq(data)]), (R_AFE_CFG, [r_afe_cfg.eq(data)]),
                  (R_AFE_RAW1, [r_afe_raw[0].eq(data)]), (R_AFE_RAW2, [r_afe_raw[1].eq(data)])]
             if bm:
@@ -269,7 +269,7 @@ class Aw2Gateware(Elaboratable):
         if bm:
             # Config bytes read back from an EBR shadow written with every register write
             # (page 0x1C..0x1F, 10-bit index): no per-register read mux.
-            shadow = Memory(shape=8, depth=1024, init=[])
+            shadow = Memory(shape=8, depth=1024, init=[0] * 0x102 + [AFE_DIV_INIT])
             m.submodules.shadow = shadow
             sh_w = shadow.write_port(domain="bus"); sh_r = shadow.read_port(domain="bus")
             sh_we = Signal()
@@ -414,13 +414,13 @@ def simulate():
             win = await frame(ctx, CMD_READ, (wp - 3) >> 8, (wp - 3) & 0xFF, reads=8)
             res[d] = (status, wp, win)
         # AFE bytes over SPI -> the two 74HC595s
-        await frame(ctx, CMD_WRITE, 0x1D, 0x00, data=[0x81])  # CH1 10 mV/div, low-range coil
-        await frame(ctx, CMD_WRITE, 0x1D, 0x01, data=[0x68])  # CH2 10 V/div, high-range coil
+        await frame(ctx, CMD_WRITE, 0x1D, 0x00, data=[0x81])  # CH1 -> U7
+        await frame(ctx, CMD_WRITE, 0x1D, 0x01, data=[0x68])  # CH2 -> U1
         for _ in range(2600): await ctx.tick()              # one shift = 68 steps x 32 clocks at the default divider
 
     hc = [Hc595Model(), Hc595Model()]
     async def watch_595(ctx):
-        sigs = [x for c in range(2) for x in (dut.afe_ds[c], dut.afe_shcp[c], dut.afe_stcp[c])]
+        sigs = [x for c in range(2) for x in (dut.afe_ds[c], dut.afe_sclk[c], dut.afe_latch[c])]
         async for _clk, _rst, *v in ctx.tick().sample(*sigs):
             for c in range(2):
                 hc[c].step(*v[3 * c:3 * c + 3])
@@ -443,8 +443,8 @@ def simulate():
     with open(vpath, "w") as fh: fh.write(v)
     out(""); out(f"── emitted {os.path.relpath(vpath, REPO)} ({v.count(chr(10))} lines) ──")
 
-    ok_afe = hc[0].q == 0x81 and hc[1].q == 0x68
-    out(f"  AFE via SPI -> 595s  : U1 0x{hc[0].q or 0:02X}, U7 0x{hc[1].q or 0:02X} (want 0x81, 0x68)  {'PASS' if ok_afe else 'FAIL'}")
+    ok_afe = hc[1].q == 0x81 and hc[0].q == 0x68
+    out(f"  AFE via SPI -> 595s  : U7/CH1 0x{hc[1].q or 0:02X}, U1/CH2 0x{hc[0].q or 0:02X} (want 0x81, 0x68)  {'PASS' if ok_afe else 'FAIL'}")
     allok = ok_cap and ok_afe
     out(""); out(f"OVERALL: {'PASS' if allok else 'FAIL'}")
     os.makedirs(os.path.dirname(LOG), exist_ok=True)
@@ -559,25 +559,26 @@ def simulate_byte():
         res["ident"] = await frame(ctx, CMD_READ, 0x1F08, reads=2) + await frame(ctx, CMD_READ, 0x1F10, reads=4)
         await frame(ctx, CMD_WRITE, 0x1D00, data=[0x81])
         await bus_tick(ctx, 1400)                           # default divider: 68 steps x 32 clocks
-        res["afe_def"] = hc[0].q
+        res["afe_def"] = hc[1].q
+        res["afe_div0"] = await frame(ctx, CMD_READ, 0x1D02, reads=1)
         await frame(ctx, CMD_WRITE, 0x1D02, data=[0x03])
         res["afe_div"] = await frame(ctx, CMD_READ, 0x1D02, reads=1)
         await frame(ctx, CMD_WRITE, 0x1D02, data=[0x00]); await frame(ctx, CMD_WRITE, 0x1D03, data=[0x03])
         await frame(ctx, CMD_WRITE, 0x1D01, data=[0x30])    # LSB first + inverted: 0x30 -> 0xCF reversed 0xF3
         await bus_tick(ctx, 120)
-        res["afe_cfg"] = hc[1].q
+        res["afe_cfg"] = hc[0].q
         await frame(ctx, CMD_WRITE, 0x1D03, data=[0x00])
         for i in range(7, -1, -1):                          # raw bit-bang 0xA5 into U1
             b = (0xA5 >> i) & 1
-            await frame(ctx, CMD_WRITE, 0x1D04, data=[0x08 | b]); await frame(ctx, CMD_WRITE, 0x1D04, data=[0x08 | b | 2])
-        await frame(ctx, CMD_WRITE, 0x1D04, data=[0x08]); await frame(ctx, CMD_WRITE, 0x1D04, data=[0x0C])
+            await frame(ctx, CMD_WRITE, 0x1D04, data=[0x08 | b]); await frame(ctx, CMD_WRITE, 0x1D04, data=[0x08 | b | 4])
+        await frame(ctx, CMD_WRITE, 0x1D04, data=[0x08]); await frame(ctx, CMD_WRITE, 0x1D04, data=[0x0A])
         await bus_tick(ctx, 20)
         res["afe_raw"] = hc[0].q
         flags["done"] = True
 
     hc = [Hc595Model(), Hc595Model()]
     async def watch_595(ctx):
-        sigs = [x for c in range(2) for x in (dut.afe_ds[c], dut.afe_shcp[c], dut.afe_stcp[c])]
+        sigs = [x for c in range(2) for x in (dut.afe_ds[c], dut.afe_sclk[c], dut.afe_latch[c])]
         async for _clk, _rst, *v in ctx.tick().sample(*sigs):
             for c in range(2):
                 hc[c].step(*v[3 * c:3 * c + 3])
@@ -601,7 +602,7 @@ def simulate_byte():
     dbg = res.get("dbg", (False, [], []))
     ok_dbg = dbg[0] and len(dbg[2]) == 1
     ok_id = res.get("ident") == [0x01, 0x01, *b"AW2G"]
-    ok_afe = (res.get("afe_def") == 0x81 and res.get("afe_div") == [3] and res.get("afe_cfg") == 0xF3
+    ok_afe = (res.get("afe_def") == 0x81 and res.get("afe_div") == [3] and res.get("afe_div0") == [AFE_DIV_INIT] and res.get("afe_cfg") == 0xF3
               and res.get("afe_raw") == 0xA5)
     for name, ok, info in (("capture", ok_cap, [c[1:] for c in caps]), ("pwm/fast", ok_pwm, (res.get("pwm"), res.get("fast"))),
                            ("ver/pll/ident", ok_id, res.get("ident")), ("afe", ok_afe, (res.get("afe_def"), res.get("afe_div"), res.get("afe_cfg"), res.get("afe_raw")))):
