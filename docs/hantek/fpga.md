@@ -153,6 +153,7 @@ MCU  →  SPI (REG 0x18 DDS increment, waveform table load)
 ```
 
 DDS phase accumulator increment in REG 0x18 (32-bit LE): `freq_Hz = increment × 250_000_000 / 4_294_967_296`.
+Amplitude REG 0x1c and offset REG 0x1e, with the per-unit cal: [fpga-spi.md](fpga-spi.md#reg-0x1c--awg-amplitude).
 
 ---
 
