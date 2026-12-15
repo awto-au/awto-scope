@@ -63,7 +63,7 @@
 ## 2. Volt-cal block (`g_volt_cali_ram_buf`) — 0xec bytes at SRAM `0x2000CCC0`
 
 - UFM `+0x1f8`, MCU-flash fallback `0x08059800` (loaded by `fw_cali_volt_data_dump` when flag `+0x2f4` != 1).
-- Gain table address: `base + mode*0x50 + adc*0x28 + step*4 + 4` (`mode` as in 1a, `adc` 0 = ADC-A, 1 = ADC-B).
+- Gain table address: `base + mode*0x50 + adc*0x28 + step*4 + 4` (`mode` as in 1a, `adc` = channel index 0 = CH1, 1 = CH2, per the single-channel path's `param_3`).
 
 ```
 +0x000  u8      validity byte; != 1 at boot -> fw_volt_cali_float_table_init (all gains = 1.0)
@@ -76,8 +76,9 @@
 +0x0b8  char[32]  unit serial string (also selects the model name, see hardware-calibration.md)
 ```
 
-- Gain use (`fw_acq_read_correct_samples`, 0x0801e314): `scaled = (raw - voffset_baseline - 0x80) * gain[mode][adc][step]`; corrects AD9288 slice mismatch.
-- Access by case: single-channel ADC-A `+4`, ADC-B `+0x2c`; dual-channel CH1 (A) `+0x54`, CH2 (B) `+0x7c`.
+- Gain use (`fw_acq_read_correct_samples`, 0x0801e314): `scaled = (raw - voffset_baseline - 0x80) * gain[mode][ch][step]`; per-channel, per-V/div gain trim in codes (not per ADC slice; slice skew is the separate interleave delta at `+0x1e8/+0x1ec`).
+- Access by case: single-channel CH1 `+4`, CH2 `+0x2c`; dual-channel CH1 `+0x54`, CH2 `+0x7c`.
+- aw2 use: `persist_stock_cal()` reads these floats (UFM pages 31..41, read-only) into Q15; `scope_acq` applies single-channel CH1 gain to each capture and trigger readouts convert with `a2k_cal_fwd/inv` (awto-scope#1). Volts = (code - 128) * gain * mV/div / 25.
 - Offsets `+0x0a4..+0x0b7` come from the USB write handler (`g_usb_cali_wave_ptr` = this block) and the post-load flag checks; the `+0x0a4` / `+0x0b0` flag roles are from `g_cali_flag_block` and are not traced further.
 
 ---

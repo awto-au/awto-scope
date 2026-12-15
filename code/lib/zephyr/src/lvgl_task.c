@@ -4,6 +4,7 @@
 #include <zephyr/sys/util.h>
 #include <zephyr/sys/printk.h>
 #include <string.h>
+#include <stdlib.h>
 #ifdef CONFIG_SHELL
 #include <zephyr/shell/shell.h>
 #endif
@@ -63,15 +64,53 @@ void a2k_lvgl_tick(uint32_t ms)
 static uint32_t s_run_us, s_run_max_us, s_run_slow;   /* lv_timer_handler cost, for `lvperf` */
 #endif
 
+#ifdef CONFIG_LVGL
+/* `lvredraw`: runs on the thread that drives LVGL (no LVGL lock exists); the shell only waits */
+static volatile uint32_t s_rd_left;            /* iterations still to run, incl. 1 warm-up */
+static uint32_t s_rd_min, s_rd_max, s_rd_n;
+static uint64_t s_rd_sum;
+
+static void redraw_step(void)
+{
+	if (!s_rd_left) {
+		return;
+	}
+	uint32_t t0 = k_cycle_get_32();
+
+	lv_obj_invalidate(lv_screen_active());
+	lv_refr_now(NULL);
+	uint32_t us = k_cyc_to_us_floor32(k_cycle_get_32() - t0);
+
+	if (s_rd_left <= s_rd_n) {   /* the first pass is a warm-up: it pays no previous flush tail */
+		s_rd_min = MIN(s_rd_min, us);
+		s_rd_max = MAX(s_rd_max, us);
+		s_rd_sum += us;
+	}
+	s_rd_left--;
+}
+#endif
+
+static volatile bool s_paused;
+
+/* While paused, a2k_lvgl_run is a no-op: the idle reference of `lcd bench load` sees no render. */
+void a2k_lvgl_pause(bool on)
+{
+	s_paused = on;
+}
+
 void a2k_lvgl_run(void)
 {
 #ifdef CONFIG_LVGL
+	if (s_paused) {
+		return;
+	}
 	uint32_t t0 = k_cycle_get_32();
 
 	lv_timer_handler();
 	s_run_us = k_cyc_to_us_floor32(k_cycle_get_32() - t0);
 	s_run_max_us = MAX(s_run_max_us, s_run_us);
 	s_run_slow += s_run_us > 20000;
+	redraw_step();
 #endif
 }
 
@@ -87,6 +126,37 @@ static int cmd_lvperf(const struct shell *sh, size_t argc, char **argv)
 	ARG_UNUSED(argv);
 	return 0;
 }
+/* `lvredraw [n]`: n forced full-screen redraws (default 10, max 100), min/avg/max us each.
+ * Wait limit: (n+1) x 140 ms (1.25 x the slowest full redraw seen) + 100 ms supervisor tick. */
+static int cmd_lvredraw(const struct shell *sh, size_t argc, char **argv)
+{
+	uint32_t n = argc > 1 ? strtoul(argv[1], NULL, 0) : 10;
+
+	if (n < 1 || n > 100 || s_rd_left) {
+		shell_error(sh, "usage: lvredraw [1..100] (or a run is active)");
+		return -EINVAL;
+	}
+	s_rd_min = UINT32_MAX;
+	s_rd_max = 0;
+	s_rd_sum = 0;
+	s_rd_n = n;
+	s_rd_left = n + 1;
+	int64_t end = k_uptime_get() + (n + 1) * 140 + 100;
+
+	while (s_rd_left && k_uptime_get() < end) {
+		k_msleep(10);
+	}
+	if (s_rd_left) {
+		shell_error(sh, "lvredraw: timed out, %u passes left", (unsigned int)s_rd_left);
+		s_rd_left = 0;
+		return -ETIMEDOUT;
+	}
+	shell_print(sh, "lvredraw: %u full redraws: min %u us, avg %u us, max %u us",
+		    (unsigned int)n, s_rd_min, (uint32_t)(s_rd_sum / n), s_rd_max);
+	return 0;
+}
+SHELL_CMD_ARG_REGISTER(lvredraw, NULL, "forced full redraw time [n]", cmd_lvredraw, 1, 1);
+
 static void inv_cb(lv_event_t *e)
 {
 	const lv_area_t *a = lv_event_get_param(e);

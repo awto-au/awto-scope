@@ -4,6 +4,10 @@ config AW2_BACKLIGHT
     bool "Backlight PWM (TIM1_CH1 / PA8)"
     depends on PWM
 
+config AW2_BUZZER
+    bool "Buzzer PWM (TIM8_CH2 / PC7)"
+    depends on PWM
+
 config AW2_APM32_96MHZ
     bool "APM32F103 at 96 MHz: 3 flash wait states, USB clock PLL/2"
     select BOARD_EARLY_INIT_HOOK
@@ -31,6 +35,17 @@ config AW2_LCD_DMA
         help
             Enables DMA-backed LCD flush/fill transfers in the ILI9341 FSMC driver.
             Use on real hardware; Renode remains on polled transfers by default.
+
+config AW2_LCD_DMA_MINPX
+        int "Smallest pixel run sent by DMA; shorter runs are polled"
+        default 64
+        range 1 65535
+        depends on AW2_LCD_DMA
+        help
+            Crossover of DMA setup + IRQ CPU cost vs polled store loop (awto-2000#235).
+
+config AW2_BENCH_LOAD
+    bool "Counter-thread CPU-free benches (lcd bench load, fpga bench spi); bench builds only"
 
 config AW2_FPGA
     bool "MachXO2 FPGA runtime SPI driver"
@@ -111,6 +126,21 @@ config AW2_SHELL_UART_RING_INIT_PRIORITY
     int "Init priority (after the UART and DMA devices)"
     depends on AW2_SHELL_UART_RING
     default 90
+
+config AW2_LOG_CONSOLE
+    bool "Log backend through the console TX ring (USART1 + USB CDC mirror)"
+    depends on AW2_SHELL_UART_RING && LOG_MODE_IMMEDIATE && !LOG_BACKEND_UART
+    select LOG_OUTPUT
+    default y
+    help
+      Replaces LOG_BACKEND_UART so log bytes never splice into a TX DMA chunk. awto-2000#250.
+
+config AW2_LOG_CONSOLE_BUF
+    int "Log line formatting buffer in bytes"
+    depends on AW2_LOG_CONSOLE
+    default 64
+    help
+      One TX ring pass per flush of this size; the TX ring is 96 B.
 
 config AW2_CONSOLE_USB
     bool "Shell and logs on USB CDC ACM port 1 as well as USART1"

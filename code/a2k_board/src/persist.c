@@ -8,6 +8,7 @@
 #include "a2k_board/fpga.h"
 #include "a2k_board/dmm.h"
 #include "a2k_board/awg.h"
+#include "a2k/dsp/cal.h"
 
 LOG_MODULE_REGISTER(a2k_persist, LOG_LEVEL_INF);
 
@@ -21,10 +22,13 @@ BUILD_ASSERT(sizeof(struct persist_cal_dmm) <= UFM_MAX_BLOB);
 static struct persist_cal_scope s_scope;
 static struct persist_cal_awg   s_awg;
 static struct persist_cal_dmm   s_dmm;
+static struct a2k_cal           s_stock;   /* stock volt-cal gains */
+static bool                     s_stock_ok;
 static struct persist_settings  s_saved;   /* last loaded or saved; skips saves that change nothing */
 static uint8_t  s_have;                    /* bit per ufm_id: a record exists */
 static bool     s_armed, s_pending;
 static int64_t  s_deadline;
+static uint8_t  s_boot_to, s_last_mode;   /* live copies of the settings fields */
 
 static int load_blob(uint8_t id, uint8_t ver, void *dst, size_t len)
 {
@@ -49,6 +53,8 @@ static void collect(struct persist_settings *s)
 	memset(s, 0, sizeof(*s));
 	s->ver = PERSIST_VER_SET;
 	s->dmm_func = dmm_func_get();
+	s->boot_to = s_boot_to;
+	s->last_mode = s_last_mode;
 	#ifdef CONFIG_AW2_AWG
 	s->awg_hz = awg_freq_get();
 #endif
@@ -60,6 +66,48 @@ static void collect(struct persist_settings *s)
 			s->afe_flags[ch] = (a.dc ? 1 : 0) | (a.bw_limit ? 2 : 0) | (a.gnd ? 4 : 0);
 		}
 	}
+}
+
+/* Stock image offsets, docs/hantek/firmware-calibration.md: volt block at 0x1f8, flag at 0x2f4. */
+#define STOCK_VOLT_OFS  0x1F8
+#define STOCK_FLAG_OFS  0x2F4
+#define STOCK_GAIN_OFS  (STOCK_VOLT_OFS + 4)
+#define STOCK_GAIN_N    (A2K_CAL_MODES * A2K_CAL_CHANNELS * A2K_CAL_STEPS)
+
+static bool stock_cal_load(void)
+{
+	uint8_t pg[UFM_PAGE_BYTES];
+
+	a2k_cal_unity(&s_stock);
+	if (ufm_read(STOCK_FLAG_OFS / UFM_PAGE_BYTES, 1, pg) ||
+	    pg[STOCK_FLAG_OFS % UFM_PAGE_BYTES] != 1) {
+		return false;
+	}
+	if (ufm_read(STOCK_VOLT_OFS / UFM_PAGE_BYTES, 1, pg) ||
+	    pg[STOCK_VOLT_OFS % UFM_PAGE_BYTES] != 1) {
+		return false;
+	}
+	for (unsigned int ofs = STOCK_VOLT_OFS & ~(UFM_PAGE_BYTES - 1u);
+	     ofs < STOCK_GAIN_OFS + 4 * STOCK_GAIN_N; ofs += UFM_PAGE_BYTES) {
+		if (ufm_read(ofs / UFM_PAGE_BYTES, 1, pg)) {
+			return false;
+		}
+		for (unsigned int i = 0; i < UFM_PAGE_BYTES; i += 4) {
+			unsigned int rel = ofs + i - STOCK_GAIN_OFS;
+			float g;
+
+			if (ofs + i >= STOCK_GAIN_OFS && rel / 4 < STOCK_GAIN_N) {
+				memcpy(&g, &pg[i], sizeof(g));
+				a2k_cal_set_gain(&s_stock, rel / 4, g);
+			}
+		}
+	}
+	return true;
+}
+
+const struct a2k_cal *persist_stock_cal(void)
+{
+	return s_stock_ok ? &s_stock : NULL;
 }
 
 int persist_init(void)
@@ -78,7 +126,9 @@ int persist_init(void)
 	load_blob(UFM_ID_CAL_AWG, PERSIST_VER_AWG, &s_awg, sizeof(s_awg));
 	load_blob(UFM_ID_CAL_DMM, PERSIST_VER_DMM, &s_dmm, sizeof(s_dmm));
 	load_blob(UFM_ID_SETTINGS, PERSIST_VER_SET, &s_saved, sizeof(s_saved));
-	LOG_INF("persist: %u records, free page %u, have 0x%02x", st.records, st.free_page, s_have);
+	s_stock_ok = stock_cal_load();
+	LOG_INF("persist: %u records, free page %u, have 0x%02x, stock cal %s", st.records,
+		st.free_page, s_have, s_stock_ok ? "ok" : "absent");
 	return 0;
 }
 
@@ -87,6 +137,8 @@ void persist_apply_settings(void)
 	if (s_saved.ver != PERSIST_VER_SET) {
 		return;
 	}
+	s_boot_to = s_saved.boot_to;
+	s_last_mode = s_saved.last_mode;
 	for (unsigned int ch = 0; ch < 2; ch++) {
 		struct fpga_afe a = {
 			.mv_per_div = s_saved.afe_mv[ch],
@@ -120,6 +172,25 @@ void persist_settings_touch(void)
 	if (s_armed) {
 		s_deadline = k_uptime_get() + SAVE_DELAY_MS;
 		s_pending = true;
+	}
+}
+
+uint8_t persist_boot_get(void) { return s_boot_to; }
+uint8_t persist_last_mode_get(void) { return s_last_mode; }
+
+void persist_boot_set(uint8_t boot_to)
+{
+	if (boot_to != s_boot_to) {
+		s_boot_to = boot_to;
+		persist_settings_touch();
+	}
+}
+
+void persist_last_mode_set(uint8_t mode)
+{
+	if (mode != s_last_mode) {
+		s_last_mode = mode;
+		persist_settings_touch();
 	}
 }
 
