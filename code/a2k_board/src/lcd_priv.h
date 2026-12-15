@@ -34,6 +34,7 @@ void lcd_fill_pixels(uint32_t n, uint16_t colour);
 
 /* lcd_panel.c */
 void lcd_set_window(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1);
+int lcd_read_px(uint16_t x, uint16_t y, uint16_t n, uint16_t *out);
 
 /* lcd_shell.c: bring-up tests run from lcd_hw_init */
 #if defined(CONFIG_AW2_LCD_DEBUG)
