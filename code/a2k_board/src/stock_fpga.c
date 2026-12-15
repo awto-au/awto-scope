@@ -28,8 +28,7 @@
 
 #define ST_DONE    BIT(1)   /* REG 00: 1 = capture done / data ready; 0xFF = no answer */
 
-/* Stock fw_fpga_ch1_frontend: coil write, 50 ms, held write, 50 ms (fw_delay_ms(0x32)). */
-#define RELAY_MS   50
+#define RELAY_MS   STOCK_FPGA_RELAY_MS
 
 static const struct spi_dt_spec s_spi = SPI_DT_SPEC_GET(
 	DT_NODELABEL(fpga_spi), SPI_OP_MODE_CONTROLLER | SPI_WORD_SET(8) | SPI_TRANSFER_MSB);
@@ -543,8 +542,7 @@ bool stock_fpga_v07(void)
 	return s_known;
 }
 
-/* Stock fw_apply_capture_mode: delay after the arm byte, before REG 0f. */
-#define ARM_SETTLE_MS 50
+#define ARM_SETTLE_MS STOCK_FPGA_ARM_SETTLE_MS
 #define REG0E_BOTH    0x0c   /* bit2 CH1 on, bit3 CH2 on: ring is CH1/CH2 byte pairs */
 #define REG02_TRIG_CH1 0x01
 

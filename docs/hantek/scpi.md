@@ -24,6 +24,8 @@ The aw2 firmware speaks SCPI text. The commands are IEEE 488.2 common commands p
 - Seconds: 250 MSa/s (AD9288 A/B at 125 MHz) >> log2 decimation. The timebase picks the smallest decimation whose 256-sample record covers 12 divisions.
 - A reading command waits for a capture started after it arrives, so it reflects the current settings. Timeout = 1.25 × 2 × (2 records + one 33 ms status poll); on expiry it returns the newest frame and logs a warning. Stopped: the newest frame.
 - When a measurement is not available, the reply is `9.9E37` (Rigol's convention).
+- Every query replies, even on error: the error is queued (`SYST:ERR?`) and the reply is `9.9E37`; `:WAV:DATA?` replies an empty block `#10`.
+- Captures come from aw2_gateware or, if it is not answering, the stock V07 design (both channels).
 
 ## Commands
 
@@ -50,7 +52,7 @@ The aw2 firmware speaks SCPI text. The commands are IEEE 488.2 common commands p
 | `:WAVeform:DATA?` | IEEE 488.2 block `#3256` + 256 codes, oldest first, trigger at sample 128. The record can span more than the 12 screen divisions. |
 | `:MEASure:ITEM? <item>[,CHAN1\|CHAN2]` | `VMAX VMIN VPP VAVG VRMS` (V), `PERiod RTIMe FTIMe` (s), `FREQuency` (Hz), `PDUTy` (0..1), over the whole 256-sample record. VRMS is AC RMS about the mean. |
 
-Channel queries before any setting since boot return -230 "Data corrupt or stale". The relays latch, so their power-up state is unknown. A setting made with the shell command `fpga afe` counts as known.
+Channel queries before any setting since boot queue -230 "Data corrupt or stale" and reply `9.9E37`. The relays latch, so their power-up state is unknown. A setting made with the shell command `fpga afe` counts as known.
 
 ## Not yet
 

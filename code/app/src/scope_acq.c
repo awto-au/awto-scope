@@ -2,11 +2,13 @@
 #include "scope_acq_priv.h"
 
 #include <errno.h>
+#include <math.h>
 #include <string.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/sys/atomic.h>
 #include <zephyr/sys/util.h>
+#include "a2k/dsp/acq_limit.h"
 #include "a2k/dsp/cal.h"
 #include "a2k/dsp/scale.h"
 #if defined(CONFIG_AW2_UFM)
@@ -43,6 +45,7 @@ static atomic_t s_trig_gen;      /* bumped by set_trigger: re-arm with the new s
 static K_SEM_DEFINE(s_go, 0, 1);
 static K_MUTEX_DEFINE(s_lock);   /* guards s_trig and s_latest */
 static struct scope_frame s_latest;
+static const struct acq_backend *pick(void);
 static const struct acq_backend *s_be;   /* last picked; NULL until the first capture */
 static struct scope_frame s_work;   /* capture target; copied to s_latest when complete */
 
@@ -143,18 +146,21 @@ bool scope_acq_latest(struct scope_frame *out, uint32_t *seen)
 	return fresh;
 }
 
-/* Wait for a capture begun after the call: the in-flight one finishes, then a new one.
- * Each takes <= 2 records of samples (fill + one signal period within a record) plus one
- * status poll; x1.25 per the timeout rule. */
+/* Wait for a capture begun after the call: the in-flight one finishes, then a new one
+ * (a2k_acq_limit_ms: 2 x the backend's worst_ms x 1.25). No backend: nothing will come. */
 bool scope_acq_fresh(struct scope_frame *out)
 {
 	uint32_t seen = 0;
 	uint32_t after = (uint32_t)atomic_get(&s_started);
 	int64_t t0 = k_uptime_get();
-	float rec_ms = FPGA_CAPTURE_DEPTH * (s_be ? s_be->sample_s(scope_acq_get_timebase()) :
-		a2k_sample_s(a2k_tb_decim(a2k_tb_ns[scope_acq_get_timebase()], FPGA_CAPTURE_DEPTH))) * 1000.0f;
-	int64_t limit_ms = (int64_t)(1.25f * 2.0f * (2.0f * rec_ms + WAIT_POLL_MS)) + 1;
+	const struct acq_backend *be = pick();
+	int64_t limit_ms = be ? a2k_acq_limit_ms(be->worst_ms(scope_acq_get_timebase())) : 0;
 	bool any = scope_acq_latest(out, &seen);
+
+	if (!be) {
+		LOG_WRN("scope_acq: no capture backend (no aw2_gateware, no V07 ident)");
+		return any;
+	}
 
 	while (scope_acq_running() && !(any && out->start > after)) {
 		if (k_uptime_get() - t0 > limit_ms) {
@@ -245,8 +251,15 @@ static float aw2_sample_s(uint8_t tb)
 	return a2k_sample_s(a2k_tb_decim(a2k_tb_ns[tb], FPGA_CAPTURE_DEPTH));
 }
 
-static const struct acq_backend acq_aw2 = { .capture = aw2_capture, .sample_s = aw2_sample_s };
+/* <= 2 records (fill + one signal period within a record) plus one status poll. */
+static uint32_t aw2_worst_ms(uint8_t tb)
+{
+	return (uint32_t)ceilf(2.0f * FPGA_CAPTURE_DEPTH * aw2_sample_s(tb) * 1000.0f) + WAIT_POLL_MS;
+}
 
+static const struct acq_backend acq_aw2 = {
+	.capture = aw2_capture, .sample_s = aw2_sample_s, .worst_ms = aw2_worst_ms,
+};
 /* aw2_gateware answering wins; else the stock V07 design if built in and its ident matches. */
 static const struct acq_backend *pick(void)
 {

@@ -14,6 +14,7 @@ TESTS = {
     "test_measure.c": ["src/dsp/measure.c"],
     "test_scale.c": ["src/dsp/scale.c"],
     "test_cal.c": ["src/dsp/cal.c"],
+    "test_acq_limit.c": ["src/dsp/acq_limit.c"],
     "test_fs9721.c": ["src/dsp/fs9721.c"],
 }
 CFLAGS = ["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-D_DEFAULT_SOURCE"]

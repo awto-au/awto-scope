@@ -10,6 +10,8 @@ struct acq_backend {
 	int (*capture)(struct scope_frame *f, atomic_val_t gen);
 	/* Seconds per sample for timebase step tb. */
 	float (*sample_s)(uint8_t tb);
+	/* Worst-case ms for one capture at tb, trigger wait and bus work included. */
+	uint32_t (*worst_ms)(uint8_t tb);
 };
 
 /* Stopped, or trigger / timebase changed since gen was read: abandon the wait and re-arm. */
