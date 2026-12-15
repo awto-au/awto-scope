@@ -25,5 +25,6 @@ void aw2_uart_stats_get(struct aw2_uart_stats *out);
 /* Log backend entry points (src/log_console.c): same TX ring and USB mirror as the shell. */
 void aw2_console_log_write(const uint8_t *data, size_t len);
 void aw2_console_log_panic(void);
+bool aw2_console_log_can_wait(void); /* thread context, IRQs on, ring live: a log write may block */
 bool aw2_console_log_isr_drop(void); /* true: drop this ISR-context message (not after panic) */
 void aw2_console_mirror_set(void (*fn)(const uint8_t *data, size_t len));
