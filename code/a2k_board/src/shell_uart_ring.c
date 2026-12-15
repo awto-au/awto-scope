@@ -38,6 +38,9 @@ static struct {
 	bool tx_busy;
 	uint8_t tx_buf[CONFIG_AW2_SHELL_UART_TX_SIZE];
 	uint8_t rx[RING_SIZE] __aligned(4);
+	void (*mirror)(const uint8_t *data, size_t len); /* USB CDC copy of the log bytes */
+	bool ready; /* sh_init done: TX DMA usable */
+	bool panic; /* fatal error: no DMA, no mirror */
 	uint32_t last_idx; /* DMA write index at the last sync */
 	uint32_t wr_total; /* bytes the DMA has written, unwrapped */
 	uint32_t rd_total; /* bytes the shell has consumed, unwrapped */
@@ -151,6 +154,66 @@ static void tx_drain_blocking(void)
 	irq_unlock(key);
 }
 
+/* IRQs off for the whole call so no DMA chunk can start between the drain and the bytes. */
+static void tx_blocking_put(const uint8_t *data, size_t len)
+{
+	const struct device *dev = DEVICE_DT_GET(SH_NODE);
+	unsigned int key = irq_lock();
+
+	if (s.ready) {
+		tx_drain_blocking();
+	}
+	for (size_t i = 0; i < len; i++) {
+		uart_poll_out(dev, data[i]);
+	}
+	s.tx_total += len;
+	irq_unlock(key);
+}
+
+/* Log path: same TX ring as the shell, so a log line never lands inside a DMA chunk. */
+void aw2_console_log_write(const uint8_t *data, size_t len)
+{
+	unsigned int key = irq_lock();
+	size_t n = 0;
+
+	if (!s.ready || s.panic || s.common.blocking_tx) {
+		tx_blocking_put(data, len);
+	} else {
+		n = ring_buf_put(&s.tx_rb, data, len);
+		tx_kick();
+		if (n < len) {
+			s.st.log_dropped += len - n; /* never drain the DMA from here: it eats the shell's TX_RDY */
+		}
+		if (s.mirror != NULL) {
+			s.mirror(data, len);
+		}
+	}
+	s.st.log_bytes += len;
+	irq_unlock(key);
+}
+
+bool aw2_console_log_isr_drop(void)
+{
+	if (s.panic) {
+		return false;
+	}
+	s.st.log_isr_drop++;
+	return true;
+}
+
+void aw2_console_log_panic(void)
+{
+	if (s.ready && !s.panic) {
+		tx_drain_blocking();
+	}
+	s.panic = true;
+}
+
+void aw2_console_mirror_set(void (*fn)(const uint8_t *data, size_t len))
+{
+	s.mirror = fn;
+}
+
 static void uart_isr(const struct device *dev, void *user)
 {
 	uint32_t sr = USART->SR;
@@ -250,12 +313,15 @@ static int sh_init(const struct shell_transport *t, const void *config,
 	uart_irq_callback_user_data_set(dev, uart_isr, NULL);
 	int rc = tx_start();
 
-	return rc != 0 ? rc : rx_start();
+	rc = rc != 0 ? rc : rx_start();
+	s.ready = rc == 0;
+	return rc;
 }
 
 static int sh_uninit(const struct shell_transport *t)
 {
 	tx_drain_blocking();
+	s.ready = false;
 	/* shifter empty before the caller changes baud or power; bounded by one byte time x1.25 */
 	for (uint32_t us = 0; !(USART->SR & USART_SR_TC) && us < TX_LIMIT_US; us++) {
 		k_busy_wait(1);
@@ -276,18 +342,17 @@ static int sh_enable(const struct shell_transport *t, bool blocking)
 static int sh_write(const struct shell_transport *t, const void *data, size_t len, size_t *cnt)
 {
 	uint32_t used;
+	unsigned int key;
 
-	if (s.common.blocking_tx) {
-		tx_drain_blocking();
-		for (size_t i = 0; i < len; i++) {
-			uart_poll_out(s.common.dev, ((const uint8_t *)data)[i]);
-		}
-		s.tx_total += len;
+	if (s.common.blocking_tx || s.panic) {
+		tx_blocking_put(data, len);
 		*cnt = len;
 		s.common.handler(SHELL_TRANSPORT_EVT_TX_RDY, s.common.context);
 		return 0;
 	}
+	key = irq_lock(); /* log writers share the ring */
 	*cnt = ring_buf_put(&s.tx_rb, data, len);
+	irq_unlock(key);
 	if (*cnt < len) {
 		s.st.tx_short++;
 	}
@@ -386,6 +451,8 @@ static int cmd_stats(const struct shell *sh, size_t argc, char **argv)
 	shell_print(sh, "ORE %u, FE %u, NE %u, dma_err %u", a.ore, a.fe, a.ne, a.dma_err);
 	shell_print(sh, "tx_total %u, tx_dma_err %u, tx ring %u B hwm %u, tx_short %u", a.tx_total,
 		    a.tx_dma_err, ring_buf_capacity_get(&s.tx_rb), a.tx_hwm, a.tx_short);
+	shell_print(sh, "log_bytes %u, log_dropped %u, log_isr_drop %u", a.log_bytes,
+		    a.log_dropped, a.log_isr_drop);
 	return 0;
 }
 

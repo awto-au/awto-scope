@@ -186,10 +186,9 @@ static void fill_values(void)
 #if defined(CONFIG_AW2_BATTERY)
 	brc = battery_sample(&bi);
 #endif
-	/* USB/charge pin roles unresolved (stock drives PC2 as an output): show raw, awto-2000#239 */
 	char usb[16];
 
-	snprintf(usb, sizeof(usb), "PC2 %d PB7 %d", bi.pc2, bi.pb7);
+	snprintf(usb, sizeof(usb), "%s", bi.charging ? "USB chg" : bi.vbus ? "USB" : "bat");
 	if (brc == 0) {
 		snprintf(s_val[R_PWR], VAL_LEN, "%d.%02d V  %s", bi.bat_mv / 1000, bi.bat_mv % 1000 / 10, usb);
 	} else {

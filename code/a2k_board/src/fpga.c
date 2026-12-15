@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <zephyr/drivers/spi.h>
+#include <a2k_board/spi1.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/shell/shell.h>
 #include "a2k_board/drv.h"
@@ -67,7 +68,7 @@ static int frame(uint8_t cmd, uint16_t addr, const uint8_t *wr, uint8_t *rd, siz
 	const struct spi_buf rb = { .buf = s_rx, .len = HDR_LEN + n };
 	const struct spi_buf_set txs = { .buffers = &tb, .count = 1 };
 	const struct spi_buf_set rxs = { .buffers = &rb, .count = 1 };
-	int rc = spi_transceive_dt(&s_spi, &txs, &rxs);
+	int rc = aw2_spi1_transceive(&s_spi, &txs, &rxs);
 
 	if (rc == 0 && rd) {
 		memcpy(rd, &s_rx[HDR_LEN], n);
@@ -245,7 +246,7 @@ static int cmd_ident(const struct shell *sh, size_t argc, char **argv)
 	const struct spi_buf_set rxs = { .buffers = &rb, .count = 1 };
 
 	k_mutex_lock(&s_lock, K_FOREVER);
-	int rc = spi_transceive_dt(&s_spi, &txs, &rxs);
+	int rc = aw2_spi1_transceive(&s_spi, &txs, &rxs);
 
 	k_mutex_unlock(&s_lock);
 	if (rc) {
@@ -368,6 +369,89 @@ static int cmd_afe(const struct shell *sh, size_t argc, char **argv)
 	return rc;
 }
 
+#if defined(CONFIG_AW2_BENCH_LOAD)
+/* Counter thread below every other thread (idle level; shell, usb, acq are at <= 14), started
+ * only for a run and told to exit after it. Its count rate is the CPU left over. */
+static K_THREAD_STACK_DEFINE(s_cnt_stack, 384);
+static struct k_thread s_cnt_thr;
+static volatile uint32_t s_cnt;
+static volatile bool s_cnt_stop;
+
+static void cnt_entry(void *a, void *b, void *c)
+{
+	ARG_UNUSED(a); ARG_UNUSED(b); ARG_UNUSED(c);
+	while (!s_cnt_stop) {
+		s_cnt++;
+	}
+}
+
+static void cnt_start(void)
+{
+	s_cnt_stop = false;
+	k_thread_create(&s_cnt_thr, s_cnt_stack, K_THREAD_STACK_SIZEOF(s_cnt_stack), cnt_entry,
+			NULL, NULL, NULL, K_IDLE_PRIO, 0, K_NO_WAIT);
+}
+
+/* The thread exits on its next pass once scheduled; join 10 ms, expiry: abort */
+static void cnt_stop(void)
+{
+	s_cnt_stop = true;
+	if (k_thread_join(&s_cnt_thr, K_MSEC(10)) != 0) {
+		k_thread_abort(&s_cnt_thr);
+	}
+}
+
+/* `fpga bench spi <bytes> [iters]`: SPI-v2 READ frames of <bytes> total, polled vs DMA */
+static int cmd_bench(const struct shell *sh, size_t argc, char **argv)
+{
+	const uint32_t len = strtoul(argv[2], NULL, 0);
+	const uint32_t iters = (argc > 3) ? strtoul(argv[3], NULL, 0) : 200;
+	const uint32_t idle_ms = 100;
+
+	if (strcmp(argv[1], "spi") || len < HDR_LEN + 1 || len > sizeof(s_tx) || !iters) {
+		shell_error(sh, "usage: fpga bench spi <%u..%u bytes> [iters]", HDR_LEN + 1,
+			    (unsigned int)sizeof(s_tx));
+		return -EINVAL;
+	}
+	k_mutex_lock(&s_lock, K_FOREVER);
+	memset(s_tx, 0, len);
+	s_tx[0] = CMD_READ;
+	const struct spi_buf tb = { .buf = s_tx, .len = len };
+	const struct spi_buf rb = { .buf = s_rx, .len = len };
+	const struct spi_buf_set txs = { .buffers = &tb, .count = 1 };
+	const struct spi_buf_set rxs = { .buffers = &rb, .count = 1 };
+
+	cnt_start();
+	uint32_t c0 = s_cnt;
+
+	k_msleep(idle_ms);
+	const uint32_t idle = s_cnt - c0;
+
+	for (int dma = 0; dma < 2; dma++) {
+		int rc = 0;
+
+		c0 = s_cnt;
+		uint32_t t0 = k_cycle_get_32();
+
+		for (uint32_t i = 0; i < iters && !rc; i++) {
+			rc = aw2_spi1_xfer(&s_spi, &txs, &rxs, dma);
+		}
+		uint32_t us = k_cyc_to_us_floor32(k_cycle_get_32() - t0), busy = s_cnt - c0;
+		/* free per mille = busy rate / idle rate; idle rate = idle / (idle_ms * 1000 us) */
+		uint32_t pm = us ? (uint32_t)((uint64_t)busy * idle_ms * 1000U * 1000U /
+					      ((uint64_t)idle * us)) : 0;
+
+		shell_print(sh, "fpga bench spi %s %u B x %u: %u us (%u ns/B), counter idle %u / %u ms, "
+			    "busy %u / %u us, CPU free %u.%u %%, rc %d", dma ? "dma " : "poll", len,
+			    iters, us, (uint32_t)((uint64_t)us * 1000U / ((uint64_t)iters * len)),
+			    idle, idle_ms, busy, us, pm / 10, pm % 10, rc);
+	}
+	cnt_stop();
+	k_mutex_unlock(&s_lock);
+	return 0;
+}
+#endif
+
 /* Dynamic set: machxo2_load.c adds status/refresh/load/probe to the same root. */
 SHELL_SUBCMD_SET_CREATE(sub_fpga, (fpga));
 SHELL_SUBCMD_ADD((fpga), ping, NULL, "Check aw2_gateware responds on SPI1", cmd_probe, 0, 0);
@@ -376,6 +460,9 @@ SHELL_SUBCMD_ADD((fpga), read, NULL, "read <addr hex> [n]", cmd_read, 2, 1);
 SHELL_SUBCMD_ADD((fpga), write, NULL, "write <addr hex> <byte hex>...", cmd_write, 3, 15);
 SHELL_SUBCMD_ADD((fpga), capture, NULL, "capture [level] [n]: arm, wait, print window", cmd_capture, 1, 2);
 SHELL_SUBCMD_ADD((fpga), afe, NULL, "afe <1|2> <mV/div> [ac|dc|gnd] [bw]: set front end", cmd_afe, 3, 2);
+#if defined(CONFIG_AW2_BENCH_LOAD)
+SHELL_SUBCMD_ADD((fpga), bench, NULL, "bench spi <bytes> [iters]: polled vs DMA, CPU free", cmd_bench, 3, 1);
+#endif
 SHELL_CMD_REGISTER(fpga, &sub_fpga, "aw2_gateware SPI-v2 access", NULL);
 
 #endif /* CONFIG_SHELL */

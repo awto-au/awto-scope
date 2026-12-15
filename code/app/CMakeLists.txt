@@ -32,6 +32,10 @@ target_sources(app PRIVATE
     src/screens/font_dmm_pos.c
     src/screens/font_dmm_neg.c
     src/screens/font_dmm_small.c
+    src/screens/font_dmm_band.c
+    src/screens/font_dmm_unit.c
+    src/screens/screen_combined.c
+    src/screens/grid_cell.c
     src/screens/screen_awg.c
     src/screens/screen_menu.c
     src/screens/screen_cal.c
@@ -39,6 +43,7 @@ target_sources(app PRIVATE
     src/remote/scpi_cmds.c
 )
 target_sources_ifdef(CONFIG_AW2_KEY_TEST app PRIVATE src/screens/screen_boot.c src/screens/screen_diagpage.c)
+target_sources_ifdef(CONFIG_AW2_STOCK_FPGA app PRIVATE src/screens/screen_relaytest.c)
 
 # SCPI parser, vendored (third_party/scpi-parser/README.md). USE_FULL_ERROR_LIST: SYST:ERR? text.
 set(SCPI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/scpi-parser/libscpi)
