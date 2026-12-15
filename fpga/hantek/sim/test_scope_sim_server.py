@@ -30,6 +30,7 @@ def run():
         s = " ".join(str(x) for x in a); print(s); lines.append(s)
 
     sim = ScopeSim(depth=DEPTH)
+    sim.bind(port=0)   # ephemeral: 42001 may be held by a running sim
     port = sim.start_background()
     m = SpiV2Master(port=port)
 

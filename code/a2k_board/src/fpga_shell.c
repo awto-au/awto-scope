@@ -9,6 +9,7 @@
 #include <a2k_board/spi1.h>
 #include <zephyr/shell/shell.h>
 #include "fpga_priv.h"
+#include "a2k/util/hexarg.h"
 
 #if defined(CONFIG_SHELL)
 
@@ -59,9 +60,15 @@ static void hexdump(const struct shell *sh, uint16_t addr, const uint8_t *buf, s
 
 static int cmd_read(const struct shell *sh, size_t argc, char **argv)
 {
-	uint16_t addr = strtoul(argv[1], NULL, 0);
-	size_t n = argc > 2 ? strtoul(argv[2], NULL, 0) : 1;
+	uint32_t addr, n = 1;
 	static uint8_t buf[FPGA_MAX_BURST];
+
+	/* address is hex with or without 0x ("fpga read 1f10"); count is decimal or 0x */
+	if (!a2k_parse_hex(argv[1], 0xFFFF, &addr) ||
+	    (argc > 2 && !a2k_parse_num(argv[2], FPGA_MAX_BURST, &n)) || n == 0) {
+		shell_error(sh, "fpga read: <addr hex> [n 1..%u]", (unsigned int)FPGA_MAX_BURST);
+		return -EINVAL;
+	}
 	int rc = fpga_read(addr, buf, n);
 
 	if (rc) {
@@ -74,12 +81,20 @@ static int cmd_read(const struct shell *sh, size_t argc, char **argv)
 
 static int cmd_write(const struct shell *sh, size_t argc, char **argv)
 {
-	uint16_t addr = strtoul(argv[1], NULL, 0);
+	uint32_t addr, b;
 	uint8_t buf[16];
 	size_t n = MIN(argc - 2, sizeof(buf));
 
+	if (!a2k_parse_hex(argv[1], 0xFFFF, &addr)) {
+		shell_error(sh, "fpga write: <addr hex> <byte hex>...");
+		return -EINVAL;
+	}
 	for (size_t i = 0; i < n; i++) {
-		buf[i] = strtoul(argv[2 + i], NULL, 0);
+		if (!a2k_parse_hex(argv[2 + i], 0xFF, &b)) {
+			shell_error(sh, "fpga write: bad byte '%s' (hex)", argv[2 + i]);
+			return -EINVAL;
+		}
+		buf[i] = b;
 	}
 	int rc = fpga_write(addr, buf, n);
 
@@ -228,8 +243,8 @@ static int cmd_bench(const struct shell *sh, size_t argc, char **argv)
 SHELL_SUBCMD_SET_CREATE(sub_fpga, (fpga));
 SHELL_SUBCMD_ADD((fpga), ping, NULL, "Check aw2_gateware responds on SPI1", cmd_probe, 0, 0);
 SHELL_SUBCMD_ADD((fpga), ident, NULL, "Stock design ident register (REG 0x05)", cmd_ident, 0, 0);
-SHELL_SUBCMD_ADD((fpga), read, NULL, "read <addr> [n]", cmd_read, 2, 1);
-SHELL_SUBCMD_ADD((fpga), write, NULL, "write <addr> <byte>...", cmd_write, 3, 15);
+SHELL_SUBCMD_ADD((fpga), read, NULL, "read <addr hex> [n]", cmd_read, 2, 1);
+SHELL_SUBCMD_ADD((fpga), write, NULL, "write <addr hex> <byte hex>...", cmd_write, 3, 15);
 SHELL_SUBCMD_ADD((fpga), capture, NULL, "capture [level] [n]: arm, wait, print window", cmd_capture, 1, 2);
 SHELL_SUBCMD_ADD((fpga), afe, NULL, "afe <1|2> <mV/div> [ac|dc|gnd] [bw]: set front end", cmd_afe, 3, 2);
 #if defined(CONFIG_AW2_BENCH_LOAD)
