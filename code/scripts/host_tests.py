@@ -70,6 +70,11 @@ def main() -> int:
             else:
                 out(f"{test}: ok")
         out(f"host_tests: {len(TESTS) - fails}/{len(TESTS)} pass")
+        # Structure gate: new violations vs code/scripts/repo_health_baseline.json fail the run.
+        r = subprocess.run([sys.executable, str(Path(__file__).with_name("repo_health.py")), "--check"],
+                           capture_output=True, text=True, timeout=30)
+        out(r.stdout.splitlines()[-1] if r.stdout else "repo_health: no output")
+        fails += r.returncode != 0
     return 1 if fails else 0
 
 
