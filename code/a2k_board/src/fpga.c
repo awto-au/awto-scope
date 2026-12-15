@@ -399,10 +399,10 @@ static int cmd_awg(const struct shell *sh, size_t argc, char **argv)
 	return rc;
 }
 
-/* fpga dbg [pat|nopat]: ADC clock/data and ring-write diagnostics (EFB image, regs 0x1F20..0x1F2E) */
+/* fpga dbg [pat]: ADC clock/data and ring-write diagnostics (EFB image, regs 0x1F20..0x1F2E) */
 static int cmd_dbg(const struct shell *sh, size_t argc, char **argv)
 {
-	uint8_t c0[4], c1[4], adc[2], seen[4], wr[4], z = 0, one = 1, pat = 0;
+	uint8_t c0, c1, seen[2], wr0, wr1, z = 0, one = 1, pat = 0;
 
 	if (argc > 1) {
 		pat = !strcmp(argv[1], "pat") ? 2 : 0;
@@ -412,26 +412,22 @@ static int cmd_dbg(const struct shell *sh, size_t argc, char **argv)
 	if (pat) {
 		rc = rc ?: fpga_write(0x1F2E, &pat, 1);
 	}
-	k_msleep(10); /* >= 1.2M ADC clocks at 125 MHz: any live bit toggles in this window */
-	rc = rc ?: fpga_read(0x1F20, c0, 4);
-	k_msleep(5);
-	rc = rc ?: fpga_read(0x1F20, c1, 4);
-	rc = rc ?: fpga_read(0x1F24, adc, 2);
-	rc = rc ?: fpga_read(0x1F26, seen, 4);
-	rc = rc ?: fpga_read(0x1F2A, wr, 4);
+	k_msleep(10); /* 1.25M ADC clocks: any live bit toggles in this window */
+	rc = rc ?: fpga_read(0x1F20, &c0, 1);
+	rc = rc ?: fpga_read(0x1F28, &wr0, 1);
+	k_msleep(2); /* counter bits 19:12 tick every 32.8 us: ~61 counts in 2 ms */
+	rc = rc ?: fpga_read(0x1F20, &c1, 1);
+	rc = rc ?: fpga_read(0x1F28, &wr1, 1);
+	rc = rc ?: fpga_read(0x1F26, seen, 2);
 	if (rc) {
 		shell_error(sh, "fpga dbg: rc=%d", rc);
 		return rc;
 	}
-	uint32_t n0 = sys_get_le32(c0), n1 = sys_get_le32(c1);
-
-	shell_print(sh, "adc clk : cnt %08x -> %08x (+%u in 5 ms, expect ~625000) %s", n0, n1, n1 - n0,
-		    n1 != n0 ? "RUNNING" : "STOPPED");
-	shell_print(sh, "adc data: A=%02x B=%02x  A ones=%02x zeros=%02x  B ones=%02x zeros=%02x", adc[0], adc[1],
-		    seen[0], seen[1], seen[2], seen[3]);
-	shell_print(sh, "          (bit in both ones and zeros = toggles; ones=00 = stuck low, zeros=00 = stuck high)");
-	shell_print(sh, "ring wr : pair addr %u, committed words %u  (read again: must move while armed, stop when frozen)",
-		    sys_get_le16(&wr[0]), sys_get_le16(&wr[2]));
+	shell_print(sh, "adc clk : cnt[19:12] %02x -> %02x (expect ~+61 per 2 ms, mod 256) %s", c0, c1,
+		    c1 != c0 ? "RUNNING" : "STOPPED");
+	shell_print(sh, "adc data: ch A ones=%02x zeros=%02x (bit in both = toggles; ones=00 stuck low, zeros=00 stuck high)",
+		    seen[0], seen[1]);
+	shell_print(sh, "ring wr : pair addr low byte %02x -> %02x (moves while armed, holds when frozen)", wr0, wr1);
 	shell_print(sh, "test pattern: %s", pat ? "ON (ring gets counter / ~counter instead of ADC)" : "off");
 	return 0;
 }

@@ -54,7 +54,6 @@ class ScopeCapture(Elaboratable):
         self.frozen     = Signal()
         self.wp_trig    = Signal(self.aw)
         self.wr_dbg     = Signal(self.aw)  # pair write address (debug)
-        self.wcnt       = Signal(16)       # committed ring words (debug)
         # frozen-ring readback, per sample: synchronous in rd_domain (EBR has independent
         # port clocks); rd_data is valid after the edge that samples rd_addr
         self.rd_addr    = Signal(self.aw)
@@ -145,8 +144,6 @@ class ScopeCapture(Elaboratable):
                     m.d.sync += [wd[16:24].eq(a2), wd[24:32].eq(b2), he[2].eq(en_a), he[3].eq(en_b)]
                 with m.Else():
                     m.d.sync += [wd[0:8].eq(a2), wd[8:16].eq(b2), he[0].eq(en_a), he[1].eq(en_b)]
-            with m.If(odd_done | (self.frozen & (he != 0))):
-                m.d.sync += self.wcnt.eq(self.wcnt + 1)
             with m.If(odd_done):
                 # a new even pair may land on this edge: keep its enables
                 m.d.sync += [cw.eq(wd), cadr.eq(wadr), cen.eq(he), hc.eq(2), he[2:].eq(0),
