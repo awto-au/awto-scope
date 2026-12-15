@@ -31,7 +31,7 @@ pad = 3
 digits_pad = 1
 strips = 16
 
-# ---- combined-screen branch (not linked here; identical output to that branch's files) ----
+# ---- combined screen band digits ----
 [[font]]
 name = "font_dmm_band"
 ttf = "NotoSans-CondensedBold.ttf"
@@ -45,25 +45,9 @@ digits_pad = 1
 strips = 20
 diag = false
 
-[[font]]
-name = "font_dmm_unit"
-ttf = "NotoSans-CondensedBold.ttf"
-out = "src/screens/font_dmm_unit.c"
-size = 28
-format = "a2"
-chars = "%AFHMOVhkmnuz"
-diag = false
 
-# ---- shipped small text (screen_dmm.c) ----
-[[font]]
-name = "font_dmm_small"
-ttf = "NotoSans-Bold.ttf"
-out = "src/screens/font_dmm_small.c"
-size = 16
-format = "a2"
-chars = " %-./0123456789:ABCDEFHIKLMNOPRSTUVXYabcdefghiklmnoprstuvwxyz"
 
-# ---- proposed set (awto-2000#159): status 12, body 16, units 28 ----
+# ---- text set (awto-2000#159): status 12, body 16, units 28 ----
 [[font]]
 name = "aw_s12"
 licence = "OFL-1.1"
@@ -76,6 +60,12 @@ extra = "Ωµ°±"
 syms = ["dc", "ac", "diode", "cont"]
 strings_from = ["src/screens/screen_*.c"]
 sample = "CH1 500mV 1.0ms 10kΩ 25°C"
+alias = [
+  { macro = "LV_SYMBOL_UP",    as = "U+F077", cp = "U+25B2", ttf = "NotoSansSymbols2-Regular.ttf" },
+  { macro = "LV_SYMBOL_DOWN",  as = "U+F078", cp = "U+25BC", ttf = "NotoSansSymbols2-Regular.ttf" },
+  { macro = "LV_SYMBOL_PLAY",  as = "U+F04B", cp = "U+25B6", ttf = "NotoSansSymbols2-Regular.ttf" },
+  { macro = "LV_SYMBOL_PAUSE", as = "U+F04C", cp = "U+23F8", ttf = "NotoSansSymbols2-Regular.ttf" },
+]
 
 [[font]]
 name = "aw_b16"

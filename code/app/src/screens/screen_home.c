@@ -7,6 +7,7 @@
 #include "a2k_board/dmm.h"
 #include "a2k_board/fpga.h"
 #include "a2k_board/unit_id.h"
+#include "screens/dmm_text.h"
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
@@ -29,13 +30,14 @@ static char (*s_val)[VAL_LEN];   /* heap-allocated while the screen is open */
 static lv_obj_t *s_scr, *s_vlbl[N_ROWS];
 static int64_t s_next;
 
-/* Diag: bitmap fixed-width unscii_8 throughout (Dan, 2026-12-14); unscii_16 is 16 px wide. */
+/* Diag: aw_s12 rows and log; line_space -4 packs its 17 px line to 13 px */
 #if defined(CONFIG_AW2_STOCK_FPGA)
-#define ROW_FONT (&lv_font_unscii_8)
-#define VAL_X    (9 * 8)   /* 8-char names + a space */
-#define ROW_H    10
+#define ROW_FONT (&aw_s12)
+#define VAL_X    64
+#define ROW_H    13
+#define LOG_LINE_H 13
 #else
-#define ROW_FONT LV_FONT_DEFAULT
+#define ROW_FONT (&aw_b16)
 #define VAL_X    96
 #define ROW_H    17
 #endif
@@ -60,7 +62,7 @@ static const struct {
 #define N_FBITS ARRAY_SIZE(s_fbits)
 #define N_TAGS  (N_PINS + N_FBITS + 1)   /* + status byte */
 #define PER_ROW 6
-#define TAG_H   12
+#define TAG_H   14
 static lv_obj_t *s_tag[N_TAGS], *s_log;
 static lv_style_t st_tag, st_on, st_off, st_unk;
 static char s_fpga_tag[12];
@@ -83,7 +85,7 @@ static void styles_init(void)
 	lv_style_set_bg_opa(&st_tag, LV_OPA_COVER);
 	lv_style_set_radius(&st_tag, 2);
 	lv_style_set_pad_left(&st_tag, 2);
-	lv_style_set_text_font(&st_tag, &lv_font_unscii_8);
+	lv_style_set_text_font(&st_tag, &aw_s12);
 	lv_style_init(&st_on);
 	lv_style_set_bg_color(&st_on, lv_color_make(0x20, 0xC0, 0x40));
 	lv_style_set_text_color(&st_on, lv_color_black());
@@ -125,13 +127,14 @@ static int diag_build(lv_obj_t *scr)
 static void diag_log_build(lv_obj_t *scr, int y)
 {
 	s_log = lv_label_create(scr);
-	lv_obj_set_style_text_font(s_log, &lv_font_unscii_8, LV_PART_MAIN);
+	lv_obj_set_style_text_font(s_log, &aw_s12, LV_PART_MAIN);
+	lv_obj_set_style_text_line_space(s_log, LOG_LINE_H - 17, LV_PART_MAIN);
 	lv_obj_set_style_text_color(s_log, lv_color_white(), LV_PART_MAIN);
 	lv_obj_set_pos(s_log, 0, y);
 	lv_obj_set_size(s_log, LV_HOR_RES, LV_VER_RES - y);
 	lv_label_set_long_mode(s_log, LV_LABEL_LONG_CLIP);
 	lv_label_set_text_static(s_log, "");
-	s_log_lines = (LV_VER_RES - y) / 8;   /* unscii_8: 8 px per line */
+	s_log_lines = (LV_VER_RES - y) / LOG_LINE_H;
 	s_seq = 0;
 }
 
@@ -174,7 +177,7 @@ static void fill_values(void)
 	char dmm[24];
 
 	if (dmm_reading_get(&r, &seq) == 0) {
-		dmm_reading_format(&r, dmm, sizeof(dmm));
+		dmm_reading_text(&r, dmm, sizeof(dmm));
 		snprintf(s_val[R_DMM], VAL_LEN, "%s", dmm);
 	} else {
 		snprintf(s_val[R_DMM], VAL_LEN, "-- (no meter frames)");
@@ -208,10 +211,10 @@ static void fill_values(void)
 	uint32_t s = k_uptime_seconds();
 
 	if (brc == 0) {
-		snprintf(s_val[R_MCU], VAL_LEN, "%dC %d.%02dV up %u:%02u:%02u", bi.temp_c10 / 10,
+		snprintf(s_val[R_MCU], VAL_LEN, "%d\xc2\xb0" "C %d.%02dV up %u:%02u:%02u", bi.temp_c10 / 10,
 			 bi.vdda_mv / 1000, bi.vdda_mv % 1000 / 10, s / 3600, s / 60 % 60, s % 60);
 	} else {
-		snprintf(s_val[R_MCU], VAL_LEN, "--C  up %u:%02u:%02u", s / 3600, s / 60 % 60, s % 60);
+		snprintf(s_val[R_MCU], VAL_LEN, "--\xc2\xb0" "C  up %u:%02u:%02u", s / 3600, s / 60 % 60, s % 60);
 	}
 	for (int i = 0; i < N_ROWS; i++) {
 		lv_label_set_text_static(s_vlbl[i], s_val[i]);

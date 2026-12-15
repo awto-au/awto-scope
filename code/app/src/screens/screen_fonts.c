@@ -12,29 +12,10 @@
 #include <lvgl.h>
 
 #define TIME_RUNS 20   /* enough to average out the one-off cache/alloc cost, short enough to be unnoticed */
-#define N_BUILTIN 2
 
 static lv_obj_t *s_scr, *s_body, *s_sample, *s_note;
 static int s_page;
 static uint32_t s_us;
-
-static const lv_font_t *const s_builtin[N_BUILTIN] = { &lv_font_unscii_8, &lv_font_montserrat_14 };
-static const char *const s_builtin_name[N_BUILTIN] = { "lv_unscii_8", "lv_montserrat_14" };
-
-/* LVGL-built fonts: bitmap + glyph table estimate (kerning/cmap excluded) */
-static uint32_t builtin_bytes(const lv_font_t *f, unsigned int *bpp)
-{
-	const lv_font_fmt_txt_dsc_t *d = f->dsc;
-	uint32_t n = 0;
-
-	for (unsigned int i = 0; i < d->cmap_num; i++) {
-		n += d->cmaps[i].list_length ? d->cmaps[i].list_length : d->cmaps[i].range_length;
-	}
-	const lv_font_fmt_txt_glyph_dsc_t *g = &d->glyph_dsc[n];
-
-	*bpp = d->bpp;
-	return g->bitmap_index + (g->box_w * g->box_h * d->bpp + 7) / 8 + (n + 1) * sizeof(*g);
-}
 
 static void table_text(char *o, size_t n)
 {
@@ -45,14 +26,7 @@ static void table_text(char *o, size_t n)
 
 		k += snprintf(o + k, n - k, "%u %-15s %3u %3u %7u\n", i + 1, f->name, f->px, f->bpp, f->flash);
 	}
-	for (int i = 0; i < N_BUILTIN && k < n; i++) {
-		unsigned int bpp;
-		uint32_t b = builtin_bytes(s_builtin[i], &bpp);
-
-		k += snprintf(o + k, n - k, "- %-15s %3d %3u %6u~\n", s_builtin_name[i],
-			      (int)lv_font_get_line_height(s_builtin[i]), bpp, b);
-	}
-	snprintf(o + k, n - k, "\nLEFT/RIGHT page, ENTER back\n~ bitmap+glyph table only");
+	snprintf(o + k, n - k, "\nLEFT/RIGHT page, ENTER back");
 }
 
 static void show(void)
@@ -84,7 +58,7 @@ static void show(void)
 		}
 		lv_label_set_text(s_note, buf);
 	} else {
-		lv_label_set_text(s_note, "strip font: drawn by screen_dmm.c");
+		lv_label_set_text(s_note, "strip font: drawn by screen_dmm.c, screen_combined.c");
 	}
 }
 
@@ -117,9 +91,9 @@ static void fonts_enter(void *ctx)
 	lv_obj_remove_flag(s_scr, LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_set_style_pad_all(s_scr, 0, LV_PART_MAIN);
 	lv_obj_set_style_border_width(s_scr, 0, LV_PART_MAIN);
-	s_body = mk(s_scr, &lv_font_unscii_8, 4);
-	s_sample = mk(s_scr, &lv_font_unscii_8, 40);
-	s_note = mk(s_scr, &lv_font_unscii_8, 200);
+	s_body = mk(s_scr, &aw_s12, 4);
+	s_sample = mk(s_scr, &aw_s12, 40);
+	s_note = mk(s_scr, &aw_s12, 200);
 	s_page = 0;
 	s_us = 0;
 	show();

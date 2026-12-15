@@ -19,6 +19,8 @@ find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
 project(a2k_app VERSION 0.1 LANGUAGES C)
 
 target_include_directories(app PRIVATE src)
+# lv_conf includes aw_lv_font.h (default font), so the LVGL module needs this path too
+zephyr_include_directories(src/fonts)
 
 target_sources(app PRIVATE
     src/main.c
@@ -31,9 +33,7 @@ target_sources(app PRIVATE
     src/screens/screen_dmm.c
     src/screens/font_dmm_pos.c
     src/screens/font_dmm_neg.c
-    src/screens/font_dmm_small.c
     src/screens/font_dmm_band.c
-    src/screens/font_dmm_unit.c
     src/screens/screen_combined.c
     src/screens/grid_cell.c
     src/screens/screen_awg.c
@@ -42,9 +42,9 @@ target_sources(app PRIVATE
     src/remote/scpi_port.c
     src/remote/scpi_cmds.c
 )
+target_sources(app PRIVATE src/fonts/aw_s12.c src/fonts/aw_b16.c src/fonts/aw_u28.c)
 target_sources_ifdef(CONFIG_AW2_KEY_TEST app PRIVATE src/screens/screen_boot.c src/screens/screen_diagpage.c
     src/screens/screen_fonts.c src/fonts/aw_rfont.c src/fonts/aw_fonts_gen.c
-    src/fonts/aw_s12.c src/fonts/aw_b16.c src/fonts/aw_u28.c
     src/fonts/aw_u28_565.c src/fonts/aw_b16_565.c)
 
 # SCPI parser, vendored (third_party/scpi-parser/README.md). USE_FULL_ERROR_LIST: SYST:ERR? text.

@@ -10,6 +10,7 @@
 #include "a2k/dsp/measure.h"
 #include "a2k/dsp/scale.h"
 #include "a2k_board/dmm.h"
+#include "screens/dmm_text.h"
 #include "a2k_board/fpga.h"
 #include "a2k_board/unit_id.h"
 #include "scope_acq.h"
@@ -55,7 +56,6 @@
 #define C_RED_TX lv_color_make(0xFF, 0xC8, 0xC8)
 
 LV_FONT_DECLARE(font_dmm_band);
-LV_FONT_DECLARE(font_dmm_unit);   /* Noto Condensed Bold 28, unit characters only */
 extern const lv_image_dsc_t grid_cell;
 extern const char font_dmm_band_chars[];
 extern const uint8_t font_dmm_band_strips;
@@ -163,7 +163,7 @@ static lv_obj_t *line(lv_obj_t *p, lv_point_precise_t *pts, int n, lv_color_t c)
 static lv_obj_t *marker(const char *name, lv_color_t c)
 {
 	lv_obj_t *m = rect(s_scr, 0, 0, 10, 12, c);
-	lv_obj_t *l = label(m, &lv_font_montserrat_14, lv_color_black(), 2, 0);
+	lv_obj_t *l = label(m, &aw_s12, lv_color_black(), 2, 0);
 
 	lv_label_set_text_static(l, name);
 	lv_obj_set_hidden(m, true);
@@ -303,22 +303,22 @@ void screen_combined_enter(void *ctx)
 	/* status bar */
 	rect(s_scr, 0, 0, SCR_W, BAR_H, C_BAR);
 	rect(s_scr, 0, BAR_H, SCR_W, 2, C_SEP);
-	s_vdiv1 = label(s_scr, &lv_font_montserrat_14, C_CH1, 4, 1);
-	s_vdiv2 = label(s_scr, &lv_font_montserrat_14, C_CH2, 68, 1);
-	s_tb = label(s_scr, &lv_font_montserrat_14, lv_color_white(), 112, 1);
-	s_tinfo = label(s_scr, &lv_font_montserrat_14, C_TRIG, 202, 1);
-	s_run = label(s_scr, &lv_font_montserrat_14, C_CH2, 258, 1);
+	s_vdiv1 = label(s_scr, &aw_s12, C_CH1, 4, 1);
+	s_vdiv2 = label(s_scr, &aw_s12, C_CH2, 68, 1);
+	s_tb = label(s_scr, &aw_s12, lv_color_white(), 112, 1);
+	s_tinfo = label(s_scr, &aw_s12, C_TRIG, 202, 1);
+	s_run = label(s_scr, &aw_s12, C_CH2, 258, 1);
 
 	/* DMM band */
 	s_band = rect(s_scr, 0, BAND_Y, SCR_W, BAND_H, C_BG);
-	s_tag1 = label(s_scr, &lv_font_montserrat_14, C_DIM, 6, BAND_Y + 2);
-	s_tag2 = label(s_scr, &lv_font_montserrat_14, C_DIM, 6, BAND_Y + 15);
-	s_tag3 = label(s_scr, &lv_font_montserrat_14, C_DIM, 6, BAND_Y + 31);
+	s_tag1 = label(s_scr, &aw_s12, C_DIM, 6, BAND_Y + 2);
+	s_tag2 = label(s_scr, &aw_s12, C_DIM, 6, BAND_Y + 15);
+	s_tag3 = label(s_scr, &aw_s12, C_DIM, 6, BAND_Y + 31);
 	lv_label_set_text_static(s_tag1, "DMM");
 	for (int i = 0; i < VAL_CH; i++) {
 		s_ch[i] = label(s_scr, &font_dmm_band, lv_color_white(), 0, DIGIT_Y);
 	}
-	s_unit = label(s_scr, &font_dmm_unit, lv_color_white(), UNIT_X, BAND_Y - 5);
+	s_unit = label(s_scr, &aw_u28, lv_color_white(), UNIT_X, BAND_Y - 5);
 	rect(s_scr, 0, BAND_Y + BAND_H, SCR_W, 1, C_SEP);
 
 	/* shared graticule */
@@ -349,7 +349,7 @@ void screen_combined_enter(void *ctx)
 	s_trace_awg = line(s_grat, s_apts, AWG_PTS, C_AWG);
 	lv_obj_set_hidden(s_trace_awg, true);
 #endif
-	s_trig = label(s_grat, &lv_font_montserrat_14, C_TRIG, 2, 0);
+	s_trig = label(s_grat, &aw_s12, C_TRIG, 2, 0);
 	lv_label_set_text_static(s_trig, "T");
 	s_mk1 = marker("1", C_CH1);
 	s_mkA = marker("A", C_AWG);
@@ -359,7 +359,7 @@ void screen_combined_enter(void *ctx)
 	rect(s_scr, 0, MEAS_Y - 2, SCR_W, 2, C_SEP);
 	rect(s_scr, 0, MEAS_Y, SCR_W, SCR_H - MEAS_Y, C_BAR);
 	for (int i = 0; i < 3; i++) {
-		s_meas[i] = label(s_scr, &lv_font_montserrat_14, i == 0 ? C_CH1 : i == 1 ? C_CH2 : C_AWG,
+		s_meas[i] = label(s_scr, &aw_s12, i == 0 ? C_CH1 : i == 1 ? C_CH2 : C_AWG,
 				  4 + i * COL_W, MEAS_Y - 2);
 		lv_obj_set_width(s_meas[i], COL_W);
 		lv_label_set_long_mode(s_meas[i], LV_LABEL_LONG_CLIP);
@@ -485,11 +485,6 @@ static void put_value(const char *t)
 	}
 }
 
-static const char *prefix(int8_t e)
-{
-	return e == -9 ? "n" : e == -6 ? "u" : e == -3 ? "m" : e == 3 ? "k" : e == 6 ? "M" : "";
-}
-
 static void render_dmm(void)
 {
 	struct dmm_reading r;
@@ -534,11 +529,10 @@ static void render_dmm(void)
 		snprintf(t, sizeof(t), "%d", (int)c);
 		put_value(t);
 	}
-	snprintf(u, sizeof(u), "%s%s", prefix(r.prefix_exp10),
-		 r.unit == DMM_UNIT_OHM ? "Ohm" : dmm_unit_name(r.unit));
+	dmm_unit_text(&r, u, sizeof(u));
 	set_text(s_unit, u);
-	snprintf(t, sizeof(t), "%s%s", (r.flags & BIT(0)) ? "AC " : (r.flags & BIT(1)) ? "DC " : "",
-		 r.unit == DMM_UNIT_OHM ? "Ohm" : dmm_unit_name(r.unit));
+	snprintf(t, sizeof(t), "%s%s", (r.flags & BIT(0)) ? AW_SYM_AC " " : (r.flags & BIT(1)) ? AW_SYM_DC " " : "",
+		 dmm_unit_sym(r.unit));
 	set_text(s_tag2, t);
 	set_text(s_tag3, (r.flags & BIT(2)) ? "AUTO" : "");
 }
