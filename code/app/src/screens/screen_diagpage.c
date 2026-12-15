@@ -2,6 +2,7 @@
  * aw2_gateware (awto-2000#247). Plain unscii_8 labels, 4 rows each; only changed blocks redraw. */
 #include "screens/screen_diagpage.h"
 #include "screens/keys.h"
+#include "screens/screen_fonts.h"
 #include "a2k/ui/screen_mgr.h"
 #include "a2k_board/diag_log.h"
 #include "a2k_board/fpga.h"
@@ -449,6 +450,7 @@ static void diagpage_key(void *ctx, uint8_t key)
 	switch (key) {
 	case KEY_F1:    s_page = 0; break;
 	case KEY_F2:    s_page = AW2_FIRST; break;
+	case KEY_F3:    a2k_screen_set_root(&screen_fonts_ops, NULL); return;   /* Fonts page */
 	case KEY_LEFT:
 	case KEY_UP:    s_page = (s_page + N_PAGES - 1) % N_PAGES; break;
 	case KEY_RIGHT:
