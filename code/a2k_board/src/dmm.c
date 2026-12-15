@@ -574,9 +574,27 @@ static int cmd_dcv(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+/* dmm func [n]: list functions, or select one (same path as the DMM screen, guard included) */
+static int cmd_func(const struct shell *sh, size_t argc, char **argv)
+{
+	if (argc == 2) {
+		int rc = dmm_func_set((enum dmm_func)strtoul(argv[1], NULL, 10));
+
+		if (rc) {
+			shell_error(sh, "dmm func %s: %d", argv[1], rc);
+			return rc;
+		}
+	}
+	for (int f = 0; f < DMM_FN_COUNT; f++) {
+		shell_print(sh, "%c %d %s", f == dmm_func_get() ? '*' : ' ', f, dmm_func_name(f));
+	}
+	return 0;
+}
+
 SHELL_STATIC_SUBCMD_SET_CREATE(sub_dmm,
 	SHELL_CMD_ARG(sr, NULL, "sr [<1|2> <hex>]: show/write 74HC595 register", cmd_sr, 1, 2),
 	SHELL_CMD(dcv, NULL, "select DC volts (stock fw_dmm_range_set)", cmd_dcv),
+	SHELL_CMD_ARG(func, NULL, "func [n dec]: list or select a DMM function", cmd_func, 1, 1),
 	SHELL_SUBCMD_SET_END);
 #define DMM_SUB &sub_dmm
 #else

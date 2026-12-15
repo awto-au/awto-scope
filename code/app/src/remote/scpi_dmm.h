@@ -1,0 +1,14 @@
+#ifndef REMOTE_SCPI_DMM_H
+#define REMOTE_SCPI_DMM_H
+
+#include <scpi/scpi.h>
+
+#ifndef SCPI_ERROR_DATA_CORRUPT
+#define SCPI_ERROR_DATA_CORRUPT (-230)
+#endif
+
+scpi_result_t scpi_dmm_func(scpi_t *ctx);
+scpi_result_t scpi_dmm_func_q(scpi_t *ctx);
+scpi_result_t scpi_dmm_meas_q(scpi_t *ctx);
+
+#endif

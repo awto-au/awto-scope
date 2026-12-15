@@ -1,6 +1,7 @@
 /* SCPI command tree: IEEE 488.2 common commands + a Rigol DS1000Z subset.
  * Command list and units: docs/hantek/scpi.md. */
 #include "remote/scpi_port.h"
+#include "remote/scpi_dmm.h"
 
 #include <math.h>
 #include <string.h>
@@ -508,5 +509,10 @@ const scpi_command_t scpi_cmds[] = {
 	{ .pattern = "WAVeform:PREamble?", .callback = wav_preamble_q },
 	{ .pattern = "WAVeform:DATA?", .callback = wav_data_q },
 	{ .pattern = "MEASure:ITEM?", .callback = meas_item_q },
+#if defined(CONFIG_AW2_DMM)
+	{ .pattern = "DMM:FUNCtion", .callback = scpi_dmm_func },
+	{ .pattern = "DMM:FUNCtion?", .callback = scpi_dmm_func_q },
+	{ .pattern = "DMM:MEASure?", .callback = scpi_dmm_meas_q },
+#endif
 	SCPI_CMD_LIST_END
 };

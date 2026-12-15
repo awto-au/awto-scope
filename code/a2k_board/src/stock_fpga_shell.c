@@ -245,16 +245,20 @@ static int cmd_cap(const struct shell *sh, size_t argc, char **argv)
 	return rc;
 }
 
-/* stock awgsine [amp]: stock fw_awg_mode_enable order: REG1c amplitude (LE, 0x6665 = 2 V),
- * REG1e DC offset (0x7fff = 0 V; unset it wraps the sine into a square), full-scale table
- * (BE int16, negated), REG02 bit6. No REG02 shadow here: we write 0x40 (stock RMWs it). */
+/* stock awgsine [amp] [hz]: stock fw_awg_mode_enable order: REG1c amplitude (LE, 0x6665 = 2 V),
+ * REG1e offset (0x7fff = 0 V), REG18 DDS word (LE, Hz * 2^32 / 250 MHz, fw_fpga_awg_freq),
+ * full-scale table (BE int16, negated), REG02 bit6 (stock RMWs it; we write 0x40). */
+#define AWG_DDS_HZ 250000000ULL
 static int cmd_awgsine(const struct shell *sh, size_t argc, char **argv)
 {
 	diag_log_show();
-	uint16_t amp = argc > 1 ? strtoul(argv[1], NULL, 0) : 0x6665;
+	uint16_t amp = argc > 1 ? strtoul(argv[1], NULL, 16) : 0x6665;
+	uint32_t hz = argc > 2 ? strtoul(argv[2], NULL, 10) : 1000;
+	uint32_t word = (uint32_t)((((uint64_t)hz << 32) + AWG_DDS_HZ / 2) / AWG_DDS_HZ);
 	static uint8_t buf[2 + 2 * AWG_PTS];
 	const uint8_t amp_le[2] = { amp & 0xff, amp >> 8 };
 	const uint8_t off_le[2] = { 0xff, 0x7f };
+	const uint8_t freq_le[4] = { word, word >> 8, word >> 16, word >> 24 };
 	const uint8_t en = 0x40;
 
 	buf[0] = ST_AWG;
@@ -269,11 +273,12 @@ static int cmd_awgsine(const struct shell *sh, size_t argc, char **argv)
 	int rc = sfpga_write(0x1c, amp_le, 2);
 
 	rc = rc ?: sfpga_write(0x1e, off_le, 2);
+	rc = rc ?: sfpga_write(0x18, freq_le, 4);
 	rc = rc ?: sfpga_xfer(buf, sizeof(buf), 0);
 	rc = rc ?: sfpga_write(0x02, &en, 1);
 	k_mutex_unlock(&sfpga_lock);
-	OUT(sh, "awg sine: REG1c=0x%04x REG1e=0x7fff table %d pts, REG02=0x40 rc=%d (freq: stock wr 0x18)",
-		    amp, AWG_PTS, rc);
+	OUT(sh, "awg sine: REG1c=0x%04x REG1e=0x7fff REG18=0x%08x (%u Hz) table %d pts, REG02=0x40 rc=%d",
+		    amp, word, hz, AWG_PTS, rc);
 	return rc;
 }
 
@@ -299,7 +304,7 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sub_stock,
 	SHELL_CMD_ARG(status, NULL, "status [count] [ms]", cmd_status, 1, 2),
 	SHELL_CMD_ARG(burst, NULL, "burst <addr> <n> [8] [x]: ring read; x = all bytes", cmd_burst, 3, 2),
 	SHELL_CMD_ARG(cap, NULL, "cap [div] [tbl] [n]: set rate, arm, wait, read", cmd_cap, 1, 3),
-	SHELL_CMD_ARG(awgsine, NULL, "awgsine [amp]: REG1c amp (0x6665=2 V), REG1e 0 V, sine table, AWG on", cmd_awgsine, 1, 1),
+	SHELL_CMD_ARG(awgsine, NULL, "awgsine [amp hex] [hz dec]: REG1c amp (6665=2 V), REG1e 0 V, REG18 freq (1000), sine, on", cmd_awgsine, 1, 2),
 	SHELL_CMD_ARG(dummy, NULL, "dummy <ff|00>: read dummy byte", cmd_dummy, 2, 0),
 	SHELL_SUBCMD_SET_END);
 SHELL_CMD_REGISTER(stock, &sub_stock, "Hantek V07 FPGA design, stock SPI protocol (awto-2000#237)", NULL);
