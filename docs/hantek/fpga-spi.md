@@ -340,12 +340,12 @@ After calibration: `corrected = clamp(raw − zero_offset − 0x80, 0, 0xFF)`
 |---------|-------|----------|-----------|
 | 0x00 | 1 | CH1 AFE range/coupling/relay | 62,63,64 → U1 → relays |
 | 0x01 | 1 | CH2 AFE range/coupling/relay | 8,9,10 → U7 → relays |
-| 0x02 | 1 | Trigger mode + AWG enable | internal only |
+| 0x02 | 1 | Trigger mode + AWG enable | bit6 gates DAC_CLK (54) in V07 (decode); the amp enable is pin 61, not driven by this bit in aw2 |
 | 0x03 | 3 | Trigger hysteresis lo/ctr/hi | internal only |
 | 0x06 | 2 | Post-trigger sample count (bench; stock feeds it from the trigger cursor) | internal only |
 | 0x08 | 2 | Post-trigger sample count, CH2 path | internal only |
-| 0x0a | 2 | CH1 vertical offset DAC | **unknown — CIB arc bug** |
-| 0x0c | 2 | CH2 vertical offset DAC | **unknown — CIB arc bug** |
+| 0x0a | 2 | CH1 vertical offset DAC | V07 pad unknown (CIB arc bug); aw2 drives a PWM on **pin 3** that moves the CH1 ADC code (bench, awto-2000#257) |
+| 0x0c | 2 | CH2 vertical offset DAC | V07 pad unknown; aw2 drives pin 2 (conflicts with XTAL_FB below, open: awto-2000#27) |
 | 0x0e | 1 | Timebase mode / channel select | internal (gates ENCA/ENCB) |
 | 0x0f | 4 | Sample divisor: rate = 500 MHz/(arm+1)/(div+1) | internal counter |
 | 0x17 | 1 | Trigger edge (bit0, unconfirmed on bench) + bit1 (blocks trigger) | internal only |
@@ -409,8 +409,9 @@ ENCA/ENCB are 180° out of phase at 125 MHz. Per channel the bench gets 125 MS/s
 | 37,39,40,41 | DAC_D1,D3,D4,D5 | pins 11,9,8,7 | inferred |
 | 45,51,52 | DAC_D8,D9,D10 | pins 4,3,2 | inferred |
 | 53 | DAC_D11 (MSB) | pin 1 | confirmed |
-| 54 | DAC_CLK | pin 28 | confirmed (net = PLL CLKOS = 125 MHz) |
-| 35 | DAC_PD | pin 15 | inferred (CIB arc bug) |
+| 54 | DAC_CLK | pin 28 | confirmed pad; rate open: V07 decode shows an ODDR on CLKOS3 250 MHz gated by REG 0x02 bit6, aw2 runs 125 MHz always on |
+| 35 | DAC_PD | pin 15 | **bench-confirmed** (aw2: high = DAC off, output 0.064 V; awto-2000#257) |
+| 61 | AWG_AMP_EN# | output amp after the DAC | **bench-confirmed, active low** (high or undriven = amp off, output 0–0.98 V; low or a clock = ±2.7 V; awto-2000#257) |
 
 ### AFE Shift Registers (74HC595)
 
@@ -424,6 +425,7 @@ ENCA/ENCB are 180° out of phase at 125 MHz. Per channel the bench gets 125 MS/s
 | 10 | U7_STCP? | U7 pin 12 | inferred |
 
 U1 and U7 are NOT daisy-chained.
+- **Open (awto-2000#275):** with aw2 driving these pads, V/div and DC coupling have no effect (CH1 acts AC-coupled, gain ~5x low). V07 drives the same front end correctly. 595 OE/MR pads, if FPGA-driven, are not in this table.
 
 ### Unknown / Unresolved Pins
 
@@ -432,11 +434,12 @@ Full fabric-trace verdicts (FF drivers, clock domains, cone-size fingerprints) l
 
 | FPGA Pin | Verdict (see datapath doc) |
 |----------|----------------------------|
-| 60 | DAC-A-domain fabric output; leading reading = **AWG output-amp enable/mute** (REG 0x02 bit6 `AWG_ENABLE`). NOT a DAC data bit. Board trace needed. |
-| 99 | DAC-B-phase fabric output — a *different* signal from pin60. Board trace needed. |
-| 61 | **Clock-output tap** on the shared 125 MHz PLL clock net (fans out to DAC_CLK/DAC_PD/ADC_ENCB) — a deliberate fanout, not a short. Confirm which board net it clocks. |
-| 3 | Small status/control output (tiny fan-in cone), not datapath. |
-| 4 | Edge-CIB orphan (grouped with DAC_D6/D7, U7_DS) — decoder tooling gap (pluribus#29 item 3), not a design fact. |
+| 60 | DAC-A-domain output, fed from AWG EBR DO2 via a 250 MHz register (decode). **Not the amp enable**: high/low has no effect on the AWG output (bench). Role open. |
+| 99 | REG 0x0e bit5 (FAST CH2) per decode. No effect on the AWG (bench); scope effect untested. |
+| 4 | REG 0x0e bit4 (FAST CH1) per decode. Same status as pin 99. |
+| 3 | V07: `~spi_ser_ce` (decode). aw2 uses it as the CH1 offset PWM and it moves the CH1 ADC code (bench). Board net untraced. |
+| 2 | Listed above as XTAL_FB, but aw2 drives a CH2 offset PWM here. Continuity check open (awto-2000#27). |
+| 61 | Resolved: AWG amp enable, active low (DAC table above). |
 
 ### EBR Block RAM
 
