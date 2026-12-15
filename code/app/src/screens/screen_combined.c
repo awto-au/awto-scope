@@ -534,7 +534,9 @@ static void render_dmm(void)
 	snprintf(t, sizeof(t), "%s%s", (r.flags & BIT(0)) ? AW_SYM_AC " " : (r.flags & BIT(1)) ? AW_SYM_DC " " : "",
 		 dmm_unit_sym(r.unit));
 	set_text(s_tag2, t);
-	set_text(s_tag3, (r.flags & BIT(2)) ? "AUTO" : "");
+	snprintf(t, sizeof(t), "%s%s%s", (r.flags & BIT(2)) ? "AUTO " : "", (r.flags & BIT(3)) ? AW_SYM_DIODE : "",
+		 (r.flags & BIT(4)) ? AW_SYM_CONT : "");
+	set_text(s_tag3, t);
 }
 
 static void show_meas(void)

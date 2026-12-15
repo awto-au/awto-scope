@@ -267,6 +267,10 @@ def render(spec: Spec, base: Path):
         g = Glyph(cp, adv, x1 - x0, y1 - y0, ox, ascent - y1, px, ch)
         glyphs.append(g)
         cells[cp] = (img, bbox, g)
+    if cells:  # line box from the ink actually used, not the TTF's ascent+descent
+        up = max(ascent - bb[1] for _, bb, _ in cells.values())
+        dn = max(0, max(bb[3] - ascent for _, bb, _ in cells.values()))
+        line_h, descent = up + dn, dn
     meta = dict(line_h=line_h, descent=descent, ttf=ttf)
     if spec.strips:
         glyphs, meta = to_strips(spec, glyphs, cells, meta)

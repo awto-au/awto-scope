@@ -102,8 +102,8 @@ static const aw_rfont_t rfont = {.glyphs = glyphs, .n = 23};
 const lv_font_t aw_u28_565 = {
     .get_glyph_dsc = aw_rfont_get_glyph_dsc,
     .get_glyph_bitmap = aw_rfont_get_glyph_bitmap,
-    .line_height = 39,
-    .base_line = 9,
+    .line_height = 30,
+    .base_line = 7,
     .subpx = LV_FONT_SUBPX_NONE,
     .static_bitmap = 1,
     .dsc = &rfont,

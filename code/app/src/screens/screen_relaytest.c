@@ -68,7 +68,7 @@ static void run_step(void)
 
 static void finish(void)
 {
-	static const char c[] = { '-', 'Y', 'n' };
+	static const char c[] = { '-', '1', '0' }  /* digits: tabular width in aw_s12 */;
 
 	s_phase = P_DONE;
 	s_dirty = true;
@@ -107,10 +107,10 @@ static void draw(void)
 
 	s_dirty = false;
 	if (s_phase == P_DONE) {
-		static const char c[] = { '-', 'Y', 'n' };
+		static const char c[] = { '-', '1', '0' }  /* digits: tabular width in aw_s12 */;
 
-		lv_obj_set_style_text_font(s_lbl, &lv_font_unscii_8, LV_PART_MAIN);
-		n = snprintf(t, sizeof(t), "Relay test summary (Y = click)\n\nbit   7 6 5 4 3 2 1 0\n");
+		lv_obj_set_style_text_font(s_lbl, &aw_s12, LV_PART_MAIN);
+		n = snprintf(t, sizeof(t), "Relay test summary (1 = click, 0 = none)\n\nbit   7 6 5 4 3 2 1 0\n");
 		for (int ch = 0; ch < 2; ch++) {
 			n += snprintf(t + n, sizeof(t) - n, "CH%d   ", ch + 1);
 			for (int b = BITS - 1; b >= 0; b--) {

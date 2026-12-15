@@ -30,7 +30,7 @@ static char (*s_val)[VAL_LEN];   /* heap-allocated while the screen is open */
 static lv_obj_t *s_scr, *s_vlbl[N_ROWS];
 static int64_t s_next;
 
-/* Diag: aw_s12 rows and log; line_space -4 packs its 17 px line to 13 px */
+/* Diag: aw_s12 rows and log; negative line_space packs its line to 13 px */
 #if defined(CONFIG_AW2_STOCK_FPGA)
 #define ROW_FONT (&aw_s12)
 #define VAL_X    64
@@ -128,7 +128,7 @@ static void diag_log_build(lv_obj_t *scr, int y)
 {
 	s_log = lv_label_create(scr);
 	lv_obj_set_style_text_font(s_log, &aw_s12, LV_PART_MAIN);
-	lv_obj_set_style_text_line_space(s_log, LOG_LINE_H - 17, LV_PART_MAIN);
+	lv_obj_set_style_text_line_space(s_log, LOG_LINE_H - lv_font_get_line_height(&aw_s12), LV_PART_MAIN);
 	lv_obj_set_style_text_color(s_log, lv_color_white(), LV_PART_MAIN);
 	lv_obj_set_pos(s_log, 0, y);
 	lv_obj_set_size(s_log, LV_HOR_RES, LV_VER_RES - y);
