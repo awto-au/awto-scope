@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "a2k_board/machxo2_sspi.h"
+#include "a2k_board/fpga.h"
 
 #define SSPI_NODE  DT_NODELABEL(machxo2_sspi)
 #define PROBE_NODE DT_NODELABEL(fpga_spi)
@@ -69,6 +70,7 @@ FRAMES(X_CHK)
 #define ST_ERASE_MASK (ST_DONE | ST_BUSY | ST_FAIL)   /* TN-02155 s9.4: expect all 0 */
 
 #define IDCODE_1200 0x012BA043U
+#define AW2G_USERCODE 0x41573247U   /* aw2 image with the EFB runtime link */
 
 /* Waits. Sources: TN-02155 s9.4 flow chart (Wait 200 us after ISC_ERASE), TN-02155 ISC_ENABLE
  * 5 us (as ufm.c), DS-02056 Table 3.33 tREFRESH MachXO2-1200 1.9 ms typ. Delay = source -10 %;
@@ -176,6 +178,9 @@ static int wait_status(const char *what, uint32_t mask, uint32_t want, uint32_t 
 
 static int refresh_locked(const struct shell *sh)
 {
+#ifdef CONFIG_AW2_FPGA
+	fpga_set_efb_framing(false);
+#endif
 	int rc = xfer(F_REFRESH, NULL, 0);
 	uint32_t t0 = k_cycle_get_32(), st;
 
@@ -333,8 +338,11 @@ static int load_sram(const struct shell *sh)
 	}
 	xfer(F_DISABLE, NULL, 0);
 	xfer(F_NOOP, NULL, 0);
-	shell_print(sh, "fpga: loaded %u B, burst %u us, total %u us, USERCODE 0x%08x status 0x%08x",
-		    s_img_hdr.len, burst_us, us_since(t_all), uc, st);
+#ifdef CONFIG_AW2_FPGA
+	fpga_set_efb_framing(uc == AW2G_USERCODE);
+#endif
+	shell_print(sh, "fpga: loaded %u B, burst %u us at SCK cfg %u Hz, total %u us, USERCODE 0x%08x status 0x%08x",
+		    s_img_hdr.len, burst_us, (unsigned int)mx2_sspi_spec()->config.frequency, us_since(t_all), uc, st);
 	burst_probe_report(sh, &bp, s_img_hdr.len + s_frames[F_BURST].len, burst_us);
 	/* TODO #257: re-send the safe AFE front-end bytes (pads tri-state during config) */
 	return 0;

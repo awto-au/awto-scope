@@ -7,35 +7,58 @@
 #include <zephyr/logging/log.h>
 #include "a2k_board/drv.h"
 #include "fpga_priv.h"
+#ifdef CONFIG_AW2_UFM
+#include "a2k_board/persist.h"
+#endif
 
 LOG_MODULE_REGISTER(a2k_fpga, LOG_LEVEL_INF);
 
-/* STATUS polls before giving up on a freeze. The socket co-sim test freezes within this
- * bound; on hardware the wait depends on the input signal (trigger modes come later). */
+/* Minimum STATUS polls before giving up on a freeze; fpga_capture() also waits the window time. */
 #define CAPTURE_POLLS 16
 
 static a2k_drv_t s_status = { .name = "fpga" };
+static uint8_t s_last_status;
+
+void fpga_set_efb_framing(bool efb)
+{
+	fpga_efb = efb;
+	s_status.ok = false;   /* backend follows the loaded image: aw2 when it answers, else stock */
+	if (efb) {
+		fpga_init();
+	}
+}
+
+uint8_t fpga_last_status(void)
+{
+	return s_last_status;
+}
 
 int fpga_capture(const struct fpga_trigger *trig, uint8_t *wp_trig)
 {
 	const uint8_t tcfg[] = { trig->edge, trig->level, trig->hyst };
 	const uint8_t arm = 1;
+	const uint8_t force = trig->force;
 	uint8_t st = 0;
 	int rc;
+	/* Fill + post at 250 MSa/s >> decim, x1.25 (aggressive limit) + 2 ms of SPI poll overhead. */
+	const int64_t limit_ms = (((((uint32_t)FPGA_CAPTURE_DEPTH + trig->post) << trig->decim) / 250u) * 5u / 4u) / 1000u + 2;
+	const int64_t end = k_uptime_get() + limit_ms;
 
-	rc = fpga_write(FPGA_REG_TEDGE, tcfg, sizeof(tcfg));
+	rc = fpga_write(FPGA_REG_FORCE, &force, 1);
+	rc = rc ?: fpga_write(FPGA_REG_TEDGE, tcfg, sizeof(tcfg));
 	rc = rc ?: fpga_write(FPGA_REG_DECIM, &trig->decim, 1);
 	rc = rc ?: fpga_write(FPGA_REG_POSTDLY, &trig->post, 1);
 	rc = rc ?: fpga_write(FPGA_REG_CTRL, &arm, 1);
-	for (int i = 0; rc == 0 && i < CAPTURE_POLLS; i++) {
+	for (int i = 0; rc == 0 && (i < CAPTURE_POLLS || k_uptime_get() < end); i++) {
 		rc = fpga_read(FPGA_REG_STATUS, &st, 1);
 		if (rc == 0 && (st & FPGA_STATUS_FROZEN)) {
 			return fpga_read(FPGA_REG_WPTRIG, wp_trig, 1);
 		}
 	}
 	if (rc == 0) {
-		LOG_DBG("fpga: capture not frozen after %d status polls (status=0x%02x)",
-			CAPTURE_POLLS, st);
+		LOG_WRN("fpga: capture not frozen, STATUS=0x%02x (bit0 armed, bit1 triggered, bit2 frozen)%s",
+			st, trig->force ? "" : "; no edge crossed the level, try force");
+		s_last_status = st;
 		rc = -ETIMEDOUT;
 	}
 	return rc;
@@ -47,6 +70,7 @@ int fpga_init(void)
 	uint8_t st = 0;
 
 	s_status.enabled = true;
+	s_status.ok = false;
 	if (!spi_is_ready_dt(&fpga_spi)) {
 		LOG_ERR("fpga: SPI1 not ready");
 		return -ENODEV;
@@ -62,6 +86,59 @@ int fpga_init(void)
 	s_status.ok = true;
 	LOG_INF("fpga: aw2_gateware alive on SPI1 (status=0x%02x)", st);
 	return 0;
+}
+
+int fpga_offset_set(unsigned int ch, uint16_t word)
+{
+	if (ch > 1) {
+		return -EINVAL;
+	}
+	const uint8_t w[2] = { word, word >> 8 };
+	uint8_t fast = 0;
+	int rc = fpga_write(FPGA_REG_PWM1 + 2 * ch, w, sizeof(w));
+
+	if (rc == 0 && ch == 1) {
+		rc = fpga_read(FPGA_REG_FAST, &fast, 1);
+		fast |= BIT(2);
+		rc = rc ?: fpga_write(FPGA_REG_FAST, &fast, 1);
+	}
+	return rc;
+}
+
+void fpga_awg_volts(int32_t peak_mv, int32_t off_mv, uint16_t *amp, uint16_t *off, bool *cal_ok)
+{
+	float cal = 1.0f, trim = 0.0f;
+
+	*cal_ok = false;
+#ifdef CONFIG_AW2_UFM
+	*cal_ok = persist_stock_awg_cal(&cal, &trim);
+	if (!*cal_ok) {
+		cal = 1.0f;
+		trim = 0.0f;
+	}
+#endif
+	float a = peak_mv / 1000.0f * cal / 2.5f * 32767.0f;
+	float o = 32767.0f - (off_mv / 1000.0f + trim) * cal / 2.5f * 32767.0f;
+
+	*amp = a < 0 ? 0 : a > 65535.0f ? 65535 : (uint16_t)a;
+	*off = o < 0 ? 0 : o > 65535.0f ? 65535 : (uint16_t)o;
+}
+
+int fpga_awg_set(unsigned int wave, uint32_t hz, uint16_t amp, uint16_t off, bool pin60)
+{
+	if (wave > 3 || hz > 62500000u) {
+		return -EINVAL;
+	}
+	const uint32_t w = (uint32_t)(((uint64_t)hz << 32) / 125000000u);
+	const uint8_t freq[4] = { w, w >> 8, w >> 16, w >> 24 };
+	const uint32_t q = MIN(((uint32_t)amp + 0x400u) >> 11, 15u);   /* gateware gain = q / 16, max 15/16 */
+	const uint8_t ao[4] = { 0, q << 3, off, off >> 8 };            /* amp at 1E28, off at 1E2A */
+	const uint8_t ctrl = (hz ? BIT(0) : 0) | (wave << 1) | (pin60 ? BIT(3) : 0);
+	int rc = fpga_write(FPGA_REG_AWG_FREQ, freq, sizeof(freq));
+
+	rc = rc ?: fpga_write(FPGA_REG_AWG_AMP, &ao[0], 2);
+	rc = rc ?: fpga_write(FPGA_REG_AWG_OFF, &ao[2], 2);
+	return rc ?: fpga_write(FPGA_REG_AWG_CTRL, &ctrl, 1);
 }
 
 const a2k_drv_t *fpga_status(void) { return &s_status; }

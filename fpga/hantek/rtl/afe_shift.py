@@ -25,6 +25,7 @@ class AfeShift(Elaboratable):
     is untraced, so each SHCP phase lasts `div` fabric clocks: div=4 -> 15.6 MHz at 125 MHz.
     """
     def __init__(self, div=4):
+        assert div == 4        # phase bits below are laid out for div = 4
         self.div = div
         self.value = Signal(8)
         self.go = Signal()
@@ -33,34 +34,20 @@ class AfeShift(Elaboratable):
 
     def elaborate(self, platform):
         m = Module()
-        sh = Signal(8); nbit = Signal(range(9)); tick = Signal(range(self.div))
-        step = Signal()
-        m.d.comb += [step.eq(tick == self.div - 1), self.ds.eq(sh[7])]
-        with m.FSM() as fsm:
-            with m.State("IDLE"):
-                m.d.sync += tick.eq(0)
-                with m.If(self.go):
-                    m.d.sync += [sh.eq(self.value), nbit.eq(8)]
-                    m.next = "LOW"
-            with m.State("LOW"):            # DS valid while SHCP low
-                m.d.sync += tick.eq(tick + 1)
-                with m.If(step):
-                    m.d.sync += [self.shcp.eq(1), tick.eq(0)]
-                    m.next = "HIGH"
-            with m.State("HIGH"):           # rising SHCP has shifted DS in
-                m.d.sync += tick.eq(tick + 1)
-                with m.If(step):
-                    m.d.sync += [self.shcp.eq(0), sh.eq(sh << 1), nbit.eq(nbit - 1), tick.eq(0)]
-                    with m.If(nbit == 1):
-                        m.next = "LATCH"
-                    with m.Else():
-                        m.next = "LOW"
-            with m.State("LATCH"):          # STCP high for one phase copies the shift reg out
-                m.d.sync += [self.stcp.eq(1), tick.eq(tick + 1)]
-                with m.If(step):
-                    m.d.sync += [self.stcp.eq(0), tick.eq(0)]
-                    m.next = "IDLE"
-        m.d.comb += self.busy.eq(~fsm.ongoing("IDLE"))
+        # c counts 0..67: bits 0..7 are 8 clocks each (SHCP high in the second half), then 4 STCP clocks
+        sh = Signal(8); c = Signal(7); run = Signal()
+        idx = Signal(3)
+        m.d.comb += [idx.eq(~c[3:6]), self.busy.eq(run)]    # MSB first
+        with m.If(~run):
+            with m.If(self.go):
+                m.d.sync += [sh.eq(self.value), c.eq(0), run.eq(1)]
+        with m.Else():
+            m.d.sync += c.eq(c + 1)
+            with m.If(c == 67):
+                m.d.sync += run.eq(0)
+        shifting = run & ~c[6]
+        m.d.sync += [self.ds.eq(sh.bit_select(idx, 1)), self.shcp.eq(shifting & c[2]),
+                     self.stcp.eq(run & c[6])]
         return m
 
 
