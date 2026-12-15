@@ -11,6 +11,7 @@
 #include <soc.h>
 #include "a2k_board/drv.h"
 #include "a2k_board/supervisor.h"
+#include "a2k/zephyr/lvgl_task.h"
 
 LOG_MODULE_REGISTER(a2k_lcd, LOG_LEVEL_INF);
 
@@ -636,6 +637,7 @@ static int cmd_lcd_bench_load(const struct shell *sh, size_t argc, char **argv)
 	const uint32_t frames = (argc > 2) ? strtoul(argv[2], NULL, 0) : 8;
 	const uint32_t idle_ms = 100;
 
+	a2k_lvgl_pause(true);   /* no render in the idle window or the run (LVGL also races the raw writes) */
 	cnt_start();
 
 	uint32_t c0 = s_cnt;
@@ -648,6 +650,7 @@ static int cmd_lcd_bench_load(const struct shell *sh, size_t argc, char **argv)
 	uint32_t busy = s_cnt - c0;
 
 	cnt_stop();
+	a2k_lvgl_pause(false);
 	if (!us) {
 		shell_error(sh, "usage: lcd bench load <poll|pblit|dma|blit> [frames]");
 		return -EINVAL;
