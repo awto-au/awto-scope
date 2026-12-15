@@ -101,14 +101,19 @@ static int st_write(uint8_t reg, const uint8_t *d, size_t n)
 #define READ_TRIES 3
 static uint32_t s_reads, s_retries, s_noanswer;
 
-static bool all_ff(size_t n)
+static bool all_ff_buf(const uint8_t *b, size_t n)
 {
 	for (size_t i = 0; i < n; i++) {
-		if (s_rx[i] != 0xff) {
+		if (b[i] != 0xff) {
 			return false;
 		}
 	}
 	return true;
+}
+
+static bool all_ff(size_t n)
+{
+	return all_ff_buf(s_rx, n);
 }
 
 static int st_read(uint8_t reg, size_t n)
@@ -242,22 +247,28 @@ static int cmd_ctl(const struct shell *sh, size_t argc, char **argv)
 	return rc;
 }
 
-/* Coil write cfg, RELAY_MS, held write cfg & 0xf6, RELAY_MS (stock relay double-write). */
-int stock_fpga_afe_write(unsigned int ch, uint8_t cfg)
+/* Coil write cfg, RELAY_MS, held write cfg & 0xf6, RELAY_MS (stock relay double-write); ch 0-based. */
+int stock_fpga_afe_set(unsigned int ch, uint8_t cfg)
 {
-	uint8_t held = cfg & 0xf6;
+	const uint8_t held = cfg & 0xf6;
 
-	if (ch < 1 || ch > 2) {
+	if (ch > 1) {
 		return -EINVAL;
 	}
 	k_mutex_lock(&s_lock, K_FOREVER);
-	int rc = st_write(ch - 1, &cfg, 1);
+	int rc = st_write(ch, &cfg, 1);
 
 	k_msleep(RELAY_MS);
-	rc = rc ?: st_write(ch - 1, &held, 1);
+	rc = rc ?: st_write(ch, &held, 1);
 	k_msleep(RELAY_MS);
 	k_mutex_unlock(&s_lock);
 	return rc;
+}
+
+/* 1-based channel wrapper (relay test screen). */
+int stock_fpga_afe_write(unsigned int ch, uint8_t cfg)
+{
+	return (ch < 1 || ch > 2) ? -EINVAL : stock_fpga_afe_set(ch - 1, cfg);
 }
 
 /* stock afe <1|2> <cfg>: stock relay double-write */
@@ -266,7 +277,11 @@ static int cmd_afe(const struct shell *sh, size_t argc, char **argv)
 	diag_log_show();
 	unsigned int ch = strtoul(argv[1], NULL, 0);
 	uint8_t cfg = strtoul(argv[2], NULL, 0);
-	int rc = stock_fpga_afe_write(ch, cfg);
+
+	if (ch < 1 || ch > 2) {
+		return -EINVAL;
+	}
+	int rc = stock_fpga_afe_set(ch - 1, cfg);
 
 	OUT(sh, "CH%u cfg 0x%02x then 0x%02x rc=%d", ch, cfg, cfg & 0xf6, rc);
 	return rc;
@@ -342,15 +357,15 @@ static int cmd_burst(const struct shell *sh, size_t argc, char **argv)
 }
 
 /* stock cap [div] [tbl] [n]: REG 0f = div, arm [c8][07][tbl], wait done, read the last n.
- * Wait limit = 1.25 x ring fill time at 250 MS/s / (div+1); a trigger that never fires
+ * Wait limit = 1.25 x ring fill time at 500 MHz / (tbl+1) / (div+1); a trigger that never fires
  * (no signal in normal sweep) shows as a timeout with the last status byte. */
 static int cmd_cap(const struct shell *sh, size_t argc, char **argv)
 {
 	diag_log_show();
 	uint32_t div = argc > 1 ? strtoul(argv[1], NULL, 0) : 49;   /* stock boot: 49 = 5 MS/s */
-	uint8_t tbl = argc > 2 ? strtoul(argv[2], NULL, 0) : 0x81;  /* 0x81-0x83 seen in an SWD dump */
+	uint8_t tbl = argc > 2 ? strtoul(argv[2], NULL, 0) : 0x31;  /* stock tb 10+; 0x81 never refills */
 	size_t n = argc > 3 ? MIN(strtoul(argv[3], NULL, 0), MAX_RX) : 256;
-	uint32_t fill_us = (uint32_t)((uint64_t)RING_LEN * (div + 1) / 250);
+	uint32_t fill_us = (uint32_t)((uint64_t)RING_LEN * (div + 1) * (tbl + 1) / 500);
 	uint32_t limit_ms = MAX(1, fill_us * 5 / 4 / 1000);
 	const uint8_t d4[4] = { div, div >> 8, div >> 16, div >> 24 };
 	const uint8_t arm[3] = { ST_CTRL, 0x07, tbl };
@@ -403,7 +418,7 @@ static int cmd_cap(const struct shell *sh, size_t argc, char **argv)
 
 /* stock awgsine [amp]: stock fw_awg_mode_enable order: REG1c amplitude (LE, 0x6665 = 2 V),
  * REG1e DC offset (0x7fff = 0 V; unset it wraps the sine into a square), full-scale table
- * (BE int16, negated), REG02 bit6. No REG02 shadow here: we write 0x40 (stock RMWs it). */
+ * (BE int16, negated), REG02 bit6 set on top of the last REG02 write. */
 static int cmd_awgsine(const struct shell *sh, size_t argc, char **argv)
 {
 	diag_log_show();
@@ -411,7 +426,10 @@ static int cmd_awgsine(const struct shell *sh, size_t argc, char **argv)
 	static uint8_t buf[2 + 2 * AWG_PTS];
 	const uint8_t amp_le[2] = { amp & 0xff, amp >> 8 };
 	const uint8_t off_le[2] = { 0xff, 0x7f };
-	const uint8_t en = 0x40;
+	uint32_t r02 = 0;
+
+	stock_fpga_shadow(0x02, &r02);
+	const uint8_t en = r02 | 0x40;
 
 	buf[0] = ST_AWG;
 	buf[1] = 0x00;
@@ -428,8 +446,8 @@ static int cmd_awgsine(const struct shell *sh, size_t argc, char **argv)
 	rc = rc ?: xfer(buf, sizeof(buf), 0);
 	rc = rc ?: st_write(0x02, &en, 1);
 	k_mutex_unlock(&s_lock);
-	OUT(sh, "awg sine: REG1c=0x%04x REG1e=0x7fff table %d pts, REG02=0x40 rc=%d (freq: stock wr 0x18)",
-		    amp, AWG_PTS, rc);
+	OUT(sh, "awg sine: REG1c=0x%04x REG1e=0x7fff table %d pts, REG02=0x%02x rc=%d (freq: stock wr 0x18)",
+		    amp, AWG_PTS, en, rc);
 	return rc;
 }
 
@@ -510,6 +528,138 @@ int stock_fpga_live(struct stock_live *l)
 	l->reg01 = s_rx[0] | (s_rx[1] << 8);
 	rc = rc ?: st_read(0x03, 2);
 	l->reg03 = s_rx[0] | (s_rx[1] << 8);
+	k_mutex_unlock(&s_lock);
+	return rc;
+}
+
+bool stock_fpga_v07(void)
+{
+	static bool s_known;
+	uint8_t id[8];
+
+	if (!s_known && stock_fpga_ident(id) == 0 && id[6] == 7 && !all_ff_buf(id, 8)) {
+		s_known = true;
+	}
+	return s_known;
+}
+
+/* Stock fw_apply_capture_mode: delay after the arm byte, before REG 0f. */
+#define ARM_SETTLE_MS 50
+#define REG0E_BOTH    0x0c   /* bit2 CH1 on, bit3 CH2 on: ring is CH1/CH2 byte pairs */
+#define REG02_TRIG_CH1 0x01
+
+int stock_fpga_cap_config(const struct stock_cap *c)
+{
+	const uint8_t div4[4] = { c->div, c->div >> 8, c->div >> 16, c->div >> 24 };
+	const uint8_t post[2] = { c->post, c->post >> 8 };
+	const uint8_t arm[3] = { ST_CTRL, 0x07, c->arm };
+	const uint8_t both = REG0E_BOTH;
+	const uint8_t off0[2] = { c->off[0], c->off[0] >> 8 };
+	const uint8_t off1[2] = { c->off[1], c->off[1] >> 8 };
+	uint32_t r02 = 0;
+
+	k_mutex_lock(&s_lock, K_FOREVER);
+	stock_fpga_shadow(0x02, &r02);
+	const uint8_t trig = r02 | REG02_TRIG_CH1;
+	int rc = st_write(0x0a, off0, 2);
+
+	rc = rc ?: st_write(0x0c, off1, 2);
+	rc = rc ?: st_write(0x02, &trig, 1);
+	rc = rc ?: st_write(0x03, c->band, 3);
+	rc = rc ?: xfer(arm, sizeof(arm), 0);
+	if (rc == 0) {
+		s_arm = c->arm;
+		k_msleep(ARM_SETTLE_MS);
+	}
+	rc = rc ?: st_write(0x0f, div4, 4);
+	rc = rc ?: st_write(0x0e, &both, 1);
+	rc = rc ?: st_write(0x06, post, 2);
+	rc = rc ?: st_write(0x08, post, 2);
+	k_mutex_unlock(&s_lock);
+	return rc;
+}
+
+static bool shadow_is(uint8_t reg, uint32_t want)
+{
+	uint32_t v;
+
+	return stock_fpga_shadow(reg, &v) && v == want;
+}
+
+bool stock_fpga_cap_is(const struct stock_cap *c)
+{
+	uint32_t r02 = 0;
+
+	stock_fpga_shadow(0x02, &r02);
+	return s_arm == c->arm && (r02 & REG02_TRIG_CH1) && shadow_is(0x0f, c->div) &&
+	       shadow_is(0x03, c->band[0] | c->band[1] << 8 | c->band[2] << 16) &&
+	       shadow_is(0x0e, REG0E_BOTH) && shadow_is(0x0a, c->off[0]) &&
+	       shadow_is(0x0c, c->off[1]) && shadow_is(0x06, c->post) && shadow_is(0x08, c->post);
+}
+
+int stock_fpga_cap_arm(void)
+{
+	const uint8_t edge = 0x01;   /* bit0 has no visible effect on V07 */
+
+	k_mutex_lock(&s_lock, K_FOREVER);
+	int rc = st_write(0x17, &edge, 1);
+
+	k_mutex_unlock(&s_lock);
+	return rc;
+}
+
+int stock_fpga_cap_poll(uint16_t *trig, uint16_t *end)
+{
+	uint8_t st;
+
+	k_mutex_lock(&s_lock, K_FOREVER);
+	int rc = st_status(&st);
+
+	if (rc == 0 && st == 0xff) {
+		rc = -EIO;
+	} else if (rc == 0 && !(st & ST_DONE)) {
+		rc = -EAGAIN;
+	}
+	rc = rc ?: st_read(0x01, 2);
+	*trig = (s_rx[0] | (s_rx[1] << 8)) * 2;
+	rc = rc ?: st_read(0x03, 2);
+	*end = (s_rx[0] | (s_rx[1] << 8)) * 2;
+	k_mutex_unlock(&s_lock);
+	return rc;
+}
+
+/* One burst of n bytes at 'addr' into ch1/ch2 from pair index 'at'; retries an all-0xFF reply. */
+static int read_part(uint16_t addr, size_t n, uint8_t *ch1, uint8_t *ch2, size_t at)
+{
+	int rc = 0;
+
+	for (int t = 0; t < READ_TRIES; t++) {
+		rc = burst(addr, n, false);
+		if (rc || !all_ff(n)) {
+			break;
+		}
+	}
+	for (size_t i = 0; rc == 0 && i < n / 2; i++) {
+		ch1[at + i] = s_rx[2 * i];
+		ch2[at + i] = s_rx[2 * i + 1];
+	}
+	return rc;
+}
+
+int stock_fpga_cap_read(uint16_t start, uint8_t *ch1, uint8_t *ch2, size_t pairs)
+{
+	size_t n = pairs * 2;
+	size_t head = MIN(n, STOCK_RING - start);
+
+	if (n > MAX_RX || start >= STOCK_RING || (start | head) & 1) {
+		return -EINVAL;
+	}
+	k_mutex_lock(&s_lock, K_FOREVER);
+	int rc = read_part(start, head, ch1, ch2, 0);
+
+	if (rc == 0 && head < n) {
+		rc = read_part(0, n - head, ch1, ch2, head / 2);
+	}
 	k_mutex_unlock(&s_lock);
 	return rc;
 }

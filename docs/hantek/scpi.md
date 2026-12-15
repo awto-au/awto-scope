@@ -43,12 +43,12 @@ The aw2 firmware speaks SCPI text. The commands are IEEE 488.2 common commands p
 | `:CHANnel<1\|2>:SCALe <V>` `[?]` | Rounded up to the next OEM step (10 mV..10 V, 1-2-5). Above 10 V gives -222. |
 | `:CHANnel<n>:COUPling AC\|DC\|GND` `[?]` | GND keeps the AC/DC relay where it was |
 | `:CHANnel<n>:BWLimit 20M\|OFF` `[?]` | `20M` is Rigol's token. The 2D82 filter corner has not been measured. |
-| `:WAVeform:SOURce CHAN1` `[?]` | CH1 only: the capture ring holds one channel |
+| `:WAVeform:SOURce CHAN1\|CHAN2` `[?]` | CH2 only with the stock V07 design (stock-capture.md); else -240 |
 | `:WAVeform:FORMat BYTE` `[?]` | BYTE only |
 | `:WAVeform:POINts?` | `256` |
 | `:WAVeform:PREamble?` | `0,0,256,1,xinc,xorigin,0,yinc,0,128`: Rigol order. t = i·xinc + xorigin (trigger at t = 0); V = (code − 128)·yinc |
 | `:WAVeform:DATA?` | IEEE 488.2 block `#3256` + 256 codes, oldest first, trigger at sample 128. The record can span more than the 12 screen divisions. |
-| `:MEASure:ITEM? <item>[,CHAN1]` | `VMAX VMIN VPP VAVG VRMS` (V), `PERiod RTIMe FTIMe` (s), `FREQuency` (Hz), `PDUTy` (0..1), over the whole 256-sample record. VRMS is AC RMS about the mean. |
+| `:MEASure:ITEM? <item>[,CHAN1\|CHAN2]` | `VMAX VMIN VPP VAVG VRMS` (V), `PERiod RTIMe FTIMe` (s), `FREQuency` (Hz), `PDUTy` (0..1), over the whole 256-sample record. VRMS is AC RMS about the mean. |
 
 Channel queries before any setting since boot return -230 "Data corrupt or stale". The relays latch, so their power-up state is unknown. A setting made with the shell command `fpga afe` counts as known.
 
