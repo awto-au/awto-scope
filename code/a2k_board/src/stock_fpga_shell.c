@@ -241,7 +241,7 @@ static int cmd_cap(const struct shell *sh, size_t argc, char **argv)
 	return rc;
 }
 
-/* stock awgsine [amp] [hz]: stock fw_awg_mode_enable order: REG1c amplitude (LE, 0x6665 = 2 V),
+/* stock awgsine [amp] [hz]: stock fw_awg_mode_enable order: REG1c amplitude (LE; word = A_peak * cal / 2.5 * 32767, 0x6665 = 2.0 V peak at cal 1.0),
  * REG1e offset (0x7fff = 0 V), REG18 DDS word (LE, Hz * 2^32 / 250 MHz, fw_fpga_awg_freq),
  * full-scale table (BE int16, negated), REG02 bit6 set on top of the last REG02 write. */
 #define AWG_DDS_HZ 250000000ULL
@@ -303,7 +303,7 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sub_stock,
 	SHELL_CMD_ARG(status, NULL, "status [count] [ms]", cmd_status, 1, 2),
 	SHELL_CMD_ARG(burst, NULL, "burst <addr> <n> [8] [x]: ring read; x = all bytes", cmd_burst, 3, 2),
 	SHELL_CMD_ARG(cap, NULL, "cap [div] [tbl] [n]: set rate, arm, wait, read", cmd_cap, 1, 3),
-	SHELL_CMD_ARG(awgsine, NULL, "awgsine [amp hex] [hz dec]: REG1c amp (6665=2 V), REG1e 0 V, REG18 freq (1000), sine, on", cmd_awgsine, 1, 2),
+	SHELL_CMD_ARG(awgsine, NULL, "awgsine [amp hex] [hz dec]: REG1c amp (6665 = 2.0 V peak x 1/cal; ~2.21 V on a unit with cal 0.905), REG1e 0 V, REG18 freq (1000), sine, on", cmd_awgsine, 1, 2),
 	SHELL_CMD_ARG(dummy, NULL, "dummy <ff|00>: read dummy byte", cmd_dummy, 2, 0),
 	SHELL_SUBCMD_SET_END);
 SHELL_CMD_REGISTER(stock, &sub_stock, "Hantek V07 FPGA design, stock SPI protocol (awto-2000#237)", NULL);

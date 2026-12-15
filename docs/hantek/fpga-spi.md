@@ -163,11 +163,13 @@ FPGA drives DAC bus (pins 36–53) + CLK (pin 54).
 
 ### REG 0x1c — AWG Amplitude
 `fw_fpga_awg_amplitude` @ `0x0801f960` · 2 bytes LE
-- word = A_volts × scale / 2.5 × 32767 (`fw_awg_set_amplitude_word` 0x0801af3c; scale default 1.0). Stock default 2.0 V → 0x6665.
+- word = trunc(A_peak × cal / 2.5 × 32767) (`fw_awg_set_amplitude_word` 0x0801af3c). A_peak is zero-to-peak volts (stock default 2.0, UI step 0.1, limit |A|+|offset| ≤ 2.5). Max word is 0x7FFF; 0xFFFF is never written.
+- `cal` is a per-unit float, RAM 0x2000CD68, stored in the MachXO2 UFM (cal block +0xa8) and loaded at boot. It is 1.0 only when the AWG cal-valid flag (+0xa4) is not 1. No load (50 Ω) term: volts are open-circuit.
+- Hardware peak = word / 32767 × 2.5 / cal, so cal < 1 pre-compensates an analog gain above 1. 0x6665 is 2.0 V only at cal 1.0; on a unit with cal 0.905 it gives 2.21 V peak (1.56 V RMS), and stock firmware would write 0x5CB2 for 2.0 V. Bench (awto-2000#245): 0x6665 read 1.545 V RMS on the DMM.
 
 ### REG 0x1e — AWG DC Offset
 `fw_fpga_awg_duty` (misnamed) @ `0x0801f9a0` · 2 bytes LE
-- word = 32767 − offset_V × scale / 2.5 × 32767 (`fw_awg_set_offset` 0x0801af7a). **0 V = 0x7FFF**; +1 V → 0x4CCD.
+- word = 32767 − (offset_V + trim) × cal / 2.5 × 32767 (`fw_awg_set_offset` 0x0801af7a; trim is a per-unit DC offset float at RAM 0x2000CD6C, UFM cal block +0xac). **0 V = 0x7FFF** with trim 0 and cal 1.0; +1 V → 0x4CCD.
 - Stock writes it before every table load (`fw_awg_mode_enable` 0x08022f4a: 1c, 1e, 18, table, 02). Left at 0 the output wraps into a full-scale square (bench 2026-12-14, awto-2000#237).
 - Not a duty/symmetry field: square/ramp/pulse are table contents only.
 
