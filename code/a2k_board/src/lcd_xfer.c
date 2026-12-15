@@ -1,5 +1,6 @@
 /* LCD pixel transfer: polled stores and DMA2 M2M into the FSMC data window. */
 #include "lcd_priv.h"
+#include "a2k/util/hexarg.h"
 
 #if defined(CONFIG_AW2_LCD)
 
@@ -136,7 +137,7 @@ void lcd_blit_dma(const uint16_t *src, uint32_t n)
 void lcd_blit(const uint16_t *p, uint32_t n)
 {
 #if defined(CONFIG_AW2_LCD_DMA)
-	if (n >= LCD_DMA_MINPX) {
+	if (a2k_use_dma(n, LCD_DMA_MINPX)) {
 		lcd_blit_dma(p, n);
 		return;
 	}
@@ -148,7 +149,7 @@ void lcd_blit(const uint16_t *p, uint32_t n)
 void lcd_fill_pixels(uint32_t n, uint16_t colour)
 {
 #if defined(CONFIG_AW2_LCD_DMA)
-	if (n >= LCD_DMA_MINPX) {
+	if (a2k_use_dma(n, LCD_DMA_MINPX)) {
 		lcd_fill_dma(n, colour);
 		return;
 	}

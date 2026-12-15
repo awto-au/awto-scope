@@ -5,6 +5,7 @@
 #include <string.h>
 #include <zephyr/kernel.h>
 #include <zephyr/shell/shell.h>
+#include "a2k/util/hexarg.h"
 #include "a2k_board/diag_log.h"
 #include "a2k_board/stock_fpga.h"
 #include "stock_fpga_priv.h"
@@ -12,6 +13,25 @@
 /* Shell output, mirrored to the LCD diag screen */
 #define OUT(sh, ...)  do { shell_print(sh, __VA_ARGS__); diag_logf(__VA_ARGS__); } while (0)
 #define OUTE(sh, ...) do { shell_error(sh, __VA_ARGS__); diag_logf(__VA_ARGS__); } while (0)
+
+/* Shell args: register/address/data = hex (0x optional), counts/durations = decimal (or 0x). */
+static bool arg_hex(const struct shell *sh, const char *s, uint32_t max, uint32_t *v)
+{
+	if (a2k_parse_hex(s, max, v)) {
+		return true;
+	}
+	shell_error(sh, "bad hex '%s' (max %x)", s, max);
+	return false;
+}
+
+static bool arg_num(const struct shell *sh, const char *s, uint32_t max, uint32_t *v)
+{
+	if (a2k_parse_num(s, max, v)) {
+		return true;
+	}
+	shell_error(sh, "bad number '%s' (decimal, max %u)", s, max);
+	return false;
+}
 
 static void hexdump(const struct shell *sh, const uint8_t *b, size_t n, size_t base)
 {
@@ -45,17 +65,29 @@ static void stats(const struct shell *sh, const uint8_t *b, size_t n)
 static int cmd_dummy(const struct shell *sh, size_t argc, char **argv)
 {
 	diag_log_show();
-	sfpga_dummy_val = strtoul(argv[1], NULL, 16);
+	uint32_t v;
+
+	if (!arg_hex(sh, argv[1], 0xFF, &v)) {
+		return -EINVAL;
+	}
+	sfpga_dummy_val = v;
 	OUT(sh, "read dummy byte 0x%02x", sfpga_dummy_val);
 	return 0;
 }
 
-/* stock rd <reg> [n] */
+/* stock rd <reg hex> [n] */
 static int cmd_rd(const struct shell *sh, size_t argc, char **argv)
 {
 	diag_log_show();
-	uint8_t reg = strtoul(argv[1], NULL, 0);
-	size_t n = argc > 2 ? strtoul(argv[2], NULL, 0) : sfpga_read_len(reg);
+	uint32_t reg, n;
+
+	if (!arg_hex(sh, argv[1], 0xFF, &reg)) {
+		return -EINVAL;
+	}
+	n = sfpga_read_len(reg);
+	if (argc > 2 && !arg_num(sh, argv[2], MAX_RX, &n)) {
+		return -EINVAL;
+	}
 
 	k_mutex_lock(&sfpga_lock, K_FOREVER);
 	int rc = sfpga_read(reg, n);
@@ -68,16 +100,22 @@ static int cmd_rd(const struct shell *sh, size_t argc, char **argv)
 	return rc;
 }
 
-/* stock wr <reg> <byte>... */
+/* stock wr <reg hex> <byte hex>... */
 static int cmd_wr(const struct shell *sh, size_t argc, char **argv)
 {
 	diag_log_show();
-	uint8_t reg = strtoul(argv[1], NULL, 0);
+	uint32_t reg, b;
 	uint8_t d[8];
 	size_t n = MIN(argc - 2, sizeof(d));
 
+	if (!arg_hex(sh, argv[1], 0xFF, &reg)) {
+		return -EINVAL;
+	}
 	for (size_t i = 0; i < n; i++) {
-		d[i] = strtoul(argv[2 + i], NULL, 0);
+		if (!arg_hex(sh, argv[2 + i], 0xFF, &b)) {
+			return -EINVAL;
+		}
+		d[i] = b;
 	}
 	k_mutex_lock(&sfpga_lock, K_FOREVER);
 	int rc = sfpga_write(reg, d, n);
@@ -91,7 +129,12 @@ static int cmd_wr(const struct shell *sh, size_t argc, char **argv)
 static int cmd_ctl(const struct shell *sh, size_t argc, char **argv)
 {
 	diag_log_show();
-	const uint8_t hdr[3] = { ST_CTRL, strtoul(argv[1], NULL, 0), strtoul(argv[2], NULL, 0) };
+	uint32_t b1, b2;
+
+	if (!arg_hex(sh, argv[1], 0xFF, &b1) || !arg_hex(sh, argv[2], 0xFF, &b2)) {
+		return -EINVAL;
+	}
+	const uint8_t hdr[3] = { ST_CTRL, b1, b2 };
 
 	k_mutex_lock(&sfpga_lock, K_FOREVER);
 	int rc = sfpga_xfer(hdr, sizeof(hdr), 0);
@@ -108,12 +151,12 @@ static int cmd_ctl(const struct shell *sh, size_t argc, char **argv)
 static int cmd_afe(const struct shell *sh, size_t argc, char **argv)
 {
 	diag_log_show();
-	unsigned int ch = strtoul(argv[1], NULL, 0);
-	uint8_t cfg = strtoul(argv[2], NULL, 0);
+	uint32_t ch, cfg_v;
 
-	if (ch < 1 || ch > 2) {
+	if (!arg_num(sh, argv[1], 2, &ch) || !arg_hex(sh, argv[2], 0xFF, &cfg_v) || ch < 1) {
 		return -EINVAL;
 	}
+	uint8_t cfg = cfg_v;
 	int rc = stock_fpga_afe_set(ch - 1, cfg);
 
 	OUT(sh, "CH%u cfg 0x%02x then 0x%02x rc=%d", ch, cfg, cfg & 0xf6, rc);
@@ -124,10 +167,14 @@ static int cmd_afe(const struct shell *sh, size_t argc, char **argv)
 static int cmd_status(const struct shell *sh, size_t argc, char **argv)
 {
 	diag_log_show();
-	int count = argc > 1 ? strtol(argv[1], NULL, 0) : 1;
-	int ms = argc > 2 ? strtol(argv[2], NULL, 0) : 10;
+	uint32_t count = 1, ms = 10;
 
-	for (int i = 0; i < count; i++) {
+	if ((argc > 1 && !arg_num(sh, argv[1], 100000, &count)) ||
+	    (argc > 2 && !arg_num(sh, argv[2], 100000, &ms))) {
+		return -EINVAL;
+	}
+
+	for (uint32_t i = 0; i < count; i++) {
 		uint8_t st;
 
 		k_mutex_lock(&sfpga_lock, K_FOREVER);
@@ -137,7 +184,7 @@ static int cmd_status(const struct shell *sh, size_t argc, char **argv)
 		if (rc) {
 			return rc;
 		}
-		OUT(sh, "%4d: 0x%02x done=%u ph=%u b0=%u awg=%u", i, st, !!(st & ST_DONE),
+		OUT(sh, "%4u: 0x%02x done=%u ph=%u b0=%u awg=%u", i, st, !!(st & ST_DONE),
 			    (st >> 2) & 7, st & 1, !!(st & BIT(6)));
 		if (i + 1 < count) {
 			k_msleep(ms);
@@ -151,9 +198,12 @@ static int cmd_status(const struct shell *sh, size_t argc, char **argv)
 static int cmd_burst(const struct shell *sh, size_t argc, char **argv)
 {
 	diag_log_show();
-	uint16_t addr = strtoul(argv[1], NULL, 0);
-	size_t n = MIN(strtoul(argv[2], NULL, 0), MAX_RX);
+	uint32_t addr, n;
 	bool hdr8 = false, all = false;
+
+	if (!arg_hex(sh, argv[1], 0xFFFF, &addr) || !arg_num(sh, argv[2], MAX_RX, &n)) {
+		return -EINVAL;
+	}
 
 	for (size_t i = 3; i < argc; i++) {
 		hdr8 |= !strcmp(argv[i], "8");
@@ -187,9 +237,15 @@ static int cmd_burst(const struct shell *sh, size_t argc, char **argv)
 static int cmd_cap(const struct shell *sh, size_t argc, char **argv)
 {
 	diag_log_show();
-	uint32_t div = argc > 1 ? strtoul(argv[1], NULL, 0) : 49;   /* stock boot: 49 = 5 MS/s */
-	uint8_t tbl = argc > 2 ? strtoul(argv[2], NULL, 0) : 0x31;  /* stock tb 10+; 0x81 never refills */
-	size_t n = argc > 3 ? MIN(strtoul(argv[3], NULL, 0), MAX_RX) : 256;
+	uint32_t div = 49;   /* stock boot: 49 = 5 MS/s */
+	uint32_t tbl = 0x31; /* stock tb 10+; 0x81 never refills */
+	uint32_t n = 256;
+
+	if ((argc > 1 && !arg_num(sh, argv[1], 0xFFFFFFFF, &div)) ||
+	    (argc > 2 && !arg_hex(sh, argv[2], 0xFF, &tbl)) ||
+	    (argc > 3 && !arg_num(sh, argv[3], MAX_RX, &n))) {
+		return -EINVAL;
+	}
 	uint32_t fill_us = (uint32_t)((uint64_t)RING_LEN * (div + 1) * (tbl + 1) / 500);
 	uint32_t limit_ms = MAX(1, fill_us * 5 / 4 / 1000);
 	const uint8_t d4[4] = { div, div >> 8, div >> 16, div >> 24 };
@@ -248,8 +304,12 @@ static int cmd_cap(const struct shell *sh, size_t argc, char **argv)
 static int cmd_awgsine(const struct shell *sh, size_t argc, char **argv)
 {
 	diag_log_show();
-	uint16_t amp = argc > 1 ? strtoul(argv[1], NULL, 16) : 0x6665;
-	uint32_t hz = argc > 2 ? strtoul(argv[2], NULL, 10) : 1000;
+	uint32_t amp = 0x6665, hz = 1000;
+
+	if ((argc > 1 && !arg_hex(sh, argv[1], 0xFFFF, &amp)) ||
+	    (argc > 2 && !arg_num(sh, argv[2], 0xFFFFFFFF, &hz))) {
+		return -EINVAL;
+	}
 	uint32_t word = (uint32_t)((((uint64_t)hz << 32) + AWG_DDS_HZ / 2) / AWG_DDS_HZ);
 	static uint8_t buf[2 + 2 * AWG_PTS];
 	const uint8_t amp_le[2] = { amp & 0xff, amp >> 8 };
@@ -296,13 +356,13 @@ static int cmd_stats(const struct shell *sh, size_t argc, char **argv)
 
 SHELL_STATIC_SUBCMD_SET_CREATE(sub_stock,
 	SHELL_CMD_ARG(stats, NULL, "stats [clear]: read retry counters", cmd_stats, 1, 1),
-	SHELL_CMD_ARG(rd, NULL, "rd <reg> [n]: [a0][reg][a0] + n", cmd_rd, 2, 1),
-	SHELL_CMD_ARG(wr, NULL, "wr <reg> <byte>...: [a8][reg][bytes]", cmd_wr, 3, 7),
-	SHELL_CMD_ARG(ctl, NULL, "ctl <b1> <b2>: [c8][b1][b2] (arm = 07 <tbl>)", cmd_ctl, 3, 0),
-	SHELL_CMD_ARG(afe, NULL, "afe <1|2> <cfg>: relay double-write", cmd_afe, 3, 0),
-	SHELL_CMD_ARG(status, NULL, "status [count] [ms]", cmd_status, 1, 2),
-	SHELL_CMD_ARG(burst, NULL, "burst <addr> <n> [8] [x]: ring read; x = all bytes", cmd_burst, 3, 2),
-	SHELL_CMD_ARG(cap, NULL, "cap [div] [tbl] [n]: set rate, arm, wait, read", cmd_cap, 1, 3),
+	SHELL_CMD_ARG(rd, NULL, "rd <reg hex> [n dec]: [a0][reg][a0] + n", cmd_rd, 2, 1),
+	SHELL_CMD_ARG(wr, NULL, "wr <reg hex> <byte hex>...: [a8][reg][bytes]", cmd_wr, 3, 7),
+	SHELL_CMD_ARG(ctl, NULL, "ctl <b1 hex> <b2 hex>: [c8][b1][b2] (arm = 07 <tbl>)", cmd_ctl, 3, 0),
+	SHELL_CMD_ARG(afe, NULL, "afe <1|2> <cfg hex>: relay double-write", cmd_afe, 3, 0),
+	SHELL_CMD_ARG(status, NULL, "status [count dec] [ms dec]", cmd_status, 1, 2),
+	SHELL_CMD_ARG(burst, NULL, "burst <addr hex> <n dec> [8] [x]: ring read; x = all bytes", cmd_burst, 3, 2),
+	SHELL_CMD_ARG(cap, NULL, "cap [div dec] [tbl hex] [n dec]: set rate, arm, wait, read", cmd_cap, 1, 3),
 	SHELL_CMD_ARG(awgsine, NULL, "awgsine [amp hex] [hz dec]: REG1c amp (6665 = 2.0 V peak x 1/cal; ~2.21 V on a unit with cal 0.905), REG1e 0 V, REG18 freq (1000), sine, on", cmd_awgsine, 1, 2),
 	SHELL_CMD_ARG(dummy, NULL, "dummy <ff|00>: read dummy byte", cmd_dummy, 2, 0),
 	SHELL_SUBCMD_SET_END);

@@ -5,6 +5,7 @@
 
 #include <errno.h>
 #include "fpga_priv.h"
+#include "a2k/util/hexarg.h"
 #ifdef CONFIG_AW2_STOCK_FPGA
 #include "a2k_board/stock_fpga.h"
 #endif
@@ -59,13 +60,18 @@ int fpga_afe_set(unsigned int ch, uint8_t cfg)
 	}
 #endif
 	const uint16_t reg = FPGA_REG_AFE1 + ch;
-	const uint8_t held = cfg & ~FPGA_AFE_COILS;
-	int rc = fpga_write(reg, &cfg, 1);
+	struct a2k_afe_step st[2];
+	size_t n = a2k_afe_relay_seq(cfg, st);
+	int rc = 0;
 
-	if (rc == 0 && (cfg & FPGA_AFE_COILS)) {
-		k_msleep(AFE_PULSE_MS);
-		rc = fpga_write(reg, &held, 1);
-		k_msleep(AFE_SETTLE_MS);
+	for (size_t i = 0; i < n && rc == 0; i++) {
+		rc = fpga_write(reg, &st[i].value, 1);
+		if (rc == 0 && st[i].wait_pulse) {
+			k_msleep(AFE_PULSE_MS);
+		}
+		if (rc == 0 && st[i].wait_settle) {
+			k_msleep(AFE_SETTLE_MS);
+		}
 	}
 	return rc;
 }
