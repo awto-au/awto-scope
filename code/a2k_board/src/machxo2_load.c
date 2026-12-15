@@ -15,6 +15,7 @@
 #include <zephyr/shell/shell.h>
 #include <stdlib.h>
 #include <string.h>
+#include "a2k_board/machxo2_sspi.h"
 
 #define SSPI_NODE  DT_NODELABEL(machxo2_sspi)
 #define PROBE_NODE DT_NODELABEL(fpga_spi)
@@ -23,8 +24,6 @@
 
 LOG_MODULE_REGISTER(a2k_xo2load, LOG_LEVEL_INF);
 
-static const struct spi_dt_spec s_sspi = SPI_DT_SPEC_GET(
-	SSPI_NODE, SPI_OP_MODE_CONTROLLER | SPI_WORD_SET(8) | SPI_TRANSFER_MSB);
 /* Runtime link (CS = PA4, pin 27 of the FPGA), same device as fpga.c / stock_fpga.c */
 static const struct spi_dt_spec s_rt = SPI_DT_SPEC_GET(
 	PROBE_NODE, SPI_OP_MODE_CONTROLLER | SPI_WORD_SET(8) | SPI_TRANSFER_MSB);
@@ -82,25 +81,19 @@ FRAMES(X_CHK)
 #define REFRESH_WAIT_US  1710
 #define REFRESH_LIMIT_US 2375
 
-/* One CS-framed transaction: whitelisted frame, then n bytes read. */
+/* One CS-framed transaction: whitelisted frame (transfer code: machxo2_sspi.c), then n bytes read. */
 static int xfer(enum frame_id id, uint8_t *rd, size_t n)
 {
 	const struct frame *f = &s_frames[id];
-	const struct spi_buf tb[2] = { { .buf = (void *)f->b, .len = f->len }, { .buf = NULL, .len = n } };
-	const struct spi_buf rb[2] = { { .buf = NULL, .len = f->len }, { .buf = rd, .len = n } };
-	const struct spi_buf_set txs = { .buffers = tb, .count = n ? 2 : 1 };
-	const struct spi_buf_set rxs = { .buffers = rb, .count = n ? 2 : 1 };
 
-	return aw2_spi1_transceive(&s_sspi, &txs, n ? &rxs : NULL);
+	return mx2_sspi_xfer(f->b, f->len, rd, n);
 }
 
 static int read32(enum frame_id id, uint32_t *v)
 {
-	uint8_t r[4];
-	int rc = xfer(id, r, 4);
+	const struct frame *f = &s_frames[id];
 
-	*v = sys_get_be32(r);
-	return rc;
+	return mx2_sspi_read32(f->b, f->len, v);
 }
 
 static uint32_t us_since(uint32_t t0)
@@ -317,7 +310,7 @@ static int load_sram(const struct shell *sh)
 
 	burst_probe_start(&bp);
 	t0 = k_cycle_get_32();
-	rc = aw2_spi1_write(&s_sspi, &txs);
+	rc = aw2_spi1_write(mx2_sspi_spec(), &txs);
 	uint32_t burst_us = us_since(t0);
 
 	if (rc) {

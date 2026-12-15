@@ -1,8 +1,6 @@
 /* Unit identity: Hantek serial (MachXO2 UFM, read-only), MCU UID, AWG-present flag. */
 #include <zephyr/kernel.h>
 #include <zephyr/drivers/hwinfo.h>
-#include <zephyr/drivers/spi.h>
-#include <a2k_board/spi1.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/shell/shell.h>
 #include <zephyr/sys/byteorder.h>
@@ -11,6 +9,7 @@
 #include <string.h>
 #include "a2k_board/unit_id.h"
 #include "a2k_board/stock_fpga.h"
+#include "a2k_board/machxo2_sspi.h"
 
 LOG_MODULE_REGISTER(unit_id, LOG_LEVEL_INF);
 
@@ -33,94 +32,39 @@ static int8_t s_awg = -1;
 static bool s_serial_ok;
 
 #if HAVE_SSPI
-static const struct spi_dt_spec s_sspi = SPI_DT_SPEC_GET(
-	SSPI_NODE, SPI_OP_MODE_CONTROLLER | SPI_WORD_SET(8) | SPI_TRANSFER_MSB);
-
-#define OP_IDCODE     0xE0
-#define OP_USERCODE   0xC0
-#define OP_TRACEID    0x19
-#define OP_ENABLE_X   0x74
-#define OP_CHECK_BUSY 0xF0
-#define OP_READ_STATUS 0x3C
-#define OP_INIT_UFM   0x47
-#define OP_READ_UFM   0xCA
-#define OP_DISABLE    0x26
-#define OP_NOOP       0xFF
-#define ST_READ_EN    BIT(11)
-
-static int xfer(const uint8_t cmd[4], uint8_t *rd, size_t n)
-{
-	uint8_t c[4];
-
-	memcpy(c, cmd, 4);
-	const struct spi_buf tb[2] = { { .buf = c, .len = 4 }, { .buf = NULL, .len = n } };
-	const struct spi_buf rb[2] = { { .buf = NULL, .len = 4 }, { .buf = rd, .len = n } };
-	const struct spi_buf_set txs = { .buffers = tb, .count = n ? 2 : 1 };
-	const struct spi_buf_set rxs = { .buffers = rb, .count = n ? 2 : 1 };
-
-	return aw2_spi1_transceive(&s_sspi, &txs, n ? &rxs : NULL);
-}
-
-static int read32(uint8_t op, uint32_t *v)
-{
-	uint8_t c[4] = { op, 0, 0, 0 }, r[4];
-	int rc = xfer(c, r, 4);
-
-	*v = sys_get_be32(r);
-	return rc;
-}
-
-/* TN-02155: enable takes 5 us; wait that -10 %, then 8 busy polls of 1 us = 1.6x. Expiry: error. */
+/* enable with a log line on timeout */
 static int enable_x(void)
 {
-	uint8_t c[4] = { OP_ENABLE_X, 0x08, 0, 0 }, b[4] = { OP_CHECK_BUSY, 0, 0, 0 };
-	uint8_t busy = 0x80;
+	int rc = mx2_sspi_enable_x();
 
-	if (xfer(c, NULL, 0)) {
-		return -EIO;
-	}
-	k_busy_wait(4);
-	for (int i = 0; i < 8 && (busy & 0x80); i++) {
-		xfer(b, &busy, 1);
-		k_busy_wait(1);
-	}
-	if (busy & 0x80) {
+	if (rc == -ETIMEDOUT) {
 		LOG_WRN("sspi busy 12 us after ISC_ENABLE_X (limit 8 polls), FPGA absent?");
-		return -ETIMEDOUT;
 	}
-	return 0;
-}
-
-static void disable_x(void)
-{
-	uint8_t d[4] = { OP_DISABLE, 0, 0, 0 }, n[4] = { OP_NOOP, 0xFF, 0xFF, 0xFF };
-
-	xfer(d, NULL, 0);
-	xfer(n, NULL, 0);
+	return rc;
 }
 
 /* UFM pages SERIAL_PAGE0.. via sequential LSC_READ_UFM (first page of each command repeats). */
 static int read_ufm_serial(uint8_t out[UNIT_SERIAL_LEN])
 {
-	uint8_t buf[(CHUNK_PAGES + 1) * PAGE], init[4] = { OP_INIT_UFM, 0, 0, 0 };
+	uint8_t buf[(CHUNK_PAGES + 1) * PAGE], init[4] = { MX2_OP_INIT_UFM, 0, 0, 0 };
 	uint32_t st;
 	int rc = enable_x();
 
 	if (rc) {
-		disable_x();
+		mx2_sspi_disable();
 		return rc;
 	}
-	read32(OP_READ_STATUS, &st);
-	if (!(st & ST_READ_EN)) {
-		disable_x();
+	mx2_sspi_op32(MX2_OP_READ_STATUS, &st);
+	if (!(st & MX2_ST_READ_EN)) {
+		mx2_sspi_disable();
 		return -EACCES;
 	}
-	xfer(init, NULL, 0);
+	mx2_sspi_xfer(init, 4, NULL, 0);
 	for (int p = 0; p < SERIAL_PAGE0 + SERIAL_PAGES; p += CHUNK_PAGES) {
-		uint8_t c[4] = { OP_READ_UFM, 0x10, 0, CHUNK_PAGES + 1 };
+		uint8_t c[4] = { MX2_OP_READ_UFM, 0x10, 0, CHUNK_PAGES + 1 };
 
-		if (xfer(c, buf, sizeof(buf))) {
-			disable_x();
+		if (mx2_sspi_xfer(c, 4, buf, sizeof(buf))) {
+			mx2_sspi_disable();
 			return -EIO;
 		}
 		for (int i = 0; i < CHUNK_PAGES; i++) {
@@ -131,7 +75,7 @@ static int read_ufm_serial(uint8_t out[UNIT_SERIAL_LEN])
 			}
 		}
 	}
-	disable_x();
+	mx2_sspi_disable();
 	return 0;
 }
 #endif /* HAVE_SSPI */
@@ -159,7 +103,7 @@ void unit_id_init(void)
 #if HAVE_SSPI
 	uint32_t id;
 
-	if (read32(OP_IDCODE, &id) || id != IDCODE_LCMXO2_1200) {
+	if (mx2_sspi_op32(MX2_OP_IDCODE, &id) || id != IDCODE_LCMXO2_1200) {
 		LOG_WRN("sspi IDCODE 0x%08x, UFM serial skipped", id);
 	} else if (read_ufm_serial(ufm) == 0 && serial_ok(ufm)) {
 		memcpy(s_hantek, ufm, UNIT_SERIAL_LEN);
@@ -203,9 +147,10 @@ static int cmd_id(const struct shell *sh, size_t argc, char **argv)
 	shell_print(sh, "model   %s", s_model);
 #if HAVE_SSPI
 	uint32_t id, uc;
-	uint8_t c[4] = { OP_TRACEID, 0, 0, 0 }, tr[8];
+	uint8_t c[4] = { MX2_OP_TRACEID, 0, 0, 0 }, tr[8];
 
-	if (read32(OP_IDCODE, &id) || read32(OP_USERCODE, &uc) || xfer(c, tr, 8)) {
+	if (mx2_sspi_op32(MX2_OP_IDCODE, &id) || mx2_sspi_op32(MX2_OP_USERCODE, &uc) ||
+	    mx2_sspi_xfer(c, 4, tr, 8)) {
 		shell_error(sh, "fpga   sspi error");
 		return -EIO;
 	}
