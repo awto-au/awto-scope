@@ -1,3 +1,4 @@
+#include "meter.h"
 #include "screens/screen_waveform.h"
 #include "screens/keys.h"
 #include "a2k/ui/screen_mgr.h"
@@ -348,25 +349,26 @@ void screen_waveform_key(void *ctx, uint8_t key)
     update_trig_ui();
 }
 
+static struct meter_stream s_meter;
+
+/* Line 1: DC mean, AC RMS, total RMS over the last frames; line 2: pp and frequency. */
 static void show_meas(void)
 {
     a2k_measure_t m;
     float vpc = a2k_volts_per_code(s_frame->mv_per_div);
-    float ts = s_frame->ts;
-    char pp[12], rms[12], f[12] = "---";
+    char pp[12], dc[12] = "---", ac[12] = "---", rms[12] = "---", f[12] = "---";
 
     a2k_measure(s_frame->s, FPGA_CAPTURE_DEPTH, &m);
     a2k_fmt_si(pp, sizeof(pp), m.pp * vpc, "V");
-    a2k_fmt_si(rms, sizeof(rms), m.ac_rms * vpc, "V");
+    if (meter_stream_feed(&s_meter, s_frame, 0, METER_FRAMES_DEFAULT) && s_meter.last.valid) {
+        a2k_fmt_si(dc, sizeof(dc), (float)s_meter.last.dc_uv * 1e-6f, "V");
+        a2k_fmt_si(ac, sizeof(ac), (float)s_meter.last.acrms_uv * 1e-6f, "V");
+        a2k_fmt_si(rms, sizeof(rms), (float)s_meter.last.rms_uv * 1e-6f, "V");
+    }
     if (m.period_valid) {
-        a2k_fmt_si(f, sizeof(f), 1.0f / (m.period_samples * ts), "Hz");
+        a2k_fmt_si(f, sizeof(f), 1.0f / (m.period_samples * s_frame->ts), "Hz");
     }
-    if (m.level_valid) {
-        lv_label_set_text_fmt(s_meas, "pp %s  rms %s\nf %s  duty %d%%", pp, rms, f,
-                              (int)(m.duty_pct + 0.5f));
-    } else {
-        lv_label_set_text_fmt(s_meas, "pp %s  rms %s\nflat: no timing", pp, rms);
-    }
+    lv_label_set_text_fmt(s_meas, "dc %s ac %s rms %s\npp %s  f %s", dc, ac, rms, pp, f);
 }
 
 /* CH2 on the CH1 time axis: s_pts x for samples i0.. i0 + n - 1 */

@@ -13,6 +13,7 @@ from pathlib import Path
 TESTS = {
     "test_measure.c": ["src/dsp/measure.c"],
     "test_scale.c": ["src/dsp/scale.c"],
+    "test_meter.c": ["src/dsp/meter.c", "src/dsp/scale.c", "src/dsp/measure.c"],
     "test_cal.c": ["src/dsp/cal.c"],
     "test_acq_limit.c": ["src/dsp/acq_limit.c"],
     "test_fs9721.c": ["src/dsp/fs9721.c"],
