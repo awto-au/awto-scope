@@ -7,6 +7,7 @@
 #include <zephyr/shell/shell.h>
 #include "a2k/util/hexarg.h"
 #include "a2k_board/diag_log.h"
+#include "a2k_board/fpga.h"
 #include "a2k_board/stock_fpga.h"
 #include "stock_fpga_priv.h"
 
@@ -297,10 +298,18 @@ static int cmd_cap(const struct shell *sh, size_t argc, char **argv)
 	return rc;
 }
 
-/* stock awgsine [amp] [hz]: stock fw_awg_mode_enable order: REG1c amplitude (LE; word = A_peak * cal / 2.5 * 32767, 0x6665 = 2.0 V peak at cal 1.0),
- * REG1e offset (0x7fff = 0 V), REG18 DDS word (LE, Hz * 2^32 / 250 MHz, fw_fpga_awg_freq),
- * full-scale table (BE int16, negated), REG02 bit6 set on top of the last REG02 write. */
-#define AWG_DDS_HZ 250000000ULL
+/* stock awgsine [amp hex] [hz dec]: raw REG1c word (0x6665 = 2.0 V peak at cal 1.0), REG1e 0x7fff (0 V).
+ * stock awgv <hz dec> <peak mV dec> [off mV dec]: words from the unit's stored cal (fpga_awg_volts). */
+static int awg_report(const struct shell *sh, uint16_t amp, uint16_t off, uint32_t hz, const char *src)
+{
+	uint32_t en = 0;
+	int rc = stock_fpga_awg(amp, off, hz);
+
+	stock_fpga_shadow(0x02, &en);
+	OUT(sh, "awg sine: REG1c=0x%04x REG1e=0x%04x %u Hz%s, REG02=0x%02x rc=%d", amp, off, hz, src, en, rc);
+	return rc;
+}
+
 static int cmd_awgsine(const struct shell *sh, size_t argc, char **argv)
 {
 	diag_log_show();
@@ -310,35 +319,23 @@ static int cmd_awgsine(const struct shell *sh, size_t argc, char **argv)
 	    (argc > 2 && !arg_num(sh, argv[2], 0xFFFFFFFF, &hz))) {
 		return -EINVAL;
 	}
-	uint32_t word = (uint32_t)((((uint64_t)hz << 32) + AWG_DDS_HZ / 2) / AWG_DDS_HZ);
-	static uint8_t buf[2 + 2 * AWG_PTS];
-	const uint8_t amp_le[2] = { amp & 0xff, amp >> 8 };
-	const uint8_t off_le[2] = { 0xff, 0x7f };
-	const uint8_t freq_le[4] = { word, word >> 8, word >> 16, word >> 24 };
-	uint32_t r02 = 0;
+	return awg_report(sh, amp, 0x7fff, hz, " (raw)");
+}
 
-	stock_fpga_shadow(0x02, &r02);
-	const uint8_t en = r02 | 0x40;
+static int cmd_awgv(const struct shell *sh, size_t argc, char **argv)
+{
+	diag_log_show();
+	uint32_t hz, peak, off = 0;
+	const bool neg = argc > 3 && argv[3][0] == '-';
+	uint16_t amp, offw;
+	bool cal_ok;
 
-	buf[0] = ST_AWG;
-	buf[1] = 0x00;
-	for (int i = 0; i < AWG_PTS; i++) {
-		int16_t v = -(int16_t)(32767.0f * sinf(2.0f * 3.14159265f * i / AWG_PTS));
-
-		buf[2 + 2 * i] = (uint16_t)v >> 8;
-		buf[3 + 2 * i] = v & 0xff;
+	if (!arg_num(sh, argv[1], 0xFFFFFFFF, &hz) || !arg_num(sh, argv[2], 10000, &peak) ||
+	    (argc > 3 && !arg_num(sh, argv[3] + neg, 10000, &off))) {
+		return -EINVAL;
 	}
-	k_mutex_lock(&sfpga_lock, K_FOREVER);
-	int rc = sfpga_write(0x1c, amp_le, 2);
-
-	rc = rc ?: sfpga_write(0x1e, off_le, 2);
-	rc = rc ?: sfpga_write(0x18, freq_le, 4);
-	rc = rc ?: sfpga_xfer(buf, sizeof(buf), 0);
-	rc = rc ?: sfpga_write(0x02, &en, 1);
-	k_mutex_unlock(&sfpga_lock);
-	OUT(sh, "awg sine: REG1c=0x%04x REG1e=0x7fff REG18=0x%08x (%u Hz) table %d pts, REG02=0x%02x rc=%d",
-		    amp, word, hz, AWG_PTS, en, rc);
-	return rc;
+	fpga_awg_volts(peak, neg ? -(int32_t)off : (int32_t)off, &amp, &offw, &cal_ok);
+	return awg_report(sh, amp, offw, hz, cal_ok ? " (stock cal)" : " (no stock cal: 1/0)");
 }
 
 /* stock stats [clear]: register-read retry counters */
@@ -364,6 +361,7 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sub_stock,
 	SHELL_CMD_ARG(burst, NULL, "burst <addr hex> <n dec> [8] [x]: ring read; x = all bytes", cmd_burst, 3, 2),
 	SHELL_CMD_ARG(cap, NULL, "cap [div dec] [tbl hex] [n dec]: set rate, arm, wait, read", cmd_cap, 1, 3),
 	SHELL_CMD_ARG(awgsine, NULL, "awgsine [amp hex] [hz dec]: REG1c amp (6665 = 2.0 V peak x 1/cal; ~2.21 V on a unit with cal 0.905), REG1e 0 V, REG18 freq (1000), sine, on", cmd_awgsine, 1, 2),
+	SHELL_CMD_ARG(awgv, NULL, "awgv <hz dec> <peak mV dec> [off mV dec, may be -]: sine, words from the unit's stored cal", cmd_awgv, 3, 1),
 	SHELL_CMD_ARG(dummy, NULL, "dummy <ff|00>: read dummy byte", cmd_dummy, 2, 0),
 	SHELL_SUBCMD_SET_END);
 SHELL_CMD_REGISTER(stock, &sub_stock, "Hantek V07 FPGA design, stock SPI protocol (awto-2000#237)", NULL);

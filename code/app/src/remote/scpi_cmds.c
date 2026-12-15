@@ -2,6 +2,7 @@
  * Command list and units: docs/hantek/scpi.md. */
 #include "remote/scpi_port.h"
 #include "remote/scpi_dmm.h"
+#include "remote/scpi_awg.h"
 
 #include <math.h>
 #include <string.h>
@@ -556,5 +557,11 @@ const scpi_command_t scpi_cmds[] = {
 	{ .pattern = "DMM:FUNCtion?", .callback = scpi_dmm_func_q },
 	{ .pattern = "DMM:MEASure?", .callback = scpi_dmm_meas_q },
 #endif
+	{ .pattern = "SOURce:VOLTage[:LEVel][:IMMediate][:AMPLitude]", .callback = scpi_awg_volt },
+	{ .pattern = "SOURce:VOLTage[:LEVel][:IMMediate][:AMPLitude]?", .callback = scpi_awg_volt_q },
+	{ .pattern = "SOURce:VOLTage[:LEVel][:IMMediate]:OFFSet", .callback = scpi_awg_offs },
+	{ .pattern = "SOURce:VOLTage[:LEVel][:IMMediate]:OFFSet?", .callback = scpi_awg_offs_q },
+	{ .pattern = "OUTPut[:STATe]", .callback = scpi_awg_output },
+	{ .pattern = "OUTPut[:STATe]?", .callback = scpi_awg_output_q },
 	SCPI_CMD_LIST_END
 };

@@ -58,4 +58,7 @@ int stock_fpga_cap_poll(uint16_t *trig, uint16_t *end);
 /* 'pairs' CH1/CH2 samples from even ring byte 'start', wrapping at STOCK_RING. */
 int stock_fpga_cap_read(uint16_t start, uint8_t *ch1, uint8_t *ch2, size_t pairs);
 
+/* Sine out: REG1c amp word, REG1e offset word, hz (0 = output off). */
+int stock_fpga_awg(uint16_t amp, uint16_t off, uint32_t hz);
+
 #endif /* A2K_BOARD_STOCK_FPGA_H */
