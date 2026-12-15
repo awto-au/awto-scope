@@ -16,7 +16,7 @@ struct aw2_uart_stats {
 	uint32_t tx_hwm;     /* most bytes queued in the TX ring */
 	uint32_t tx_short;   /* writes the ring only partly took (shell retries) */
 	uint32_t log_bytes;   /* bytes the log backend wrote */
-	uint32_t log_blocked; /* log writes the TX ring could not hold (finished by polling) */
+	uint32_t log_dropped; /* log bytes the TX ring could not hold (dropped) */
 	uint32_t log_isr_drop; /* log messages raised in an ISR and dropped (no stack to format) */
 };
 

@@ -182,8 +182,7 @@ void aw2_console_log_write(const uint8_t *data, size_t len)
 		n = ring_buf_put(&s.tx_rb, data, len);
 		tx_kick();
 		if (n < len) {
-			s.st.log_blocked++;
-			tx_blocking_put(data + n, len - n);
+			s.st.log_dropped += len - n; /* never drain the DMA from here: it eats the shell's TX_RDY */
 		}
 		if (s.mirror != NULL) {
 			s.mirror(data, len);
@@ -452,8 +451,8 @@ static int cmd_stats(const struct shell *sh, size_t argc, char **argv)
 	shell_print(sh, "ORE %u, FE %u, NE %u, dma_err %u", a.ore, a.fe, a.ne, a.dma_err);
 	shell_print(sh, "tx_total %u, tx_dma_err %u, tx ring %u B hwm %u, tx_short %u", a.tx_total,
 		    a.tx_dma_err, ring_buf_capacity_get(&s.tx_rb), a.tx_hwm, a.tx_short);
-	shell_print(sh, "log_bytes %u, log_blocked %u, log_isr_drop %u", a.log_bytes,
-		    a.log_blocked, a.log_isr_drop);
+	shell_print(sh, "log_bytes %u, log_dropped %u, log_isr_drop %u", a.log_bytes,
+		    a.log_dropped, a.log_isr_drop);
 	return 0;
 }
 
