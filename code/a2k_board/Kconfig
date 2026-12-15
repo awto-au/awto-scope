@@ -174,6 +174,10 @@ config AW2_KEYPAD
     bool "5×4 GPIO key matrix, scanned from a k_timer (pins from DT kscan0)"
     depends on GPIO
 
+config AW2_ISR_STACK_WATCH
+    bool "Diag: panic when the ISR stack's 0xAA headroom drops under 64 B"
+    select INIT_STACKS
+
 config AW2_STOCK_DFU
     bool "Jump to the stock bootloader's USB DFU (shell: dfu, SCPI: SYST:DFU)"
     depends on CRC && GPIO

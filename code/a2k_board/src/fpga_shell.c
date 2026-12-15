@@ -9,6 +9,7 @@
 #include <a2k_board/spi1.h>
 #include <zephyr/shell/shell.h>
 #include "fpga_priv.h"
+#include "a2k/util/hexarg.h"
 
 #if defined(CONFIG_SHELL)
 
@@ -59,9 +60,15 @@ static void hexdump(const struct shell *sh, uint16_t addr, const uint8_t *buf, s
 
 static int cmd_read(const struct shell *sh, size_t argc, char **argv)
 {
-	uint16_t addr = strtoul(argv[1], NULL, 16);
-	size_t n = argc > 2 ? strtoul(argv[2], NULL, 0) : 1;
+	uint32_t addr, n = 1;
 	static uint8_t buf[FPGA_MAX_BURST];
+
+	/* address is hex with or without 0x ("fpga read 1f10"); count is decimal or 0x */
+	if (!a2k_parse_hex(argv[1], 0xFFFF, &addr) ||
+	    (argc > 2 && !a2k_parse_num(argv[2], FPGA_MAX_BURST, &n)) || n == 0) {
+		shell_error(sh, "fpga read: <addr hex> [n 1..%u]", (unsigned int)FPGA_MAX_BURST);
+		return -EINVAL;
+	}
 	int rc = fpga_read(addr, buf, n);
 
 	if (rc) {
@@ -74,12 +81,20 @@ static int cmd_read(const struct shell *sh, size_t argc, char **argv)
 
 static int cmd_write(const struct shell *sh, size_t argc, char **argv)
 {
-	uint16_t addr = strtoul(argv[1], NULL, 16);
+	uint32_t addr, b;
 	uint8_t buf[16];
 	size_t n = MIN(argc - 2, sizeof(buf));
 
+	if (!a2k_parse_hex(argv[1], 0xFFFF, &addr)) {
+		shell_error(sh, "fpga write: <addr hex> <byte hex>...");
+		return -EINVAL;
+	}
 	for (size_t i = 0; i < n; i++) {
-		buf[i] = strtoul(argv[2 + i], NULL, 16);
+		if (!a2k_parse_hex(argv[2 + i], 0xFF, &b)) {
+			shell_error(sh, "fpga write: bad byte '%s' (hex)", argv[2 + i]);
+			return -EINVAL;
+		}
+		buf[i] = b;
 	}
 	int rc = fpga_write(addr, buf, n);
 
@@ -89,20 +104,24 @@ static int cmd_write(const struct shell *sh, size_t argc, char **argv)
 	return rc;
 }
 
-/* fpga capture [level] [n] [force] [decim]: rising edge, hysteresis 8, n/2 post-trigger samples.
- * decim = log2: sample period 4 ns << decim. */
+/* fpga capture [level hex] [n dec] [force] [decim dec]: rising edge, hysteresis 8, n/2 post-trigger
+ * samples. decim = log2: sample period 4 ns << decim. */
 static int cmd_capture(const struct shell *sh, size_t argc, char **argv)
 {
 	struct fpga_trigger trig = { .edge = FPGA_EDGE_RISING, .level = 128, .hyst = 8 };
-	size_t n = argc > 2 ? MIN(strtoul(argv[2], NULL, 0), 250) : 16;
+	uint32_t n = 16, level = 128, decim = 0;
 	static uint8_t win[FPGA_CAPTURE_DEPTH];
 	uint8_t wp = 0;
 
-	if (argc > 1) {
-		trig.level = strtoul(argv[1], NULL, 0);
+	if ((argc > 1 && !a2k_parse_hex(argv[1], 0xFF, &level)) ||
+	    (argc > 2 && !a2k_parse_num(argv[2], 250, &n)) ||
+	    (argc > 4 && !a2k_parse_num(argv[4], 15, &decim))) {
+		shell_error(sh, "fpga capture: [level hex 0..ff] [n 0..250] [force] [decim 0..15]");
+		return -EINVAL;
 	}
+	trig.level = level;
 	trig.force = argc > 3 && !strcmp(argv[3], "force");
-	trig.decim = argc > 4 ? MIN(strtoul(argv[4], NULL, 0), 15) : 0;
+	trig.decim = decim;
 	trig.post = MAX(n / 2, 1);
 	int rc = fpga_capture(&trig, &wp);
 
@@ -128,11 +147,10 @@ static int cmd_capture(const struct shell *sh, size_t argc, char **argv)
 /* fpga offset <1|2> <hex word>: front-end offset PWM (pads 3 and 2); high fraction = 1 - word / 65536 */
 static int cmd_offset(const struct shell *sh, size_t argc, char **argv)
 {
-	unsigned int ch = strtoul(argv[1], NULL, 0);
-	uint16_t word = strtoul(argv[2], NULL, 16);
+	uint32_t ch, word;
 
-	if (ch < 1 || ch > 2) {
-		shell_error(sh, "fpga offset: channel is 1 or 2");
+	if (!a2k_parse_num(argv[1], 2, &ch) || ch < 1 || !a2k_parse_hex(argv[2], 0xFFFF, &word)) {
+		shell_error(sh, "fpga offset: <1|2> <word hex>");
 		return -EINVAL;
 	}
 	int rc = fpga_offset_set(ch - 1, word);
@@ -159,19 +177,31 @@ static int cmd_awg(const struct shell *sh, size_t argc, char **argv)
 			shell_error(sh, "fpga awg: wave is sine|square|ramp|tri|off");
 			return -EINVAL;
 		}
-		hz = argc > 2 ? strtoul(argv[2], NULL, 0) : 1000;
+		if (argc > 2 && !a2k_parse_num(argv[2], 62500000u, &hz)) {
+			shell_error(sh, "fpga awg: hz 0..62500000");
+			return -EINVAL;
+		}
+		hz = argc > 2 ? hz : 1000;
 	}
 	for (size_t i = 3; i < argc; i++) {
 		raw = raw || !strcmp(argv[i], "raw");
 		pin60 = pin60 && strcmp(argv[i], "mute0");
 	}
+	uint32_t v1 = raw ? 0x5CAE : 2000, v2 = raw ? 0x7FFF : 0;
+	bool neg2 = argc > 4 && argv[4][0] == '-';
+
+	if ((argc > 3 && strcmp(argv[3], "raw") && strcmp(argv[3], "mute0") &&
+	     !(raw ? a2k_parse_hex(argv[3], 0xFFFF, &v1) : a2k_parse_num(argv[3], 10000, &v1))) ||
+	    (argc > 4 && strcmp(argv[4], "raw") && strcmp(argv[4], "mute0") &&
+	     !(raw ? a2k_parse_hex(argv[4], 0xFFFF, &v2) : a2k_parse_num(argv[4] + neg2, 10000, &v2)))) {
+		shell_error(sh, "fpga awg: <wave|off> [hz] [peak_mV | amp hex] [off_mV | off hex] [raw] [mute0]");
+		return -EINVAL;
+	}
 	if (raw) {
-		amp = argc > 3 ? strtoul(argv[3], NULL, 16) : 0x5CAE;
-		off = argc > 4 ? strtoul(argv[4], NULL, 16) : 0x7FFF;
+		amp = v1;
+		off = v2;
 	} else {
-		fpga_awg_volts(argc > 3 ? strtol(argv[3], NULL, 0) : 2000,
-			       argc > 4 && strcmp(argv[4], "raw") && strcmp(argv[4], "mute0") ? strtol(argv[4], NULL, 0) : 0,
-			       &amp, &off, &cal_ok);
+		fpga_awg_volts(v1, neg2 ? -(int32_t)v2 : (int32_t)v2, &amp, &off, &cal_ok);
 	}
 	int rc = fpga_awg_set(wave, hz, amp, off, pin60);
 
@@ -315,9 +345,9 @@ static int cmd_bench(const struct shell *sh, size_t argc, char **argv)
 SHELL_SUBCMD_SET_CREATE(sub_fpga, (fpga));
 SHELL_SUBCMD_ADD((fpga), ping, NULL, "Check aw2_gateware responds on SPI1", cmd_probe, 0, 0);
 SHELL_SUBCMD_ADD((fpga), ident, NULL, "Stock design ident register (REG 0x05)", cmd_ident, 0, 0);
-SHELL_SUBCMD_ADD((fpga), read, NULL, "read <addr hex> [n]", cmd_read, 2, 1);
-SHELL_SUBCMD_ADD((fpga), write, NULL, "write <addr> <byte>...", cmd_write, 3, 15);
-SHELL_SUBCMD_ADD((fpga), capture, NULL, "capture [level] [n] [force] [decim]: arm, wait, print window; decim = log2", cmd_capture, 1, 4);
+SHELL_SUBCMD_ADD((fpga), read, NULL, "read <addr hex> [n dec]", cmd_read, 2, 1);
+SHELL_SUBCMD_ADD((fpga), write, NULL, "write <addr hex> <byte hex>...", cmd_write, 3, 15);
+SHELL_SUBCMD_ADD((fpga), capture, NULL, "capture [level hex] [n dec] [force] [decim dec]: arm, wait, print window; decim = log2", cmd_capture, 1, 4);
 SHELL_SUBCMD_ADD((fpga), offset, NULL, "offset <1|2> <hex word>: front-end offset PWM, 8000 = 50 %", cmd_offset, 3, 0);
 SHELL_SUBCMD_ADD((fpga), awg, NULL, "awg <sine|square|ramp|tri|off> [hz] [peak_mV] [off_mV] [raw] [mute0]", cmd_awg, 2, 5);
 SHELL_SUBCMD_ADD((fpga), dbg, NULL, "dbg: ring write address moves = ADC clock domain running", cmd_dbg, 1, 0);
