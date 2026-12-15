@@ -123,7 +123,9 @@ void unit_id_init(void)
 	if (s_serial_ok) {
 		strcpy(s_id, s_hantek);
 	}
-	memcpy(unit_id_usb_sn, s_id, MIN(strlen(s_id), (size_t)UNIT_SERIAL_LEN));
+	for (size_t i = 0; i < MIN(strlen(s_id), (size_t)UNIT_SERIAL_LEN); i++) {
+		unit_id_usb_sn[i] = s_id[i]; /* no NUL: space-padded fixed-length descriptor */
+	}
 	s_model[1] = (s_awg == 0) ? 'C' : 'D';
 	LOG_INF("unit id: serial %s, awg %d", s_serial_ok ? "ok" : "none", s_awg);
 }
