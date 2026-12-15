@@ -45,6 +45,10 @@ R_DECIM            = 0x1C14           # [3:0] log2 decimation
 R_POSTDLY          = 0x1C18
 R_MEASOFF          = 0x1F04
 R_AFE1, R_AFE2     = 0x1D00, 0x1D01   # CH1/CH2 front-end byte -> U1/U7 74HC595
+R_AFE_DIV          = 0x1D02           # shift step = value + 1 fabric clocks (default 31: SHCP 0.49 MHz)
+R_AFE_CFG          = 0x1D03           # bit0 LSB first, bit1 invert the byte
+R_AFE_RAW1, R_AFE_RAW2 = 0x1D04, 0x1D05   # bench bit-bang: [0] DS [1] SHCP [2] STCP, [3] pads follow these bits
+AFE_DIV_INIT       = 31
 # byte-frontend (Diamond) variant only
 R_PWM1L, R_PWM1H   = 0x1D10, 0x1D11   # CH1 offset PWM word (pin 3)
 R_PWM2L, R_PWM2H   = 0x1D12, 0x1D13   # CH2 offset PWM word (pin 2, drive enabled by R_FAST bit 2)
@@ -157,9 +161,16 @@ class Aw2Gateware(Elaboratable):
         # AFE bytes: written in the config domain, shifted out by the fabric clock
         afe_val = [Signal(8, name=f"afe{c}_val") for c in (1, 2)]
         afe_tgl = [Signal(name=f"afe{c}_tgl") for c in (1, 2)]
+        r_afe_div = Signal(8, init=AFE_DIV_INIT); r_afe_cfg = Signal(2)
+        r_afe_raw = [Signal(4, name=f"afe{c}_raw") for c in (1, 2)]
+        pre = Signal(8); afe_step = Signal()
+        m.d.comb += afe_step.eq(pre == 0)
+        m.d.sync += pre.eq(Mux(afe_step, r_afe_div, pre - 1))
         for c in range(2):
-            sh = AfeShift(div=4)
+            sh = AfeShift()
             m.submodules[f"afe{c + 1}"] = sh
+            m.d.comb += [sh.step.eq(afe_step), sh.lsb.eq(r_afe_cfg[0]), sh.inv.eq(r_afe_cfg[1]),
+                         sh.raw_en.eq(r_afe_raw[c][3]), sh.raw.eq(r_afe_raw[c][:3])]
             pend = Signal(name=f"afe{c + 1}_pend")
             with m.If(toggle_pulse(afe_tgl[c])):
                 m.d.sync += pend.eq(1)
@@ -235,7 +246,9 @@ class Aw2Gateware(Elaboratable):
                  (R_TLEVEL, [r_level.eq(data)]), (R_THYST, [r_hyst.eq(data)]),
                  (R_POSTDLY, [r_post.eq(data)]), (R_DECIM, [r_decim.eq(data)]),
                  (R_AFE1, [afe_val[0].eq(data), afe_tgl[0].eq(~afe_tgl[0])]),
-                 (R_AFE2, [afe_val[1].eq(data), afe_tgl[1].eq(~afe_tgl[1])])]
+                 (R_AFE2, [afe_val[1].eq(data), afe_tgl[1].eq(~afe_tgl[1])]),
+                 (R_AFE_DIV, [r_afe_div.eq(data)]), (R_AFE_CFG, [r_afe_cfg.eq(data)]),
+                 (R_AFE_RAW1, [r_afe_raw[0].eq(data)]), (R_AFE_RAW2, [r_afe_raw[1].eq(data)])]
             if bm:
                 w += [(R_PWM1L, [r_pwm[0][:8].eq(data)]), (R_PWM1H, [r_pwm[0][8:].eq(data)]),
                       (R_PWM2L, [r_pwm[1][:8].eq(data)]), (R_PWM2H, [r_pwm[1][8:].eq(data)]),
@@ -403,7 +416,7 @@ def simulate():
         # AFE bytes over SPI -> the two 74HC595s
         await frame(ctx, CMD_WRITE, 0x1D, 0x00, data=[0x81])  # CH1 10 mV/div, low-range coil
         await frame(ctx, CMD_WRITE, 0x1D, 0x01, data=[0x68])  # CH2 10 V/div, high-range coil
-        for _ in range(100): await ctx.tick()               # one shift = 72 clocks at div=4
+        for _ in range(2600): await ctx.tick()              # one shift = 68 steps x 32 clocks at the default divider
 
     hc = [Hc595Model(), Hc595Model()]
     async def watch_595(ctx):
@@ -545,7 +558,21 @@ def simulate_byte():
         res["dbg"] = (True, [], await frame(ctx, CMD_READ, 0x1F28, reads=1))
         res["ident"] = await frame(ctx, CMD_READ, 0x1F08, reads=2) + await frame(ctx, CMD_READ, 0x1F10, reads=4)
         await frame(ctx, CMD_WRITE, 0x1D00, data=[0x81])
-        await bus_tick(ctx, 200)
+        await bus_tick(ctx, 1400)                           # default divider: 68 steps x 32 clocks
+        res["afe_def"] = hc[0].q
+        await frame(ctx, CMD_WRITE, 0x1D02, data=[0x03])
+        res["afe_div"] = await frame(ctx, CMD_READ, 0x1D02, reads=1)
+        await frame(ctx, CMD_WRITE, 0x1D02, data=[0x00]); await frame(ctx, CMD_WRITE, 0x1D03, data=[0x03])
+        await frame(ctx, CMD_WRITE, 0x1D01, data=[0x30])    # LSB first + inverted: 0x30 -> 0xCF reversed 0xF3
+        await bus_tick(ctx, 120)
+        res["afe_cfg"] = hc[1].q
+        await frame(ctx, CMD_WRITE, 0x1D03, data=[0x00])
+        for i in range(7, -1, -1):                          # raw bit-bang 0xA5 into U1
+            b = (0xA5 >> i) & 1
+            await frame(ctx, CMD_WRITE, 0x1D04, data=[0x08 | b]); await frame(ctx, CMD_WRITE, 0x1D04, data=[0x08 | b | 2])
+        await frame(ctx, CMD_WRITE, 0x1D04, data=[0x08]); await frame(ctx, CMD_WRITE, 0x1D04, data=[0x0C])
+        await bus_tick(ctx, 20)
+        res["afe_raw"] = hc[0].q
         flags["done"] = True
 
     hc = [Hc595Model(), Hc595Model()]
@@ -574,9 +601,10 @@ def simulate_byte():
     dbg = res.get("dbg", (False, [], []))
     ok_dbg = dbg[0] and len(dbg[2]) == 1
     ok_id = res.get("ident") == [0x01, 0x01, *b"AW2G"]
-    ok_afe = hc[0].q == 0x81
+    ok_afe = (res.get("afe_def") == 0x81 and res.get("afe_div") == [3] and res.get("afe_cfg") == 0xF3
+              and res.get("afe_raw") == 0xA5)
     for name, ok, info in (("capture", ok_cap, [c[1:] for c in caps]), ("pwm/fast", ok_pwm, (res.get("pwm"), res.get("fast"))),
-                           ("ver/pll/ident", ok_id, res.get("ident")), ("afe", ok_afe, hc[0].q)):
+                           ("ver/pll/ident", ok_id, res.get("ident")), ("afe", ok_afe, (res.get("afe_def"), res.get("afe_div"), res.get("afe_cfg"), res.get("afe_raw")))):
         print(f"  byte frontend {name:<14}: {info}  {'PASS' if ok else 'FAIL'}")
     for name, ok, info in (("awg", ok_awg, (awg, st, ofs, a0, res.get("awg_rb"), res.get("awg_off"))),
                            ("forced trig", ok_force, res.get("force")), ("debug regs", ok_dbg, dbg)):

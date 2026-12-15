@@ -426,6 +426,8 @@ ENCA/ENCB are 180° out of phase at 125 MHz. Per channel the bench gets 125 MS/s
 
 U1 and U7 are NOT daisy-chained.
 - **Open (awto-2000#275):** with aw2 driving these pads, V/div and DC coupling have no effect (CH1 acts AC-coupled, gain ~5x low). V07 drives the same front end correctly. 595 OE/MR pads, if FPGA-driven, are not in this table.
+  - aw2 shifts at a 0.49 MHz SHCP by default (REG 0x1D02 = 31), the rate of the audible hb_relay image; the first AFE builds ran 15.6 MHz.
+  - Bench bit-bang: REG 0x1D04 (U1) / 0x1D05 (U7), bit 3 = pads follow bits 2:0 = {STCP, SHCP, DS}; REG 0x1D03 bit 0 = LSB first, bit 1 = invert.
 
 ### Unknown / Unresolved Pins
 
