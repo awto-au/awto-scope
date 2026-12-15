@@ -45,9 +45,9 @@ target_sources(app PRIVATE
 )
 target_sources(app PRIVATE src/fonts/aw_s12.c src/fonts/aw_b16.c src/fonts/aw_u28.c)
 target_sources_ifdef(CONFIG_AW2_STOCK_FPGA app PRIVATE src/scope_acq_stock.c)
-target_sources_ifdef(CONFIG_AW2_KEY_TEST app PRIVATE src/screens/screen_boot.c src/screens/screen_diagpage.c
-    src/screens/screen_fonts.c src/fonts/aw_rfont.c src/fonts/aw_fonts_gen.c
-    src/fonts/aw_u28_565.c src/fonts/aw_b16_565.c)
+target_sources_ifdef(CONFIG_AW2_KEY_TEST app PRIVATE src/screens/screen_boot.c src/screens/screen_diagpage.c)
+target_sources_ifdef(CONFIG_AW2_FONT_565 app PRIVATE src/screens/screen_fonts.c src/fonts/aw_rfont.c
+    src/fonts/aw_fonts_gen.c src/fonts/aw_u28_565.c src/fonts/aw_b16_565.c)
 target_sources_ifdef(CONFIG_AW2_STOCK_FPGA app PRIVATE src/screens/screen_relaytest.c)
 
 # SCPI parser, vendored (third_party/scpi-parser/README.md). USE_FULL_ERROR_LIST: SYST:ERR? text.

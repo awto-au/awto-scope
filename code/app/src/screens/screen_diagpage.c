@@ -2,7 +2,9 @@
  * aw2_gateware (awto-2000#247). Plain aw_s12 labels, 4 rows each; only changed blocks redraw. */
 #include "screens/screen_diagpage.h"
 #include "screens/keys.h"
+#ifdef CONFIG_AW2_FONT_565
 #include "screens/screen_fonts.h"
+#endif
 #include "a2k/ui/screen_mgr.h"
 #include "a2k_board/diag_log.h"
 #include "a2k_board/fpga.h"
@@ -466,24 +468,13 @@ static void diagpage_key(void *ctx, uint8_t key)
 	switch (key) {
 	case KEY_F1:    s_page = 0; s_sub = 0; break;
 	case KEY_F2:    s_page = AW2_FIRST; s_sub = 0; break;
+#ifdef CONFIG_AW2_FONT_565
 	case KEY_F3:    a2k_screen_set_root(&screen_fonts_ops, NULL); return;   /* Fonts page */
+#endif
 	case KEY_LEFT:
-	case KEY_UP:
-		if (s_sub > 0) {
-			s_sub--;
-		} else {
-			s_page = (s_page + N_PAGES - 1) % N_PAGES;
-		}
-		break;
+	case KEY_UP:    s_sub ? s_sub-- : (s_page = (s_page + N_PAGES - 1) % N_PAGES); break;
 	case KEY_RIGHT:
-	case KEY_DOWN:
-		if (s_more) {
-			s_sub++;
-		} else {
-			s_page = (s_page + 1) % N_PAGES;
-			s_sub = 0;
-		}
-		break;
+	case KEY_DOWN:  s_more ? s_sub++ : (s_sub = 0, s_page = (s_page + 1) % N_PAGES); break;
 	case KEY_MENU:
 	case KEY_ENTER: (void)supervisor_post(MSG_KEYPAD, DIAG_KEY_SHOW); return;
 	default:        return;

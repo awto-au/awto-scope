@@ -221,8 +221,8 @@ estimate of the actual analog output chain (3PD5651E DAC -> op-amp -> BNC):
 - **Power-hold:** GPIO latch the MCU must assert to stay powered after button release
   (trace it -- needed early in init or unit powers off).
 - **USB:** PA11/PA12 = USB DM/DP (FS device). VID 0x0483 PID 0x2d42.
-- **Untraced outputs:** PB8, PB9 — never referenced in firmware, purpose unknown, needs board trace.
-- **Other inputs:** PA0/1/2, PC1 (PUPD) -- never referenced in firmware. Purpose unknown; needs board trace.
+- **Outputs:** PB8 = LED_POWER_GREEN; PB9 = LCD-init output, function unknown (see gpio-pinout.md).
+- **Other inputs:** PA0 = power button sense (likely), PA1/PC1 configured but unread, PA2 = USART2_TX (inferred); see gpio-pinout.md.
 
 ## USB
 - **USB FS device** (STM32 native). Used for DFU + the data/control link. (The vendor

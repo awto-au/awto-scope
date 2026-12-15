@@ -334,7 +334,8 @@ all transactions and returns synthetic sine data for BURST_READ.
 
 **From OEM RE:** DDS frequency word = `freq_hz * 4294967296.0 / 250000000.0` (250 MHz DDS
 clock, 32-bit accumulator; 25 MHz crystal × FPGA PLL; confirmed from `dbl_dds_freq_scale`/`dbl_dds_div_2p5` constants in `fw_awg_apply_freq`). 6 waveform types: sine, square, triangle, sawtooth, pulse
-(narrow/wide), noise. Amplitude and offset set via FPGA registers.
+(narrow/wide), noise. Amplitude REG1c / offset REG1e take volts through the per-unit UFM cal (scale 0x2A0, trim 0x2A4, valid flag 0x29C):
+`amp = A_peak * scale / 2.5 * 32767`, `off = 32767 - (V + trim) * scale / 2.5 * 32767`. Raw words skip the cal (awto-2000#273).
 
 ---
 

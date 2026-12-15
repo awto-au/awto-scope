@@ -29,6 +29,10 @@ config AW2_LCD_DEBUG
 config AW2_KEY_TEST
     bool "Boot screen is a key test: keys light their cell, no navigation"
 
+config AW2_FONT_565
+    bool "RGB565 bench fonts on the diag Fonts page (+23 KB flash)"
+    depends on AW2_KEY_TEST
+
 config AW2_LCD_DMA
         bool "LCD DMA transfer backend"
         depends on AW2_LCD && DMA
@@ -173,6 +177,10 @@ config AW2_CALIBRATION
 config AW2_KEYPAD
     bool "5×4 GPIO key matrix, scanned from a k_timer (pins from DT kscan0)"
     depends on GPIO
+
+config AW2_ISR_STACK_WATCH
+    bool "Diag: panic when the ISR stack's 0xAA headroom drops under 64 B"
+    select INIT_STACKS
 
 config AW2_STOCK_DFU
     bool "Jump to the stock bootloader's USB DFU (shell: dfu, SCPI: SYST:DFU)"

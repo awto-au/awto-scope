@@ -25,7 +25,7 @@ static inline void dmm_unit_text(const struct dmm_reading *r, char *b, size_t n)
 /* "-1.234 mV", "OL kΩ", "----" */
 static inline void dmm_reading_text(const struct dmm_reading *r, char *b, size_t n)
 {
-	char u[16];
+	char u[8];   /* prefix + unit: at most 2 + 2 UTF-8 bytes */
 	uint32_t mag = (uint32_t)(r->count < 0 ? -r->count : r->count);
 	uint32_t div = r->frac_digits == 3 ? 1000 : r->frac_digits == 2 ? 100 : r->frac_digits == 1 ? 10 : 1;
 
@@ -37,7 +37,7 @@ static inline void dmm_reading_text(const struct dmm_reading *r, char *b, size_t
 	} else if (div == 1) {
 		snprintf(b, n, "%s%u %s", r->count < 0 ? "-" : "", mag, u);
 	} else {
-		snprintf(b, n, "%s%u.%0*u %s", r->count < 0 ? "-" : "", mag / div, r->frac_digits, mag % div, u);
+		snprintf(b, n, "%s%u.%0*u %s", r->count < 0 ? "-" : "", mag / div, (int)(r->frac_digits % 4u), mag % div, u);
 	}
 }
 

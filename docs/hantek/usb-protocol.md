@@ -288,7 +288,7 @@ Source: [lucaoli/Hantek](https://github.com/lucaoli/Hantek) + firmware audit of 
 |-------|------|------|-------|
 | `0x00` | `AWG_TYPE` | `[5]`=type `0..7` | `0`=Square, `1`=Ramp, `2`=Sine, `3`=Trap, `4-7`=Arb1-4. Only rebuilds the output table if the type changed. Send LAST (after freq/amp/offset): sending it first against an already-matching stored type is a silent no-op. See `hantek_proto.set_awg()`. |
 | `0x01` | `AWG_FREQ` | `[5:9]`=LE uint32 Hz | |
-| `0x02` | `AWG_AMP` | `[5:7]`=LE uint16 mV (scaled x k/d in firmware) | **`[7]` is ignored: no sign byte.** |
+| `0x02` | `AWG_AMP` | `[5:7]`=LE uint16 mV, zero-to-peak, open-circuit | **`[7]` is ignored: no sign byte.** Firmware applies the per-unit AWG cal: REG1c = A × scale / 2.5 × 32767 ([firmware-calibration.md](firmware-calibration.md)). |
 | `0x03` | `AWG_OFF` | `[5:7]`=LE uint16 mV, `[7]`=1 means negative | DC offset. |
 | `0x04` | `AWG_SQUARE_DUTY` | `[5]`=**u8 percent** | Capture below sends `0x32` = 50 %. |
 | `0x05` | `AWG_RAMP_DUTY` | `[5]`=**u8 percent** | Ramp symmetry. |
@@ -349,7 +349,7 @@ Handler: `fw_usb_cali_write_handler`. Selector = `[4]`. Calibration targets and 
 | `0x02` / `0x03` / `0x04` | MachXO2 FPGA reprogram steps (next section). Busy-poll has no timeout (GH#193). |
 | `0x05` | **Remote control**: `[5]`=1 on / 0 off, written to SRAM `0x2000d3da`; also resets the key-queue count (`0x2000d3f1`) to 0. While on, the main loop (`fw_app_main`) sends key codes to the USB key queue (read `0x06`) instead of the UI and only runs the USB parser. Earlier "AWG-present override" label was wrong. |
 | `0x06` | Voltage calibration factors (5 channels x int16 fields), then `fw_fpga_write_config(1)`. |
-| `0x07` | AWG DDS calibration `[5..6]`. |
+| `0x07` | AWG calibration: amplitude scale from `[7..8]`, offset trim from `[5..6]` (sign `[9]`), stored to UFM. Formulas: [firmware-calibration.md](firmware-calibration.md). |
 | `0x08` | Current-shunt calibration `[5..6]`. |
 | `0x09` | Serial number, 32 bytes at `[5]`, saved to UFM. |
 | `0x0a` | `fw_scope_full_reinit(10)` = HTHardDll `dsoFactorySetup` (DLL adds `Sleep(3000)` then ReadAllSet). **Effect not yet traced**: what state it resets is unknown. |

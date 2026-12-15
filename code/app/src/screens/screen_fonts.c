@@ -33,7 +33,7 @@ static void show(void)
 {
 	char buf[640];
 
-	lv_obj_add_flag(s_sample, LV_OBJ_FLAG_HIDDEN);
+	lv_obj_set_hidden(s_sample, true);
 	if (s_page == 0) {
 		table_text(buf, sizeof(buf));
 		lv_label_set_text(s_body, buf);
@@ -47,7 +47,7 @@ static void show(void)
 		 f->flash);
 	lv_label_set_text(s_body, buf);
 	if (f->sample[0]) {
-		lv_obj_remove_flag(s_sample, LV_OBJ_FLAG_HIDDEN);
+		lv_obj_set_hidden(s_sample, false);
 		lv_obj_set_style_text_font(s_sample, f->font, LV_PART_MAIN);
 		lv_label_set_text(s_sample, f->sample);
 		lv_obj_set_pos(s_sample, 4, 40);
@@ -88,7 +88,7 @@ static void fonts_enter(void *ctx)
 	ARG_UNUSED(ctx);
 	s_scr = lv_obj_create(NULL);
 	lv_obj_set_style_bg_color(s_scr, lv_color_black(), LV_PART_MAIN);
-	lv_obj_remove_flag(s_scr, LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_set_scrollable(s_scr, false);
 	lv_obj_set_style_pad_all(s_scr, 0, LV_PART_MAIN);
 	lv_obj_set_style_border_width(s_scr, 0, LV_PART_MAIN);
 	s_body = mk(s_scr, &aw_s12, 4);

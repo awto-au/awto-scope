@@ -16,6 +16,7 @@ TESTS = {
     "test_cal.c": ["src/dsp/cal.c"],
     "test_acq_limit.c": ["src/dsp/acq_limit.c"],
     "test_fs9721.c": ["src/dsp/fs9721.c"],
+    "test_hexarg.c": ["src/util/hexarg.c"],
 }
 CFLAGS = ["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-D_DEFAULT_SOURCE"]
 # Compile + run of one test: well under 1 s each; 3x a cold gcc run as the backstop.
@@ -92,6 +93,11 @@ def main() -> int:
         else:
             out("font_to_lvgl --check: skipped (no Noto TTFs: set AWTO_FONT_DIRS)")
         out(f"host_tests: {total - fails}/{total} pass")
+        # Structure gate: new violations vs code/scripts/repo_health_baseline.json fail the run.
+        r = subprocess.run([sys.executable, str(Path(__file__).with_name("repo_health.py")), "--check"],
+                           capture_output=True, text=True, timeout=30)
+        out(r.stdout.splitlines()[-1] if r.stdout else "repo_health: no output")
+        fails += r.returncode != 0
     return 1 if fails else 0
 
 

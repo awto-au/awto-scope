@@ -68,9 +68,9 @@
 ```
 +0x000  u8      validity byte; != 1 at boot -> fw_volt_cali_float_table_init (all gains = 1.0)
 +0x004  float[2][2][10]   per-slice gain, mode x adc x step   (to +0x0a3)
-+0x0a4  flag byte (!= 1 -> fw_awg_reset_state)
-+0x0a8  DDS vertical cal float,   written by USB cal sub 7
-+0x0ac  DDS horizontal cal float, written by USB cal sub 7
++0x0a4  u8      AWG cal valid (UFM 0x29C); != 1 at boot -> fw_awg_reset_state (scale 1.0, trim 0)
++0x0a8  float   AWG amplitude cal scale (UFM 0x2A0), USB cal sub 7 "dds_cali_data"
++0x0ac  float   AWG offset trim, volts (UFM 0x2A4), USB cal sub 7 "dds_horiz_cali_data"
 +0x0b0  flag byte (!= 1 -> fw_volt_cali_table_tail_set)
 +0x0b4  current-shunt cal float,  written by USB cal sub 8
 +0x0b8  char[32]  unit serial string (also selects the model name, see hardware-calibration.md)
@@ -78,6 +78,8 @@
 
 - Gain use (`fw_acq_read_correct_samples`, 0x0801e314): `scaled = (raw - voffset_baseline - 0x80) * gain[mode][ch][step]`; per-channel, per-V/div gain trim in codes (not per ADC slice; slice skew is the separate interleave delta at `+0x1e8/+0x1ec`).
 - Access by case: single-channel CH1 `+4`, CH2 `+0x2c`; dual-channel CH1 `+0x54`, CH2 `+0x7c`.
+- AWG use (awto-2000#245): REG1c amplitude = `trunc(A_peak * scale / 2.5 * 32767)` (`fw_awg_set_amplitude_word`); REG1e offset = `32767 - (off + trim) * scale / 2.5 * 32767` (`fw_awg_set_offset`). A_peak and off are open-circuit volts; register detail in [fpga-spi.md](fpga-spi.md#reg-0x1c--awg-amplitude).
+- Hardware peak = word / 32767 * 2.5 / scale: scale < 1 compensates an output stage with gain > 1. Example unit: scale 0.9053, trim -0.0255 V → 2.0 V peak = 0x5CB2, 0 V = 0x812D.
 - aw2 use: `persist_stock_cal()` reads these floats (UFM pages 31..41, read-only) into Q15; `scope_acq` applies single-channel CH1 gain to each capture and trigger readouts convert with `a2k_cal_fwd/inv` (awto-scope#1). Volts = (code - 128) * gain * mV/div / 25.
 - Offsets `+0x0a4..+0x0b7` come from the USB write handler (`g_usb_cali_wave_ptr` = this block) and the post-load flag checks; the `+0x0a4` / `+0x0b0` flag roles are from `g_cali_flag_block` and are not traced further.
 
@@ -119,7 +121,7 @@ Write side, `fw_usb_cali_write_handler` (0x08031c40), selector byte[4]:
 | Sub | Target | Persistence |
 |---|---|---|
 | `0x06` | volt-cal gain floats `+0x04..` (int16 fields scaled to float; scale constants unresolved), sets `+0x00` = 1 | `fw_fpga_write_config(1)` (UFM) |
-| `0x07` | DDS cal `+0xa8` / `+0xac` | `fw_fpga_write_config(1)` |
+| `0x07` | AWG cal: scale `+0xa8` = u16 `[7..8]` × k / 4.5, trim `+0xac` = u16 `[5..6]` × k / 6400 (negative if `[9]` = 1); re-applies REG1c/REG1e | `fw_fpga_write_config(1)` |
 | `0x08` | current-shunt cal `+0xb4` | none seen |
 | `0x09` | 32-byte serial to `+0xb8` | `fw_fpga_write_config(1)` |
 | `0x0b`, [5]=1..6 | DAC table (`g_scope_cali_block`, below) | sub 6 only: `fw_scope_config_save_flash` (MCU flash); no UFM write |
