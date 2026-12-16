@@ -229,8 +229,8 @@ bool scope_acq_latest(struct scope_frame *out, uint32_t *seen)
 }
 
 /* Offset-DAC (RC) settle after a front-end change, waited once after the discarded record.
- * Value from the vdiv_settle runs (awto-2000#280): 1.25 x the last bad-to-good time. */
-#define OFFSET_SETTLE_MS 100
+ * Value: the first read that was good in vdiv_settle (awto-2000#280). */
+#define OFFSET_SETTLE_MS 45
 
 static uint32_t s_afe_applied = UINT32_MAX;   /* scope_cfg_gen() last pushed to the relays */
 static uint32_t s_cap_gen = UINT32_MAX;       /* s_afe_applied / timebase of the last good capture */
