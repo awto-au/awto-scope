@@ -59,6 +59,9 @@ bool scope_acq_latest(struct scope_frame *out, uint32_t *seen);
  * Falls back to the newest on timeout. Returns false if there has been no capture. */
 bool scope_acq_fresh(struct scope_frame *out);
 
+/* Stops the run and makes f the newest frame (stored waveform recall). */
+void scope_acq_inject(const struct scope_frame *f);
+
 /* Re-arm with the current settings (scope_cfg setters call this). */
 void scope_acq_kick(void);
 /* Captures begun so far: a frame whose start is above this was captured after the call. */

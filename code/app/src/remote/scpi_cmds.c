@@ -4,6 +4,7 @@
 #include "remote/scpi_dmm.h"
 #include "remote/scpi_awg.h"
 #include "remote/scpi_scope.h"
+#include "remote/scpi_misc.h"
 
 #include <errno.h>
 #include <math.h>
@@ -375,10 +376,13 @@ const scpi_command_t scpi_cmds[] = {
 	{ .pattern = "WAVeform:PREamble?", .callback = wav_preamble_q },
 	{ .pattern = "WAVeform:DATA?", .callback = wav_data_q },
 	SCPI_SCOPE_COMMANDS
+	SCPI_MISC_COMMANDS
 #if defined(CONFIG_AW2_DMM)
 	{ .pattern = "DMM:FUNCtion", .callback = scpi_dmm_func },
 	{ .pattern = "DMM:FUNCtion?", .callback = scpi_dmm_func_q },
 	{ .pattern = "DMM:MEASure?", .callback = scpi_dmm_meas_q },
+	{ .pattern = "DMM:HOLD", .callback = scpi_dmm_hold },
+	{ .pattern = "DMM:HOLD?", .callback = scpi_dmm_hold_q },
 #endif
 	{ .pattern = "SOURce:VOLTage[:LEVel][:IMMediate][:AMPLitude]", .callback = scpi_awg_volt },
 	{ .pattern = "SOURce:VOLTage[:LEVel][:IMMediate][:AMPLitude]?", .callback = scpi_awg_volt_q },

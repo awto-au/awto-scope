@@ -26,6 +26,12 @@ struct scope_view {
 	uint8_t mfn;          /* enum scope_mfn: what Enter does when no menu is open */
 };
 
+struct scope_cfg;
+/* Cursor position (0..255 across the graticule) <-> volts or seconds for channel ch. */
+float scope_view_cur_value(const struct scope_cfg *c, bool time, unsigned int ch, uint8_t pos);
+/* Nearest position, or -1 if the value is off the graticule. */
+int scope_view_cur_pos(const struct scope_cfg *c, bool time, unsigned int ch, float value);
+
 struct scope_view *scope_view(void);
 void scope_view_defaults(void);
 const char *scope_mfn_name(unsigned int mfn);

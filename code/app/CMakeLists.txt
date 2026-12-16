@@ -54,6 +54,7 @@ target_sources(app PRIVATE
     src/remote/scpi_scope.c
     src/remote/scpi_dmm.c
     src/remote/scpi_awg.c
+    src/remote/scpi_misc.c
 )
 target_sources(app PRIVATE src/fonts/aw_s12.c src/fonts/aw_b16.c src/fonts/aw_u28.c)
 target_sources_ifdef(CONFIG_AW2_STOCK_FPGA app PRIVATE src/scope_acq_stock.c)
