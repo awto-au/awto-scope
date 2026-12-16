@@ -210,8 +210,19 @@ bool scope_acq_latest(struct scope_frame *out, uint32_t *seen)
 	return fresh;
 }
 
+static uint32_t s_afe_applied = UINT32_MAX;   /* scope_cfg_gen() last pushed to the relays */
+static uint32_t s_cap_gen = UINT32_MAX;       /* s_afe_applied / timebase of the last good capture */
+static uint8_t s_cap_tb = UINT8_MAX;
+
+/* Range or rate change not yet captured: a stale_start backend spends one capture on it. */
+static bool change_pending(const struct acq_backend *be)
+{
+	return be->stale_start && (scope_cfg_gen() != s_cap_gen || scope_acq_get_timebase() != s_cap_tb);
+}
+
 /* Wait for a capture begun after the call: the in-flight one finishes, then a new one
- * (a2k_acq_limit_ms: 2 x the backend's worst_ms x 1.25). No backend yet: nothing will come. */
+ * (a2k_acq_limit_ms: 2 x (worst_ms + pending relay switching) x 1.25, + 1.25 x worst_ms for a
+ * discarded capture). False if none came: a stale frame is never returned as fresh. */
 bool scope_acq_fresh(struct scope_frame *out)
 {
 	uint32_t seen = 0;
@@ -231,13 +242,15 @@ bool scope_acq_fresh(struct scope_frame *out)
 		LOG_WRN("scope_acq: no capture backend (no aw2_gateware, no V07 ident)");
 		return any;
 	}
-	int64_t limit_ms = a2k_acq_limit_ms(be->worst_ms(scope_acq_get_timebase()));
+	uint32_t worst = be->worst_ms(scope_acq_get_timebase());
+	uint32_t afe_ms = scope_cfg_gen() != s_afe_applied ? SCOPE_CHANNELS * be->afe_ms : 0;
+	int64_t limit_ms = a2k_acq_limit_ms(worst + afe_ms) + (change_pending(be) ? (worst * 5 + 3) / 4 : 0);
 
 	while (scope_acq_running() && !(any && out->start > after)) {
 		if (k_uptime_get() - t0 > limit_ms) {
 			LOG_WRN("scope_acq: no fresh capture in %lld ms (limit %lld ms)",
 				k_uptime_get() - t0, limit_ms);
-			break;
+			return false;
 		}
 		k_sleep(K_MSEC(1));
 		any |= scope_acq_latest(out, &seen);
@@ -330,6 +343,7 @@ static uint32_t aw2_worst_ms(uint8_t tb)
 
 static const struct acq_backend acq_aw2 = {
 	.capture = aw2_capture, .sample_s = aw2_sample_s, .worst_ms = aw2_worst_ms,
+	.afe_ms = FPGA_AFE_PULSE_MS + FPGA_AFE_SETTLE_MS,
 };
 /* aw2_gateware answering wins; else the stock V07 design if built in and its ident matches. */
 static const struct acq_backend *pick(void)
@@ -344,8 +358,6 @@ static const struct acq_backend *pick(void)
 #endif
 	return NULL;
 }
-
-static uint32_t s_afe_applied = UINT32_MAX;
 
 /* Push the scope_cfg front end to the relays when the configuration changed; CH2 only on V07. */
 static void afe_sync(bool dual)
@@ -423,8 +435,15 @@ static void acq_thread(void *a, void *b, void *c)
 		atomic_set(&s_state, s_work.roll ? SCOPE_ST_ROLL :
 			   s_work.sweep == SCOPE_SWEEP_AUTO ? SCOPE_ST_AUTO : SCOPE_ST_WAIT);
 
-		int rc = be->capture(&s_work, gen);
+		/* first record after a change starts with samples taken under the old settings: discard */
+		bool discard = !s_work.roll && change_pending(be);
+		int rc = discard ? be->capture(&s_work, gen) : 0;
 
+		rc = rc ?: be->capture(&s_work, gen);
+		if (rc == 0) {
+			s_cap_gen = s_afe_applied;
+			s_cap_tb = s_work.tb;
+		}
 		if (rc) {
 			if (rc != -EAGAIN) {
 				LOG_WRN("scope_acq: capture failed rc=%d", rc);

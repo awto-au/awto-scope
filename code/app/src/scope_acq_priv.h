@@ -12,6 +12,10 @@ struct acq_backend {
 	float (*sample_s)(uint8_t tb);
 	/* Worst-case ms for one capture at tb, trigger wait and bus work included. */
 	uint32_t (*worst_ms)(uint8_t tb);
+	/* ms to switch one channel's front end (relay pulse + settle), before the next capture. */
+	uint32_t afe_ms;
+	/* AUTO can freeze before the pre-trigger part refills (V07): drop the first record after a change. */
+	bool stale_start;
 };
 
 /* Stopped, or trigger / timebase changed since gen was read: abandon the wait and re-arm. */

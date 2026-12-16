@@ -13,10 +13,8 @@
 #include "a2k_board/persist.h"
 #endif
 
-/* Latching AFE relay: coil on for PULSE, off, then SETTLE before the next change. OEM
- * fw_fpga_ch1_frontend values; relay part unidentified. Shorter timing: awto-2000#225. */
-#define AFE_PULSE_MS  50
-#define AFE_SETTLE_MS 50
+#define AFE_PULSE_MS  FPGA_AFE_PULSE_MS
+#define AFE_SETTLE_MS FPGA_AFE_SETTLE_MS
 
 /* V/div -> RANGE[7:5] + relay coil, OEM table (docs/hantek/fpga-spi.md §3). */
 static const struct {

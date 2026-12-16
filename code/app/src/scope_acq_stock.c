@@ -261,15 +261,16 @@ static int stock_capture(struct scope_frame *f, atomic_val_t gen)
 #define CFG_XACT 10   /* REG 0a 0c 02 03, arm, 0f 0e 06 08, and the re-arm 17 */
 #define UFM_XACT (1 + ZERO_PAGES)
 
-/* Trigger wait <= one record, then POST samples; plus what one capture does on the bus:
- * first-use relay defaults, zero-code load, config with its settle, poll reads, burst
- * (split at the ring end) with READ_TRIES (3) attempts each. SPI time from a2k_spi_ms. */
+/* V07 fills the whole ring before an AUTO freeze (awto-2000#280), then POST samples; plus what one
+ * capture does on the bus: first-use relay defaults, zero-code load, config with its settle, poll
+ * reads, burst (split at the ring end) with READ_TRIES (3) attempts each. SPI time from a2k_spi_ms. */
 static uint32_t stock_worst_ms(uint8_t tb)
 {
 	struct fpga_afe a;
 	uint32_t ms = tb >= A2K_TB_ROLL_FIRST ?
 		      (uint32_t)ceilf(roll_point_s(tb) * 1000.0f) + SCOPE_ACQ_POLL_MS :
-		      (uint32_t)ceilf((PAIRS + POST_MAX) * (float)rate_for(tb).ns * 1e-6f) + SCOPE_ACQ_POLL_MS;
+		      (uint32_t)ceilf(((float)STOCK_RING / 2.0f + POST_MAX) * (float)rate_for(tb).ns * 1e-6f) +
+		      SCOPE_ACQ_POLL_MS;
 
 	for (unsigned int ch = 0; ch < 2; ch++) {
 		ms += fpga_afe_get(ch, &a) ? 2 * STOCK_FPGA_RELAY_MS : 0;
@@ -282,4 +283,5 @@ static uint32_t stock_worst_ms(uint8_t tb)
 
 const struct acq_backend acq_stock = {
 	.capture = stock_capture, .sample_s = stock_sample_s, .worst_ms = stock_worst_ms,
+	.afe_ms = 2 * STOCK_FPGA_RELAY_MS, .stale_start = true,
 };

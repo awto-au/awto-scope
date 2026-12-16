@@ -91,6 +91,9 @@ struct fpga_afe {
 int              fpga_afe_cfg(const struct fpga_afe *a, uint8_t *cfg);
 /* Smallest OEM V/div step >= mv, or 0 if mv is above the largest. */
 uint16_t         fpga_afe_vdiv_ceil(uint32_t mv);
+/* Latching AFE relay: coil on for PULSE, off, then SETTLE (OEM fw_fpga_ch1_frontend; shorter: awto-2000#225). */
+#define FPGA_AFE_PULSE_MS  50
+#define FPGA_AFE_SETTLE_MS 50
 /* Set channel 0/1: write cfg with its relay coil bit, wait, write without (latching relay). */
 int              fpga_afe_set(unsigned int ch, uint8_t cfg);
 /* fpga_afe_cfg + fpga_afe_set, and remember *a for fpga_afe_get. */
