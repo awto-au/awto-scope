@@ -188,6 +188,15 @@
 	};
 };
 
+/* Pin speed: SCK and MOSI at 50 MHz output mode (pinctrl default is 10 MHz). awto-2000#283 */
+&spi1_sck_master_pa5 {
+	slew-rate = "max-speed-50mhz";
+};
+
+&spi1_mosi_master_pa7 {
+	slew-rate = "max-speed-50mhz";
+};
+
 &spi1 {                   /* [V] FPGA runtime link: SPI1 + PA4 chip-select (OEM fw_fpga_spi_init) */
 	/* STM32F1 pinctrl uses _master_/_slave_ suffix for SPI direction */
 	pinctrl-0 = <&spi1_sck_master_pa5 &spi1_miso_master_pa6 &spi1_mosi_master_pa7>;

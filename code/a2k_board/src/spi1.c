@@ -17,9 +17,20 @@ LOG_MODULE_REGISTER(aw2_spi1, LOG_LEVEL_INF);
 		      SPI_CR1_SSI | SPI_CR1_SSM | SPI_CR1_RXONLY | SPI_CR1_DFF | SPI_CR1_BIDIMODE | \
 		      SPI_CR1_CRCEN)
 
+#define RT_NODE DT_NODELABEL(fpga_spi)
+#define RT_SLOTS 4
+
 static K_MUTEX_DEFINE(s_lock);
 static SPI_TypeDef *const s_regs = (SPI_TypeDef *)DT_REG_ADDR(SPI_NODE);
 static const struct stm32_pclken s_pclken = STM32_CLOCK_INFO(0, SPI_NODE);
+
+/* Runtime-link rate: one value for every fpga_spi user (the SSPI port keeps its own spec).
+ * Zephyr skips reconfiguration while the config pointer is unchanged, so the spec copy rotates
+ * to a slot neither device (spi1, spi1_dma) last used whenever the rate changes. */
+static uint32_t s_hz = DT_PROP(RT_NODE, spi_max_frequency);
+static const struct gpio_dt_spec s_rt_cs = SPI_CS_GPIOS_DT_SPEC_GET(RT_NODE);
+static struct spi_dt_spec s_rt[RT_SLOTS];
+static unsigned int s_cur, s_used[2];
 
 static size_t set_len(const struct spi_buf_set *s)
 {
@@ -29,6 +40,64 @@ static size_t set_len(const struct spi_buf_set *s)
 		n += s->buffers[i].len;
 	}
 	return n;
+}
+
+static uint32_t pclk(void)
+{
+	uint32_t clk;
+
+	if (clock_control_get_rate(DEVICE_DT_GET(STM32_CLOCK_CONTROL_NODE),
+				   (clock_control_subsys_t)&s_pclken, &clk) < 0) {
+		return 0;
+	}
+	return clk;
+}
+
+/* BR field for the fastest divider not above hz (as the Zephyr driver), or -1 if even /256 is too fast */
+static int br_for(uint32_t clk, uint32_t hz)
+{
+	int br = 0;
+
+	while (br < 7 && (clk >> (br + 1)) > hz) {
+		br++;
+	}
+	return (clk >> (br + 1)) > hz ? -1 : br;
+}
+
+uint32_t aw2_spi1_pclk(void)
+{
+	return pclk();
+}
+
+uint32_t aw2_spi1_hz_get(void)
+{
+	return s_hz;
+}
+
+uint32_t aw2_spi1_hz_actual(uint32_t hz)
+{
+	uint32_t clk = pclk();
+	int br = clk && hz ? br_for(clk, hz) : -1;
+
+	return br < 0 ? 0 : clk >> (br + 1);
+}
+
+int aw2_spi1_hz_set(uint32_t hz)
+{
+	if (!aw2_spi1_hz_actual(hz)) {
+		return -EINVAL;
+	}
+	unsigned int n;
+
+	k_mutex_lock(&s_lock, K_FOREVER);
+	n = s_cur;
+	do {
+		n = (n + 1) % RT_SLOTS;
+	} while (n == s_used[0] || n == s_used[1]);
+	s_cur = n;
+	s_hz = hz;
+	k_mutex_unlock(&s_lock);
+	return 0;
 }
 
 /* CR1 config bits (SPE excluded) the Zephyr driver would program for this spec, or 0 = not eligible */
@@ -43,17 +112,10 @@ static uint32_t cr1_want(const struct spi_config *c, uint32_t *byte_cyc)
 		return 0;
 	}
 	if (c->frequency != s_freq) {
-		uint32_t clk;
-		int br = 0;
+		uint32_t clk = pclk();
+		int br = clk ? br_for(clk, c->frequency) : -1;
 
-		if (clock_control_get_rate(DEVICE_DT_GET(STM32_CLOCK_CONTROL_NODE),
-					   (clock_control_subsys_t)&s_pclken, &clk) < 0) {
-			return 0;
-		}
-		while (br < 7 && (clk >> (br + 1)) > c->frequency) {
-			br++;
-		}
-		if ((clk >> (br + 1)) > c->frequency) {
+		if (br < 0) {
 			return 0;
 		}
 		s_cr1 = SPI_CR1_MSTR | SPI_CR1_SSI | SPI_CR1_SSM | (br << SPI_CR1_BR_Pos);
@@ -190,6 +252,11 @@ int aw2_spi1_xfer(const struct spi_dt_spec *spec, const struct spi_buf_set *tx,
 	int rc;
 
 	k_mutex_lock(&s_lock, K_FOREVER);
+	if (spec->config.cs.gpio.port == s_rt_cs.port && spec->config.cs.gpio.pin == s_rt_cs.pin) {
+		s_rt[s_cur] = *spec;
+		s_rt[s_cur].config.frequency = s_hz;
+		spec = &s_rt[s_cur];
+	}
 	if (path == AW2_SPI1_FAST) {
 		rc = fast_xfer(spec, tx, rx);
 	} else if (path == AW2_SPI1_DMA) {
@@ -197,11 +264,13 @@ int aw2_spi1_xfer(const struct spi_dt_spec *spec, const struct spi_buf_set *tx,
 		struct spi_dt_spec use = *spec;
 
 		use.bus = DEVICE_DT_GET(DMA_NODE);
+		s_used[1] = s_cur;
 		rc = spi_transceive_dt(&use, tx, rx);
 #else
 		rc = spi_transceive_dt(spec, tx, rx);
 #endif
 	} else {
+		s_used[0] = s_cur;
 		rc = spi_transceive_dt(spec, tx, rx);
 	}
 	k_mutex_unlock(&s_lock);

@@ -34,8 +34,9 @@
 	dma-names = "rx", "tx";
 };
 
-/* SPI1 stays polled; spi1_dma is the same peripheral with DMA1 ch2 RX / ch3 TX (HIGH = below the
- * USART1 RX ring, ch5). a2k_board/src/spi1.c picks per transfer size. awto-2000#258 */
+/* SPI1 stays polled; spi1_dma is the same peripheral with DMA1 ch2 RX / ch3 TX. a2k_board/src/spi1.c picks
+ * per transfer size. VERY_HIGH ties USART1 RX (ch5); the lower channel wins a tie, so ch2/ch3 beat ch5.
+ * awto-2000#258, awto-2000#283 */
 / {
 	soc {
 		spi1_dma: spi-dma@40013000 {
@@ -48,8 +49,8 @@
 			st,spi-data-width = "limited-8-16-bit";
 			pinctrl-0 = <&spi1_sck_master_pa5 &spi1_miso_master_pa6 &spi1_mosi_master_pa7>;
 			pinctrl-names = "default";
-			dmas = <&dma1 2 (STM32_DMA_PERIPH_RX | STM32_DMA_PRIORITY_HIGH)>,
-			       <&dma1 3 (STM32_DMA_PERIPH_TX | STM32_DMA_PRIORITY_HIGH)>;
+			dmas = <&dma1 2 (STM32_DMA_PERIPH_RX | STM32_DMA_PRIORITY_VERY_HIGH)>,
+			       <&dma1 3 (STM32_DMA_PERIPH_TX | STM32_DMA_PRIORITY_VERY_HIGH)>;
 			dma-names = "rx", "tx";
 			status = "okay";
 		};
