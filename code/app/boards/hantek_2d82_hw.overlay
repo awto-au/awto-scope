@@ -8,9 +8,9 @@
 	};
 };
 
-/* Real 2D82: STM32F103VET6 has 64 KB SRAM (the board DTS gives Renode 1 MB). */
+/* APM32F103VET6: 128 KB SRAM (Geehy DFP IRAM1 + SWD write/readback, awto-2000#281). Renode DTS: 1 MB. */
 &sram0 {
-	reg = <0x20000000 0x10000>;
+	reg = <0x20000000 0x20000>;
 };
 
 /* APM32F103VET6 rated 96 MHz (Geehy datasheet V2.1); USB = PLL/2 via CONFIG_AW2_APM32_96MHZ. awto-2000#229 */
