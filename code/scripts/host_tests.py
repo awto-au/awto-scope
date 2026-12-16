@@ -15,6 +15,7 @@ TESTS = {
     "test_scale.c": ["src/dsp/scale.c"],
     "test_meter.c": ["src/dsp/meter.c", "src/dsp/scale.c", "src/dsp/measure.c"],
     "test_meas_all.c": ["src/dsp/meas_all.c"],
+    "test_autoset.c": ["src/dsp/autoset.c", "src/dsp/scale.c"],
     "test_cal.c": ["src/dsp/cal.c"],
     "test_acq_limit.c": ["src/dsp/acq_limit.c"],
     "test_fs9721.c": ["src/dsp/fs9721.c"],

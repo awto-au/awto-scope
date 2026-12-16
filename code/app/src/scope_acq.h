@@ -59,6 +59,8 @@ bool scope_acq_fresh(struct scope_frame *out);
 
 /* Re-arm with the current settings (scope_cfg setters call this). */
 void scope_acq_kick(void);
+/* Captures begun so far: a frame whose start is above this was captured after the call. */
+uint32_t scope_acq_started(void);
 /* Next capture completes without a trigger event (stock FORCE); applies once. */
 void scope_acq_force(void);
 /* Trigger level to the middle of the source channel's newest frame; false if there is none. */

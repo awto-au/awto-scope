@@ -79,6 +79,11 @@ void scope_acq_kick(void)
 	atomic_inc(&s_trig_gen);
 }
 
+uint32_t scope_acq_started(void)
+{
+	return (uint32_t)atomic_get(&s_started);
+}
+
 void scope_acq_force(void)
 {
 	atomic_set(&s_force, 1);

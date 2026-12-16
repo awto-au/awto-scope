@@ -27,11 +27,15 @@ target_sources(app PRIVATE
     src/scope_acq.c
     src/meter.c
     src/scope_cfg.c
+    src/scope_view.c
+    src/scope_autoset.c
+    src/scope_store.c
     src/screens/screen_placeholder.c
     src/screens/screen_splash.c
     src/screens/screen_home.c
     src/screens/awto_wordmark.c
     src/screens/screen_waveform.c
+    src/screens/scope_menus.c
     src/screens/screen_dmm.c
     src/screens/font_dmm_pos.c
     src/screens/font_dmm_neg.c
