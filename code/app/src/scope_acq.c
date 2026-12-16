@@ -484,8 +484,12 @@ static void acq_thread(void *a, void *b, void *c)
 		s_work.seq = s_latest.seq + 1;
 		s_latest = s_work;
 		for (unsigned int ch = 0; ch < SCOPE_CHANNELS; ch++) {   /* the copy only: roll keeps raw history */
-			if (cfg.ch[ch].invert) {
-				invert(ch ? s_latest.s2 : s_latest.s, FPGA_CAPTURE_DEPTH);
+			uint8_t *d = ch ? s_latest.s2 : s_latest.s;
+
+			if (cfg.ch[ch].coupling == SCOPE_CPL_GND) {   /* the zero line: RANGE 111 offset is uncalibrated (#293) */
+				memset(d, A2K_ZERO_CODE, FPGA_CAPTURE_DEPTH);
+			} else if (cfg.ch[ch].invert) {
+				invert(d, FPGA_CAPTURE_DEPTH);
 			}
 		}
 		k_mutex_unlock(&s_lock);
