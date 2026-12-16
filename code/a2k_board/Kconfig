@@ -14,6 +14,24 @@ config AW2_APM32_96MHZ
     help
       Pair with a DTS PLL x12 / 96 MHz. Wrong on a genuine STM32F103 (72 MHz max).
 
+config AW2_FPU
+    bool "APM32F103xDxE FPU accelerator driver (a2k_fpu) + `fpu` shell bench; diag builds, awto-2000#284"
+    depends on SHELL
+
+config AW2_FPU_CLK_DIV2
+    bool "FPU clock = HCLK/2 (RCM_CFG.FPUPSC); default HCLK/1"
+    depends on AW2_FPU
+
+config AW2_FPU_TIMEOUT_CYCLES
+    int "DONE poll limit in CPU cycles after the last operand write"
+    depends on AW2_FPU
+    default 2000
+    range 100 1000000
+    help
+      Waits for FPU_ISTS.DONE; on expiry the op returns -ETIMEDOUT and logs op, limit, elapsed.
+      UM ch.30 gives no cycle counts, so 2000 cycles is an interim bound.
+      Replace with 1.25 x the worst poll cycles reported by `fpu bench` (awto-2000#284).
+
 config AW2_LEDS
     bool "Front-panel LEDs: power green, Run/Pause green/red"
     depends on GPIO
