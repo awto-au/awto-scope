@@ -75,6 +75,12 @@ static bool vertical(const struct scope_frame *f)
 	for (unsigned int i = 0; i < SCOPE_VDIV_STEPS; i++) {
 		mv[i] = scope_vdiv_mv(i);
 	}
+	for (unsigned int ch = 0; ch < SCOPE_CHANNELS; ch++) {   /* frame taken at another range: wait for the next */
+		if (c.ch[ch].on && (ch ? f->mv_per_div2 && f->mv_per_div2 != scope_vdiv_mv(c.ch[ch].vdiv) :
+				    f->mv_per_div != scope_vdiv_mv(c.ch[ch].vdiv))) {
+			return false;
+		}
+	}
 	for (unsigned int ch = 0; ch < SCOPE_CHANNELS; ch++) {
 		int mn, mx;
 
