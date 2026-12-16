@@ -1,7 +1,7 @@
-/* APM32F103 at 96 MHz: the two register bits Zephyr's STM32F1 clock code can't set.
- * - FLASH wait states: STM32 LL caps at 2; APM32 needs 3 above 72 MHz (UM: FMC CTRL1 WS).
- * - USB /2: APM32 USBDPSC is RCC_CFGR[23:22] (2 = PLL/2); ST only knows bit 22.
- * awto-2000#229.
+/* APM32F103 above 72 MHz: the register bits Zephyr's STM32F1 clock code can't set.
+ * - FLASH wait states: STM32 LL caps at 2; APM32 UM FMC CTRL1 WS: 3 up to 96 MHz, 4 above (undocumented).
+ * - USB divider: APM32 USBDPSC is RCC_CFGR[23:22] (0 /1.5, 1 /1, 2 /2, 3 /2.5); ST only knows bit 22.
+ * awto-2000#229, #282.
  */
 #include <zephyr/kernel.h>
 #include <zephyr/init.h>
@@ -9,8 +9,20 @@
 #include <soc.h>
 #include <stm32_ll_utils.h>
 
-#define APM32_USBDPSC_DIV2 (2U << 22)
-#define APM32_WS_ABOVE_72M 3U
+#define SYSCLK_HZ CONFIG_SYS_CLOCK_HW_CYCLES_PER_SEC
+
+/* USB needs PLL = 48/72/96/120 MHz (UM RCM CFG USBDPSC) */
+#if SYSCLK_HZ == 48000000
+#define APM32_USBDPSC 1U
+#elif SYSCLK_HZ == 72000000
+#define APM32_USBDPSC 0U
+#elif SYSCLK_HZ == 96000000
+#define APM32_USBDPSC 2U
+#elif SYSCLK_HZ == 120000000
+#define APM32_USBDPSC 3U
+#else
+#error "APM32 USB needs SYSCLK 48/72/96/120 MHz"
+#endif
 
 ErrorStatus __real_LL_SetFlashLatency(uint32_t freq);
 
@@ -20,13 +32,13 @@ ErrorStatus __wrap_LL_SetFlashLatency(uint32_t freq)
 	ErrorStatus rc = __real_LL_SetFlashLatency(freq);
 
 	if (freq > MHZ(72)) {
-		MODIFY_REG(FLASH->ACR, FLASH_ACR_LATENCY, APM32_WS_ABOVE_72M);
+		MODIFY_REG(FLASH->ACR, FLASH_ACR_LATENCY, freq > MHZ(96) ? 4U : 3U);
 	}
 	return rc;
 }
 
-/* Runs before PRE_KERNEL_1 clock init; Zephyr later only touches bit 22 (left 0). */
+/* Runs before PRE_KERNEL_1 clock init; Zephyr later only touches bit 22 (left as set here). */
 void board_early_init_hook(void)
 {
-	MODIFY_REG(RCC->CFGR, 3U << 22, APM32_USBDPSC_DIV2);
+	MODIFY_REG(RCC->CFGR, 3U << 22, APM32_USBDPSC << 22);
 }

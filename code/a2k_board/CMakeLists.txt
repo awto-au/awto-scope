@@ -35,6 +35,13 @@ zephyr_include_directories(include)
 if(CONFIG_AW2_APM32_96MHZ)
   zephyr_library_sources(src/apm32_clock.c)
   zephyr_ld_options(-Wl,--wrap=LL_SetFlashLatency)
+  # LTO resolves the clock driver's call internally and skips --wrap (ACR stayed at 2 WS, awto-2000#282)
+  if(NOT TARGET drivers__clock_control)
+    message(FATAL_ERROR "drivers__clock_control target missing: flash wait-state wrap cannot be applied")
+  endif()
+  # source property: lands after Zephyr's global -flto=auto (a target option lands before it)
+  set_property(SOURCE ${ZEPHYR_BASE}/drivers/clock_control/clock_stm32_ll_common.c
+               TARGET_DIRECTORY drivers__clock_control APPEND PROPERTY COMPILE_OPTIONS -fno-lto)
 endif()
 
 # Optional bitstream linked into flash: .incbin of the whole Diamond .bit given at configure time, never in git.
