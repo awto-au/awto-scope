@@ -16,6 +16,47 @@ interoperability and RE reference). For the **NEW clean-room Zephyr firmware's**
 
 ---
 
+## aw2 firmware implementation (CONFIG_AW2_USB_HANTEK)
+
+Code: `code/a2k_board/src/usb_scope.c` (transport), `code/app/src/remote/hantek_proto.c` (dispatch), `code/lib/src/proto/hantek.c` (parse/pack, host-tested).
+
+**Transport**
+- Build: `EXTRA_CONF_FILE` += `hantek_usb.conf`, `DTC_OVERLAY_FILE` += `boards/hantek_usb.overlay`. Default builds are unchanged (VID `0x2FE3` PID `0x0100`, two CDC ports).
+- Device `0x0483:0x2D42`. Interface 0 = vendor class (`0xFF`), bulk OUT `0x02`, bulk IN `0x81`, MPS 64. A spare bulk OUT `0x01` is declared first so first-free assignment lands the real OUT on `0x02`.
+- SCPI CDC ACM moves to interfaces 1-2 (by-id `-if01`). Console CDC port is dropped: USB packet memory is 512 B (btable 64 + EP0 128 + 144 per CDC port + 128 for a bulk pair), a third interface does not fit. Shell and logs stay on USART1.
+- One command in flight: the OUT endpoint is re-armed after the reply. Handler runs on the system workqueue. A reply packet the host does not take within 100 ms is dropped and logged.
+- Host tools claim the first interface that opens (hanteker), so the vendor interface is first. The stock Windows driver binds by device VID/PID and may not bind a composite device.
+
+**Command coverage** (`applied` = drives the instrument, `stored` = kept and read back, `refused` = logged, no effect)
+
+| Bank / cmd | State |
+|---|---|
+| 0 set: run/stop `0x0c`, cursor reset `0x0d`, timebase `0x0e`, trigger level `0x14`/`0x18`, slope `0x11` | applied (`0x18` band bytes ignored) |
+| 0 set: channel on/coupling/probe/BW/V/div/position, hpos `0x0f`, source `0x10`, sweep `0x12`, autoset `0x13` | stored; weak hook `hantek_hook_scope` |
+| 0 read `0x00`-`0x14`, `0x15`, `0x16`, `0x17` | served; run, timebase and trigger are read live |
+| 1 set mode 0-10, 1 read status | applied / served |
+| 2 set type/freq/amp/offset/output | applied for sine; other types stored, output stays off |
+| 2 set duty `4`/`5`, trapezoid `6` | stored (no backend) |
+| 2 set arb upload `7` | refused |
+| 2 read tags 0-6 | served from the stored set; tag 6 returns the fall fraction (stock returns low) |
+| 3 set `0` function, `5` remote | stored; `hantek_hook_function` |
+| 3 set `1`, `0x0d` | ignored, as stock |
+| 3 set `2`-`4` FPGA reprogram, `6`-`0x0c`, `0x0e`/`0x0f` cal, serial, name table, factory setup | refused |
+| 3 read `0` function, `1` UID, `6` keys, `7` AWG present, `9` serial, `0x0a` version, `0x0c` FPGA ident | served |
+| 3 read `0x0b` cal table | no reply data (stale re-send, as for a bad band) |
+| bank > 3, flag > 1 | ignored |
+
+**Where aw2 differs from stock**
+- Unhandled reads re-send the previous reply; with none sent yet, nothing.
+- `0x16` data: both channels interleaved (CH1 first) when both enabled; total = `[5:7] + [7:9]` bytes, at most 6144, 64 per request. Capture depth is 256 samples per channel: windows up to 256 samples per channel are the centre slice, larger ones repeat samples across the record. A window that is not larger than the cursor restarts at 0 (stock underflows). First call stops the scope, the last restarts it.
+- `0x17`: one request streams CH1 then CH2 (enabled channels, 256 B each) in 64 B packets, then a zero length packet when the total is a multiple of 64.
+- Bank 3 read `7`: bit 0 only (no OR with 2), side effect of switching the AWG off is not reproduced.
+- Bank 3 read `9`: serial from the unit UFM, 39 B reply as stock.
+- Remote keys: the keypad hands key codes to `hantek_proto_key()` while remote control is on; queue is 16 deep.
+- DMM overload: last digit `'L'`, other digits as decoded; not verified against stock.
+
+---
+
 ## Device Identification
 
 | Field | Value |

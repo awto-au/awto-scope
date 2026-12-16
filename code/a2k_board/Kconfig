@@ -138,6 +138,15 @@ config AW2_USB
     bool "USB scope protocol (a2k bulk)"
     depends on USB_DEVICE_STACK_NEXT
 
+config AW2_USB_HANTEK
+    bool "Stock Hantek PC protocol: vendor bulk interface 0, VID 0483 PID 2D42"
+    depends on AW2_USB
+    help
+      Lets the stock PC app and hanteker-style tools talk to aw2 (docs/hantek/usb-protocol.md).
+      The 512 B USB packet memory has no room for a third bulk interface: build it with
+      app/hantek_usb.conf + app/boards/hantek_usb.overlay, which drop the console CDC port.
+      The SCPI CDC port moves from interface 0 to 1 (its by-id name ends -if01).
+
 config AW2_SHELL_UART_RING
     bool "Shell on USART1 via one circular RX DMA ring (replaces SHELL_BACKEND_SERIAL)"
     depends on SHELL && !SHELL_BACKEND_SERIAL && DMA && UART_INTERRUPT_DRIVEN

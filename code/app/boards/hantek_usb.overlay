@@ -1,0 +1,8 @@
+/* Hantek PC protocol build: only the SCPI CDC port stays next to the vendor interface. */
+&cdc_acm_uart1 {
+	status = "disabled";
+};
+
+&log_uarts {
+	uarts = <&usart1>;
+};

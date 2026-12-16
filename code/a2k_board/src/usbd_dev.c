@@ -10,8 +10,13 @@
 
 LOG_MODULE_REGISTER(a2k_usbd, LOG_LEVEL_INF);
 
+#if defined(CONFIG_AW2_USB_HANTEK)
+#define A2K_USB_VID 0x0483   /* stock Hantek 2D42 ids: the PC app and hanteker match on them */
+#define A2K_USB_PID 0x2D42
+#else
 #define A2K_USB_VID 0x2FE3   /* unchanged from the legacy stack so host rules keep matching */
 #define A2K_USB_PID 0x0100
+#endif
 #define A2K_USB_MAX_POWER 50 /* 2 mA units, as the legacy CONFIG_USB_MAX_POWER */
 
 USBD_DEVICE_DEFINE(s_usbd, DEVICE_DT_GET(DT_NODELABEL(zephyr_udc0)), A2K_USB_VID, A2K_USB_PID);
