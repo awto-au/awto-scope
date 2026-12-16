@@ -19,7 +19,7 @@ before every capture arm:
 | 0x03 | 3     | `fw_fpga_trigger_band` @ `0x0801f646`      | Hysteresis window lo/center/hi |
 | 0x06 | 2 LE  | `fw_fpga_ch1_trigger_level` @ `0x0801f698` | CH1 trigger level |
 | 0x08 | 2 LE  | `fw_fpga_ch2_trigger_level` @ `0x0801f6da` | CH2 trigger level |
-| 0x17 | 1     | `fw_fpga_trigger_edge` @ `0x0801f876`      | Edge polarity, slope flag, source |
+| 0x17 | 1     | `fw_fpga_trigger_edge` @ `0x0801f876`      | AUTO sweep, slope flag; write re-arms |
 
 Arm is via the `0xc8` bank. Status is read via the `0xa0` bank.
 
@@ -99,23 +99,23 @@ SRAM shadows: `g_ch2_triglevel_lo`, `g_ch2_triglevel_hi`.
 
 ---
 
-## REG 0x17 — Trigger Edge / Source
+## REG 0x17 — Trigger Sweep / Slope
 
 Wire: `[0xa8][0x17][byte]`
 
 ```
  7  6  5  4  3  2    1       0
- TRIG_SRC[5:0]        SLOPE   EDGE_POL
+ TRIG_SRC[5:0]        SLOPE   AUTO
 ```
 
 | Bits | Field | Values |
 |------|-------|--------|
 | [7:2] | `TRIG_SRC` | **RESOLVED 2026-07-13 — dead/always-zero.** No code path in the firmware ever writes a nonzero value here. See below. |
 | [1] | `SLOPE` | `1`=slope-trigger active. Set by `fw_apply_trigger_edge_slope` when `DAT_08011dbc==1`. |
-| [0] | `EDGE_POL` | `1`=rising, `0`=falling. **CONFIRMED** from decompile: UI param `0`(rising) → `bVar4 \|= 1` → EDGE_POL=1. |
+| [0] | `AUTO` | `1` = AUTO sweep (capture completes without a trigger event), `0` = NORMAL (waits). Source cell is USB cmd 0x12 (SDK TriggerSweep: 0 AUTO → set, 1 NORMAL → clear, 2 SINGLE → keep). Bench awto-2000#276 (2026-12-16). Edge polarity is REG 0x03 byte order. |
 
 **Important:** all code paths (`fw_apply_trigger_edge`, `fw_apply_trigger_edge_no_arm`,
-`fw_apply_trigger_polarity`, `fw_apply_trigger_edge_slope`) do read-modify-write only on bits [1:0].
+`fw_apply_trigger_sweep`, `fw_apply_trigger_edge_slope`) do read-modify-write only on bits [1:0].
 
 **LIVE CONFIRMED 2026-07-14 (against a DIFFERENT, currently-flashed mystery firmware build — see note below).**
 Live SWD verification was performed on the bench unit, whose currently-flashed firmware is
@@ -143,7 +143,7 @@ Exhaustive static trace:
 - `fw_fpga_trigger_edge` (the only function that writes REG 0x17) has exactly **4 call sites in the
   entire decompiled corpus**: `fw_apply_trigger_edge`, `fw_apply_trigger_edge_no_arm` (a previously
   undocumented near-duplicate of `fw_apply_trigger_edge` that skips the restart-flag branch),
-  `fw_apply_trigger_edge_slope`, and `fw_apply_trigger_polarity`. All 4 are confirmed RMW-only on
+  `fw_apply_trigger_edge_slope`, and `fw_apply_trigger_sweep`. All 4 are confirmed RMW-only on
   bits [1:0] — none construct or OR in a bits-[7:2] value.
 - USB cmd `0x10` (`dsoHTSetTriggerSource`) does **not** feed REG 0x17 at all. Tracing
   `fw_usb_bulk_rx`'s `cmd==0x10` branch shows it writes the raw 0/1/2 selector into a *different* SRAM
@@ -308,7 +308,7 @@ the identical FPGA wire command.
 | `fw_apply_trigger_edge` | `0x08011ad6` | Reads type/slope, calls `fw_fpga_trigger_edge`; dispatches arm/restart by type |
 | `fw_apply_trigger_band` | `0x08020266` | Reads coupling + level, calls `fw_fpga_trigger_band(center−10, center, center+10)` |
 | `fw_apply_trigger_level_raw` | `0x0800ecec` | Writes FPGA trigger level directly without scaling |
-| `fw_apply_trigger_polarity` | `0x080202ba` | Reads polarity flag, tweaks bit 0 of REG 0x17 shadow |
+| `fw_apply_trigger_sweep` | `0x080202ba` | Reads polarity flag, tweaks bit 0 of REG 0x17 shadow |
 | `fw_apply_trigger_edge_slope` | `0x08011b8e` | Reads slope flag, tweaks bit 1 of REG 0x17 shadow |
 | `fw_apply_trigger_edge_no_arm` | `0x08011b38` | Near-duplicate of `fw_apply_trigger_edge` without the type==2 restart-flag branch; also RMW-only on bits [1:0] of REG 0x17 |
 | `fw_apply_trigger_hf_reject` | `0x080201f0` | Reads HF-reject flag (SRAM `0x2000d08a`), tweaks bit 2 (`TRIG_COUPLING2`) of REG 0x02 shadow; user-reachable via front-panel menu |

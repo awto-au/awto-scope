@@ -326,7 +326,7 @@ Key FPGA register map (extracted from `fw_apply_*` functions in named.c):
 | 0x0c | W | CH2 vertical offset DAC | uint16 LE |
 | 0x0e | W | Timebase mode flags | bit[1]=FAST_DUAL, bit[0]=FAST_RATE, bits[5:4]=CH_SELECT |
 | 0x0f | W | Timebase divisor | uint32 LE, FPGA_CLK/divisor = sample rate |
-| 0x17 | W | Trigger slope | bits[1:0]: 0x01=rising, 0x00=falling |
+| 0x17 | W | Trigger sweep / slope | bit0 1 = AUTO, 0 = NORMAL; bit1 slope (set = never fires); write re-arms |
 | 0x18 | W | AWG DDS frequency word | uint32 LE, Hz = word × 25e6 / 2³² |
 | 0x1c | W | AWG DC offset | uint16 LE, 0x8000=0V |
 | 0x1d | W | AWG amplitude | uint16 LE |

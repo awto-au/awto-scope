@@ -143,9 +143,9 @@ Ring contents by bits [3:2] (bench, stock V07): `0x0c` → even bytes CH1, odd b
 
 **All 2000-series models share the same FPGA bitstream.** Per-model bandwidth limits (2D42=40 MHz, 2D72=70 MHz, 2D82=80 MHz): mechanism unverified (see [divisor.md](divisor.md)).
 
-### REG 0x17 — Trigger Edge / Source
+### REG 0x17 — Trigger Sweep / Slope (a write re-arms)
 
-See [trigger.md](trigger.md). Summary: bit 0 = EDGE_POL per the decompile (1 = rising), but on the bench 0 and 1 both trigger rising (awto-2000#237, open); bit 1 set = trigger never fires (REG01 freezes), stock sets it for slope trigger;
+See [trigger.md](trigger.md). Summary: bit 0 = AUTO sweep (1 = completes without a trigger event, 0 = NORMAL waits; bench awto-2000#276); edge polarity is REG 0x03 byte order; bit 1 set = trigger never fires (REG01 freezes), stock sets it for slope trigger;
 bits **[7:2] = dead** (a full firmware sweep found no writer touches them — no trigger-source field here).
 
 ### REG 0x18 — AWG DDS Frequency Word
@@ -348,7 +348,7 @@ After calibration: `corrected = clamp(raw − zero_offset − 0x80, 0, 0xFF)`
 | 0x0c | 2 | CH2 vertical offset DAC | V07 pad unknown; aw2 drives pin 2 (conflicts with XTAL_FB below, open: awto-2000#27) |
 | 0x0e | 1 | Timebase mode / channel select | internal (gates ENCA/ENCB) |
 | 0x0f | 4 | Sample divisor: rate = 500 MHz/(arm+1)/(div+1) | internal counter |
-| 0x17 | 1 | Trigger edge (bit0, unconfirmed on bench) + bit1 (blocks trigger) | internal only |
+| 0x17 | 1 | bit0 AUTO sweep (bench #276) + bit1 (blocks trigger); write re-arms | internal only |
 | 0x18 | 4 | AWG DDS frequency word | 36–53 (DAC D0-D11), 54 (CLK) |
 | 0x1c | 2 | AWG amplitude | 36–53 (DAC bus) |
 | 0x1e | 2 | AWG DC offset (0x7FFF = 0 V) | 36–53 (DAC bus) |
@@ -475,7 +475,7 @@ All 28 FPGA SPI transactions during emulated boot:
 | 20–22 | REG 0x0e | 0x04 | (2 more writes) |
 | 23 | REG 0x06 | lo=0x00 hi=0x0c | CH1 trigger level = 0x0c00 |
 | 24 | REG 0x08 | lo=0x00 hi=0x06 | CH2 trigger level = 0x0600 |
-| 25 | REG 0x17 | 0x01 | Rising edge (EDGE_POL=1 confirmed) |
+| 25 | REG 0x17 | 0x01 | AUTO sweep (bit0), re-arm |
 | 26 | REG 0x02 | 0x01 | Final trigger mode write |
 
 ---

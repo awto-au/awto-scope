@@ -289,7 +289,7 @@ bool stock_fpga_cap_is(const struct stock_cap *c)
 
 int stock_fpga_cap_arm(void)
 {
-	const uint8_t edge = 0x01;   /* bit0 has no visible effect on V07 */
+	const uint8_t edge = 0x01;   /* bit0 = AUTO sweep: completes without a trigger event; 0 = NORMAL (awto-2000#276) */
 
 	k_mutex_lock(&sfpga_lock, K_FOREVER);
 	int rc = sfpga_write(0x17, &edge, 1);

@@ -19,7 +19,7 @@
 - Rate: 500 MHz / (arm + 1) / (div + 1). Fastest step whose 256 samples cover 12 divisions: 125, 100, 50, 20 MS/s, then 10 MS/s / (1-2-5 x decade).
 - Trigger: REG 03 band (L-10, L, L+10) rising, (L+20, L+10, L) falling; L clamped 10..235; ANY = rising. Level is a raw ADC code, as on aw2.
 - Offset DAC: stock UFM scope-cal zero code, dual mode, per channel and V/div step (UFM pages 5..9, valid flag page 47). Mid-scale 0x8000 if the block is invalid.
-- No signal: the capture waits for a trigger (normal sweep); stop or any setting change cancels it.
+- REG 17 = 0x01: bit0 = AUTO sweep, so a capture completes without a trigger event (0 = NORMAL, waits). Bench: awto-2000#276.
 - Faster than 125 MS/s per channel (stock single-channel interleave) is not used.
 
 ## Calibration
