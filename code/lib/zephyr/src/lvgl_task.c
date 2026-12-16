@@ -116,6 +116,13 @@ int a2k_lvgl_pause(bool on)
 	return 0;
 }
 
+void a2k_lvgl_invalidate_all(void)
+{
+#ifdef CONFIG_LVGL
+	lv_obj_invalidate(lv_screen_active());
+#endif
+}
+
 void a2k_lvgl_run(void)
 {
 #ifdef CONFIG_LVGL

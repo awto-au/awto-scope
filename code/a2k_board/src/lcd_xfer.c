@@ -1,6 +1,8 @@
 /* LCD pixel transfer: polled stores and DMA2 M2M into the FSMC data window. */
 #include "lcd_priv.h"
+#include "a2k_board/lcd.h"
 #include "a2k/util/hexarg.h"
+#include "a2k/zephyr/lvgl_task.h"
 
 #if defined(CONFIG_AW2_LCD)
 
@@ -47,10 +49,41 @@ void lcd_fill_polled(uint32_t n, uint16_t colour)
 
 /* DMA2 Ch1, as stock fw_dma_blit (DMA1 Ch1 is ADC1's request line). v2bis numbers from 1. */
 #define LCD_DMA_CH      1
+/* Longest bus or IRQ stall: APM32 page erase 3.5 ms (datasheet tERASE, CPU fetch stalls), x1.25.
+ * The SPI1 fast path (<128 B, 43 us) and the other irq_locks are shorter. */
+#define LCD_STALL_US    4375U
 /* driver caps block_size at 0xFFFF bytes: the chunk loop splits longer runs */
 
 static K_SEM_DEFINE(s_dma_done, 0, 1);
 static volatile int s_dma_status;
+static atomic_t s_fault_n, s_fault_total;
+static volatile uint32_t s_fault_px, s_fault_limit_us;
+static volatile int s_fault_rc;
+
+/* Flush-thread stack is 512 B: no LOG_* here (awto-2000#285). Record; the supervisor logs and redraws. */
+static void dma_fault(int rc, uint32_t px, uint32_t limit_us)
+{
+	s_fault_rc = rc;
+	s_fault_px = px;
+	s_fault_limit_us = limit_us;
+	atomic_inc(&s_fault_total);
+	atomic_inc(&s_fault_n);
+}
+
+bool lcd_dma_fault_take(struct lcd_dma_fault *f)
+{
+	atomic_val_t n = atomic_set(&s_fault_n, 0);
+
+	if (n == 0) {
+		return false;
+	}
+	f->rc = s_fault_rc;
+	f->px = s_fault_px;
+	f->limit_us = s_fault_limit_us;
+	f->count = (uint32_t)n;
+	f->total = (uint32_t)atomic_get(&s_fault_total);
+	return true;
+}
 
 static void dma_cb(const struct device *dev, void *user_data, uint32_t channel, int status)
 {
@@ -93,21 +126,23 @@ static int lcd_dma_xfer(const void *src, uint32_t n, bool src_inc)
 			rc = dma_start(dma, LCD_DMA_CH);
 		}
 		if (rc) {
-			LOG_ERR("lcd dma: config/start rc %d", rc);
+			dma_stop(dma, LCD_DMA_CH);
+			dma_fault(rc, chunk, 0);
 			return rc;
 		}
-		/* Limit 0.2 us/px (1.25 x slowest FSMC timing, awto-2000#229) + 1 tick (100 us) of
-		 * K_USEC rounding. Expiry: stop the channel, log, give up. */
-		uint32_t px = chunk, limit_us = px / 5U + 100U;
+		/* Waits for DMA done: wire 0.2 us/px (1.25 x slowest FSMC, #229) + LCD_STALL_US + 1 tick
+		 * (100 us) of K_USEC rounding. Expiry: stop, clear sem, record for the supervisor (#285). */
+		uint32_t px = chunk, limit_us = px / 5U + LCD_STALL_US + 100U;
 
 		if (k_sem_take(&s_dma_done, K_USEC(limit_us)) != 0) {
 			dma_stop(dma, LCD_DMA_CH);
-			LOG_ERR("lcd dma: %u px not done in %u us", px, limit_us);
+			k_sem_reset(&s_dma_done);
+			dma_fault(-ETIMEDOUT, px, limit_us);
 			return -ETIMEDOUT;
 		}
 		dma_stop(dma, LCD_DMA_CH);
 		if (s_dma_status < 0) {
-			LOG_ERR("lcd dma: transfer error %d", s_dma_status);
+			dma_fault(s_dma_status, px, limit_us);
 			return s_dma_status;
 		}
 		if (src_inc) {
@@ -130,6 +165,20 @@ void lcd_blit_dma(const uint16_t *src, uint32_t n)
 {
 	(void)lcd_dma_xfer(src, n, true);
 }
+
+/* Supervisor thread (it drives LVGL): log a recorded fault, redraw the whole screen. */
+void lcd_dma_recover(void)
+{
+	struct lcd_dma_fault f;
+
+	if (lcd_dma_fault_take(&f)) {
+		LOG_ERR("lcd dma: rc %d, %u px, limit %u us, %u since last, %u total; full redraw",
+			f.rc, f.px, f.limit_us, f.count, f.total);
+		a2k_lvgl_invalidate_all();
+	}
+}
+#else
+void lcd_dma_recover(void) {}
 #endif /* CONFIG_AW2_LCD_DMA */
 
 /* Small runs stay polled; a DMA wait sleeps the calling thread, so the LVGL flush thread

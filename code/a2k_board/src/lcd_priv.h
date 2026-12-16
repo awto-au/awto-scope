@@ -26,6 +26,9 @@ void lcd_blit(const uint16_t *p, uint32_t n);
 #if defined(CONFIG_AW2_LCD_DMA)
 void lcd_fill_dma(uint32_t n, uint16_t colour);
 void lcd_blit_dma(const uint16_t *src, uint32_t n);
+/* A DMA timeout or error since the last take; false if none. */
+struct lcd_dma_fault { int rc; uint32_t px, limit_us, count, total; };
+bool lcd_dma_fault_take(struct lcd_dma_fault *f);
 #endif
 #if defined(CONFIG_AW2_LCD_DEBUG)
 void lcd_fill_polled(uint32_t n, uint16_t colour);

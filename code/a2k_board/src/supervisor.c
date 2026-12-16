@@ -21,6 +21,7 @@
 #include "a2k_board/persist.h"
 #if defined(CONFIG_AW2_LCD)
 #include "a2k/zephyr/lvgl_task.h"
+#include "a2k_board/lcd.h"
 #include "a2k/ui/screen_mgr.h"
 #endif
 
@@ -116,6 +117,7 @@ void supervisor_init(void)
     g_is_renode = a2k_is_renode();
     LOG_INF("supervisor: init (renode=%d)", g_is_renode);
     log_environment(g_is_renode);
+    a2k_fault_log();
 
 #if defined(CONFIG_AW2_BACKLIGHT)
     backlight_init();
@@ -230,6 +232,7 @@ void supervisor_run(void)
 #if defined(CONFIG_AW2_LCD)
         a2k_lvgl_tick(10);
         a2k_lvgl_run();
+        lcd_dma_recover();
         a2k_screen_render();
 #endif
     }

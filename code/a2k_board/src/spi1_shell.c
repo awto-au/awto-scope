@@ -9,6 +9,7 @@
 #include <zephyr/shell/shell.h>
 #include <a2k_board/spi1.h>
 #include "a2k/util/hexarg.h"
+#include "a2k/zephyr/lvgl_task.h"
 
 static int cmd_hz(const struct shell *sh, size_t argc, char **argv)
 {
@@ -254,9 +255,14 @@ static int cmd_soak(const struct shell *sh, size_t argc, char **argv)
 		    stable ? "stable (two reads equal)" : "NOT stable: ident only, window skipped");
 	shell_print(sh, "soak at %u Hz (requested %u): %u iterations per path", aw2_spi1_hz_actual(cur),
 		    cur, iters);
+	/* The fast path holds IRQs off for a whole frame, longer than an LCD DMA chunk tolerates (#285) */
+	if (a2k_lvgl_pause(true) != 0) {
+		shell_warn(sh, "soak: LVGL render still running, LCD DMA may time out");
+	}
 	run_path(sh, AW2_SPI1_FAST, "fast", n, iters, stable);
 	run_path(sh, AW2_SPI1_ZEPHYR, "zeph", n, iters, stable);
 	run_path(sh, AW2_SPI1_DMA, "dma", n, iters, stable);
+	a2k_lvgl_pause(false);
 	if (stable) {
 		aw2_spi1_hz_set(ref_hz);
 		rc = rd_retry(true, n);
