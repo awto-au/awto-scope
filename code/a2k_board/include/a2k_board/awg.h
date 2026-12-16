@@ -22,6 +22,12 @@ int              awg_init(void);
 const a2k_drv_t *awg_status(void);
 /* Live copy; read-only. Output state is cfg->on. */
 const struct awg_cfg *awg_cfg(void);
+/* Changes with every setting change that can alter the output (awto-2000#303); the scope settles on it. */
+#if defined(CONFIG_AW2_AWG)
+uint32_t awg_gen(void);
+#else
+static inline uint32_t awg_gen(void) { return 0; }
+#endif
 
 int  awg_set_type(unsigned type);                 /* clamps freq to the type's maximum */
 int  awg_set_freq(uint32_t hz);                   /* 1 Hz .. per-type max */

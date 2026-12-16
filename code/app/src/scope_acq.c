@@ -4,6 +4,7 @@
 
 #include <errno.h>
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
@@ -12,6 +13,7 @@
 #include "a2k/dsp/acq_limit.h"
 #include "a2k/dsp/cal.h"
 #include "a2k/dsp/scale.h"
+#include "a2k_board/awg.h"
 #if defined(CONFIG_AW2_UFM)
 #include "a2k_board/persist.h"
 #endif
@@ -228,10 +230,6 @@ bool scope_acq_latest(struct scope_frame *out, uint32_t *seen)
 	return fresh;
 }
 
-/* Offset-DAC (RC) settle after a front-end change, waited once after the discarded record.
- * Value: the first read that was good in vdiv_settle (awto-2000#280). */
-#define OFFSET_SETTLE_MS 45
-
 void scope_acq_inject(const struct scope_frame *f)
 {
 	scope_acq_stop();
@@ -244,18 +242,92 @@ void scope_acq_inject(const struct scope_frame *f)
 }
 
 static uint32_t s_afe_applied = UINT32_MAX;   /* scope_cfg_gen() last pushed to the relays */
-static uint32_t s_cap_gen = UINT32_MAX;       /* s_afe_applied / timebase of the last good capture */
+static uint32_t s_cap_gen = UINT32_MAX;       /* s_afe_applied / timebase / AWG gen of the last settled frame */
 static uint8_t s_cap_tb = UINT8_MAX;
+static uint32_t s_cap_awg = UINT32_MAX;
 
-/* Range or rate change not yet captured: a stale_start backend spends one capture on it. */
-static bool change_pending(const struct acq_backend *be)
+/* Settle by observation (awto-2000#303): after a change, capture without publishing until two
+ * consecutive frames agree per enabled channel. Tolerances vs 8-bit ADC noise (~1-2 codes rms):
+ * min/max see the extremes of 256 noisy samples, so 4 codes; the mean averages them, so 2. */
+#define SETTLE_TOL_MINMAX 4
+#define SETTLE_TOL_MEAN   2
+/* Max wait per change: base + frames x one capture. Placeholder until measured on a full range
+ * sweep (settle times in the log, x1.25), awto-2000#303. On expiry: publish the last frame, LOG_WRN. */
+#define SETTLE_MAX_BASE_MS   300
+#define SETTLE_MAX_FRAMES    6
+
+struct chan_stats {
+	uint8_t min, max, mean;
+};
+
+static uint32_t settle_max_ms(const struct acq_backend *be, uint8_t tb)
 {
-	return be->stale_start && (scope_cfg_gen() != s_cap_gen || scope_acq_get_timebase() != s_cap_tb);
+	return SETTLE_MAX_BASE_MS + SETTLE_MAX_FRAMES * be->worst_ms(tb);
+}
+
+static void frame_stats(const struct scope_frame *f, const struct scope_cfg *cfg, struct chan_stats st[SCOPE_CHANNELS],
+			bool use[SCOPE_CHANNELS])
+{
+	for (unsigned int ch = 0; ch < SCOPE_CHANNELS; ch++) {
+		const uint8_t *d = ch ? f->s2 : f->s;
+		unsigned int mn = 255, mx = 0, sum = 0;
+
+		use[ch] = ch == 0 || (cfg->ch[ch].on && f->mv_per_div2);
+		for (size_t i = 0; i < FPGA_CAPTURE_DEPTH; i++) {
+			mn = MIN(mn, d[i]);
+			mx = MAX(mx, d[i]);
+			sum += d[i];
+		}
+		st[ch] = (struct chan_stats){ mn, mx, (uint8_t)(sum / FPGA_CAPTURE_DEPTH) };
+	}
+}
+
+/* Largest per-channel code difference between two frames' stats, and whether it is within tolerance. */
+static bool stats_agree(const struct chan_stats *a, const struct chan_stats *b, const bool use[SCOPE_CHANNELS],
+			unsigned int *delta)
+{
+	bool ok = true;
+
+	*delta = 0;
+	for (unsigned int ch = 0; ch < SCOPE_CHANNELS; ch++) {
+		if (!use[ch]) {
+			continue;
+		}
+		unsigned int dmn = abs((int)a[ch].min - b[ch].min), dmx = abs((int)a[ch].max - b[ch].max);
+		unsigned int dme = abs((int)a[ch].mean - b[ch].mean);
+
+		*delta = MAX(*delta, MAX(MAX(dmn, dmx), dme));
+		ok = ok && dmn <= SETTLE_TOL_MINMAX && dmx <= SETTLE_TOL_MINMAX && dme <= SETTLE_TOL_MEAN;
+	}
+	return ok;
+}
+
+/* Front end or timebase changed since the last settled frame (a stale_start backend spends a capture on it). */
+static bool afe_pending(void)
+{
+	return scope_cfg_gen() != s_cap_gen || scope_acq_get_timebase() != s_cap_tb;
+}
+
+/* Any change not yet captured and settled: front end, timebase or AWG output. */
+static bool change_pending(void)
+{
+	return afe_pending() || awg_gen() != s_cap_awg;
+}
+
+/* Fresh-frame bound: 2 x (worst_ms + pending relay switching) x 1.25 (a2k_acq_limit_ms), plus for a pending change
+ * 1.25 x worst_ms for the discarded capture and 1.25 x the settle max wait. */
+static int64_t fresh_limit_ms(const struct acq_backend *be)
+{
+	uint8_t tb = scope_acq_get_timebase();
+	uint32_t worst = be->worst_ms(tb);
+	uint32_t afe_ms = scope_cfg_gen() != s_afe_applied ? SCOPE_CHANNELS * be->afe_ms : 0;
+
+	return a2k_acq_limit_ms(worst + afe_ms) +
+	       (change_pending() ? ((worst * 5 + 3) / 4 + settle_max_ms(be, tb) * 5 / 4) : 0);
 }
 
 /* Wait for a capture begun after the call: the in-flight one finishes, then a new one
- * (a2k_acq_limit_ms: 2 x (worst_ms + pending relay switching) x 1.25, + 1.25 x worst_ms for a
- * discarded capture + OFFSET_SETTLE_MS). False if none came: a stale frame is never returned as fresh.
+ * (fresh_limit_ms). False if none came: a stale frame is never returned as fresh.
  * Normal sweep waiting for a trigger: the forced frame counts, no other capture is coming. */
 bool scope_acq_fresh(struct scope_frame *out)
 {
@@ -276,12 +348,9 @@ bool scope_acq_fresh(struct scope_frame *out)
 		LOG_WRN("scope_acq: no capture backend (no aw2_gateware, no V07 ident)");
 		return any;
 	}
-	uint32_t worst = be->worst_ms(scope_acq_get_timebase());
-	uint32_t afe_ms = scope_cfg_gen() != s_afe_applied ? SCOPE_CHANNELS * be->afe_ms : 0;
-	int64_t limit_ms = a2k_acq_limit_ms(worst + afe_ms) +
-			   (change_pending(be) ? (worst * 5 + 3) / 4 + OFFSET_SETTLE_MS * 5 / 4 : 0);
+	int64_t limit_ms = fresh_limit_ms(be);
 
-	while (scope_acq_running() && !(any && (out->start > after || (out->force && !change_pending(be) &&
+	while (scope_acq_running() && !(any && (out->start > after || (out->force && !change_pending() &&
 								       atomic_get(&s_state) == SCOPE_ST_WAIT)))) {
 		if (k_uptime_get() - t0 > limit_ms) {
 			LOG_WRN("scope_acq: no fresh capture in %lld ms (limit %lld ms)",
@@ -292,6 +361,27 @@ bool scope_acq_fresh(struct scope_frame *out)
 		any |= scope_acq_latest(out, &seen);
 	}
 	return any;
+}
+
+int scope_acq_settle_wait(void)
+{
+	const struct acq_backend *be = s_be;
+	int64_t t0 = k_uptime_get();
+
+	if (!be) {
+		return 0;
+	}
+	const int64_t limit_ms = fresh_limit_ms(be);
+
+	while (scope_acq_running() && change_pending()) {
+		if (k_uptime_get() - t0 > limit_ms) {
+			LOG_WRN("scope_acq: settle wait for *OPC? %lld ms (limit %lld ms)", k_uptime_get() - t0, limit_ms);
+			return -ETIMEDOUT;
+		}
+		k_sem_give(&s_go);   /* nobody consuming frames: let the change be captured */
+		k_sleep(K_MSEC(WAIT_POLL_MS));
+	}
+	return 0;
 }
 
 bool scope_acq_cancelled(atomic_val_t gen)
@@ -437,6 +527,44 @@ static void invert(uint8_t *s, size_t n)
 	}
 }
 
+/* Keep capturing (s_work, unpublished) until two consecutive frames agree; the frame in s_work
+ * is the first. -EAGAIN if cancelled or the AWG changed under us (restart with the new settings). */
+static int settle_frames(const struct acq_backend *be, const struct scope_cfg *cfg, atomic_val_t gen,
+			 uint32_t awg_g, int64_t t0)
+{
+	struct chan_stats prev[SCOPE_CHANNELS], cur[SCOPE_CHANNELS];
+	bool use[SCOPE_CHANNELS];
+	const uint32_t limit = settle_max_ms(be, s_work.tb);
+	unsigned int frames = 1, delta = 0;
+
+	frame_stats(&s_work, cfg, prev, use);
+	while (true) {
+		int64_t el = k_uptime_get() - t0;
+
+		if (el > limit) {
+			LOG_WRN("scope_acq: settle expired after %lld ms, %u frames (limit %u ms, last delta %u codes)",
+				el, frames, limit, delta);
+			return 0;
+		}
+		if (awg_gen() != awg_g) {
+			return -EAGAIN;
+		}
+		int rc = be->capture(&s_work, gen);
+
+		if (rc) {
+			return rc;
+		}
+		frames++;
+		frame_stats(&s_work, cfg, cur, use);
+		if (stats_agree(prev, cur, use, &delta)) {
+			LOG_INF("scope_acq: settled in %lld ms, %u frames (tb %u)", k_uptime_get() - t0, frames,
+				s_work.tb);
+			return 0;
+		}
+		memcpy(prev, cur, sizeof(prev));
+	}
+}
+
 static void acq_thread(void *a, void *b, void *c)
 {
 	ARG_UNUSED(a); ARG_UNUSED(b); ARG_UNUSED(c);
@@ -472,13 +600,11 @@ static void acq_thread(void *a, void *b, void *c)
 			   s_work.sweep == SCOPE_SWEEP_AUTO ? SCOPE_ST_AUTO : SCOPE_ST_WAIT);
 
 		/* first record after a change starts with samples taken under the old settings: discard */
-		bool discard = !s_work.roll && change_pending(be);
+		bool discard = be->stale_start && !s_work.roll && afe_pending();
+		bool settle = !s_work.roll && s_work.sweep == SCOPE_SWEEP_AUTO && change_pending();
+		uint32_t awg_g = awg_gen();
 		int64_t c0 = k_uptime_get();
 		int rc = discard ? be->capture(&s_work, gen) : 0;
-
-		if (discard && !rc && scope_cfg_gen() != s_cap_gen) {
-			k_sleep(K_MSEC(OFFSET_SETTLE_MS));
-		}
 		int64_t c1 = k_uptime_get();
 
 		rc = rc ?: be->capture(&s_work, gen);
@@ -486,9 +612,13 @@ static void acq_thread(void *a, void *b, void *c)
 			LOG_WRN("scope_acq: capture %lld ms, discard %lld ms (worst %u ms) rc=%d",
 				k_uptime_get() - c1, c1 - c0, be->worst_ms(s_work.tb), rc);
 		}
+		if (settle && rc == 0) {
+			rc = settle_frames(be, &cfg, gen, awg_g, c0);
+		}
 		if (rc == 0) {
 			s_cap_gen = s_afe_applied;
 			s_cap_tb = s_work.tb;
+			s_cap_awg = awg_g;
 		}
 		if (rc) {
 			if (rc != -EAGAIN) {

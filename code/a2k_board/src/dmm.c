@@ -277,6 +277,61 @@ static int32_t reading_mv(const struct dmm_reading *r)
 	return v > INT32_MAX ? INT32_MAX : (int32_t)v;
 }
 
+/* Settle by observation (awto-2000#303): after a switch, frames match the function and two
+ * consecutive readings agree. Tolerance: last-digit flicker of a 4-digit display, +-2 counts.
+ * Max wait: the guard's frame budget (SETTLE_FRAMES to switch + AC skip) + 2 agreeing frames, x1.25;
+ * a placeholder until measured on a full function sweep, awto-2000#303. */
+#define SETTLE_TOL_COUNTS 3
+#define SETTLE_AGREE_FRAMES 2
+#define SETTLE_MAX_MS ((SETTLE_FRAMES + AC_SKIP_FRAMES + SETTLE_AGREE_FRAMES) * FRAME_MS * 5 / 4)
+
+static bool readings_agree(const struct dmm_reading *a, const struct dmm_reading *b)
+{
+	if (a->status != b->status) {
+		return false;
+	}
+	return a->status == DMM_OVERLOAD ||
+	       (a->exp10 == b->exp10 && abs(a->count - b->count) <= SETTLE_TOL_COUNTS);
+}
+
+/* Blocks the dmm_front queue until settled, expired, or a new request supersedes this one. */
+static void settle_observe(enum dmm_func f, int64_t t0)
+{
+	struct dmm_reading r, prev;
+	uint32_t seq, last = 0;
+	bool have_prev = false;
+	unsigned int frames = 0;
+	int64_t t1 = k_uptime_get();
+
+	dmm_reading_get(&r, &last);   /* frames up to now predate the sequence's end */
+	while (k_uptime_get() - t1 < SETTLE_MAX_MS) {
+		if (atomic_get(&s_req_func) >= 0) {
+			return;
+		}
+		int rc = dmm_reading_get(&r, &seq);
+
+		if ((rc && rc != -EOVERFLOW) || seq == last || r.status == DMM_INVALID) {
+			k_msleep(FRAME_POLL_MS);
+			continue;
+		}
+		last = seq;
+		if (!frame_matches(f, &r)) {
+			have_prev = false;
+			continue;
+		}
+		frames++;
+		if (have_prev && readings_agree(&prev, &r)) {
+			LOG_INF("dmm: settled %s in %lld ms (%u frames)", dmm_func_name(f), k_uptime_get() - t0,
+				frames);
+			return;
+		}
+		prev = r;
+		have_prev = true;
+	}
+	LOG_WRN("dmm: %s not settled after %lld ms, %u matching frames (limit %d ms)", dmm_func_name(f),
+		k_uptime_get() - t1, frames, SETTLE_MAX_MS);
+}
+
 /* Switch to volts function f and read it. Returns false on timeout (mv unchanged). */
 static bool measure_mv(enum dmm_func f, int32_t *mv)
 {
@@ -361,6 +416,8 @@ static void front_work_fn(struct k_work *w)
 	atomic_val_t f = atomic_get(&s_req_func);
 
 	if (f >= 0) {
+		int64_t t0 = k_uptime_get();
+
 		atomic_set(&s_switching, f);
 		atomic_set(&s_req_func, -1);
 		enum dmm_func prev = s_func;
@@ -374,6 +431,7 @@ static void front_work_fn(struct k_work *w)
 		}
 		s_func = (enum dmm_func)f;
 		s_func_seq_done = s_seq;
+		settle_observe(s_func, t0);
 		atomic_set(&s_switching, -1);
 		LOG_INF("dmm: %s (SR1 0x%02x SR2 0x%02x)", dmm_func_name(s_func), s_sr[0], s_sr[1]);
 	}
@@ -450,9 +508,9 @@ int dmm_func_set(enum dmm_func f)
 }
 
 /* Longest sequence: CONT = OHM_BASE 500 + two SELECT pulses (200 each) + 100 ms.
- * Worst switch: into A/mA = two guard probes (sequence + GUARD_WAIT_MS each) + the target sequence. */
+ * Worst switch: into A/mA = two guard probes (sequence + GUARD_WAIT_MS each) + the target sequence + settle. */
 #define SEQ_MAX_MS      1000
-#define SWITCH_WORST_MS (2 * (SEQ_MAX_MS + GUARD_WAIT_MS) + SEQ_MAX_MS)
+#define SWITCH_WORST_MS (2 * (SEQ_MAX_MS + GUARD_WAIT_MS) + SEQ_MAX_MS + SETTLE_MAX_MS)
 
 int dmm_switch_wait(void)
 {

@@ -7,6 +7,7 @@
 #include "a2k_board/dmm.h"
 #include "a2k/dsp/scale.h"
 #include "screens/screen_dmm.h"
+#include "scope_acq.h"
 
 #define DMM_INVALID_VALUE 9.9e37f   /* Rigol "not available"; also sent for OL */
 
@@ -46,10 +47,11 @@ scpi_result_t scpi_dmm_func_q(scpi_t *ctx)
 	return SCPI_RES_OK;
 }
 
-/* *OPC?: 1 once pending operations end; a DMM function switch (with its guard) is one. -200 on expiry. */
+/* *OPC?: 1 once everything has settled: a DMM function switch (guard, sequence, readings agree) and
+ * the scope's pending change (awto-2000#303). -200 on expiry of either. */
 scpi_result_t scpi_opc_q(scpi_t *ctx)
 {
-	if (dmm_switch_wait()) {
+	if (dmm_switch_wait() || scope_acq_settle_wait()) {
 		SCPI_ErrorPush(ctx, SCPI_ERROR_EXECUTION_ERROR);
 	}
 	return SCPI_CoreOpcQ(ctx);
@@ -62,6 +64,10 @@ scpi_result_t scpi_dmm_meas_q(scpi_t *ctx)
 	float v = DMM_INVALID_VALUE;
 	bool ok;
 
+	if (dmm_switch_wait()) {   /* a pre-settle reading is never returned */
+		SCPI_ErrorPush(ctx, SCPI_ERROR_EXECUTION_ERROR);
+		return SCPI_RES_ERR;
+	}
 	if (!screen_dmm_hold()) {
 		s_held_ok = false;
 	} else if (!s_held_ok) {

@@ -25,6 +25,7 @@
 LOG_MODULE_REGISTER(a2k_awg, LOG_LEVEL_INF);
 
 static a2k_drv_t s_status = { .name = "awg" };
+static atomic_t s_gen;   /* bumped by every output-affecting change */
 K_MUTEX_DEFINE(s_lock);
 
 static struct awg_cfg s_cfg = {
@@ -107,6 +108,7 @@ int awg_arb_store(unsigned slot, const int16_t samples[A2K_AWG_PTS])
 	}
 	k_mutex_lock(&s_lock, K_FOREVER);
 	s_arb_base = -1;
+	atomic_inc(&s_gen);
 	if (A2K_AWG_IS_ARB(s_cfg.type) && s_cfg.type - A2K_AWG_ARB1 == slot) {
 		s_table_ok = false;
 		rc = s_cfg.on ? awg_apply(true) : 0;
@@ -218,6 +220,7 @@ static int commit(bool shape)
 {
 	int rc = 0;
 
+	atomic_inc(&s_gen);
 	if (shape) {
 		s_table_ok = false;
 	}
@@ -330,6 +333,7 @@ static int do_en(void *a)
 	const bool on = *(bool *)a;
 	const bool was = s_cfg.on;
 
+	atomic_inc(&s_gen);
 	s_cfg.on = on;
 	int rc = awg_apply(false);
 
@@ -357,6 +361,8 @@ static int do_defaults(void *a)
 int awg_defaults(void) { return set_locked(do_defaults, NULL); }
 
 const struct awg_cfg *awg_cfg(void) { return &s_cfg; }
+
+uint32_t awg_gen(void) { return (uint32_t)atomic_get(&s_gen); }
 
 uint32_t awg_freq_word(uint32_t freq_hz) { return a2k_awg_dds_word(freq_hz); }
 
