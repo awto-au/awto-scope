@@ -57,17 +57,21 @@ scpi_result_t scpi_opc_q(scpi_t *ctx)
 	return SCPI_CoreOpcQ(ctx);
 }
 
-/* DMM:MEASure?: latest reading in base units (V, A, Ohm, F, Hz); 9.9e37 if none or OL (-230 only if none). */
+/* STATus:OPERation:CONDition?: bit 1 SETTling (SCPI-99) while the scope or DMM is settling after a change.
+ * Queries never wait for it; the caller polls this or sends *OPC? (awto-2000#303). */
+scpi_result_t scpi_oper_cond_q(scpi_t *ctx)
+{
+	SCPI_ResultInt32(ctx, (scope_acq_settling() || dmm_settling()) ? SCPI_OPER_SETTLING : 0);
+	return SCPI_RES_OK;
+}
+
+/* DMM:MEASure?: latest reading at once, settled or not (STAT:OPER:COND? bit 1, awto-2000#303), in base units (V, A, Ohm, F, Hz); 9.9e37 if none or OL (-230 only if none). */
 scpi_result_t scpi_dmm_meas_q(scpi_t *ctx)
 {
 	struct dmm_reading r;
 	float v = DMM_INVALID_VALUE;
 	bool ok;
 
-	if (dmm_switch_wait()) {   /* a pre-settle reading is never returned */
-		SCPI_ErrorPush(ctx, SCPI_ERROR_EXECUTION_ERROR);
-		return SCPI_RES_ERR;
-	}
 	if (!screen_dmm_hold()) {
 		s_held_ok = false;
 	} else if (!s_held_ok) {

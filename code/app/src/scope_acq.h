@@ -62,6 +62,9 @@ bool scope_acq_fresh(struct scope_frame *out);
  * 0 at once if the scope is stopped. -ETIMEDOUT after the same bound as scope_acq_fresh. */
 int scope_acq_settle_wait(void);
 
+/* true while a change is not yet captured and settled (Normal armed and waiting counts as settled) */
+bool scope_acq_settling(void);
+
 /* Stops the run and makes f the newest frame (stored waveform recall). */
 void scope_acq_inject(const struct scope_frame *f);
 

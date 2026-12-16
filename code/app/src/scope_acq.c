@@ -245,19 +245,24 @@ static uint32_t s_afe_applied = UINT32_MAX;   /* scope_cfg_gen() last pushed to 
 static uint32_t s_cap_gen = UINT32_MAX;       /* s_afe_applied / timebase / AWG gen of the last settled frame */
 static uint8_t s_cap_tb = UINT8_MAX;
 static uint32_t s_cap_awg = UINT32_MAX;
+static atomic_val_t s_cap_trig = -1;           /* s_trig_gen of the last settled frame */
+/* settings the capture in flight was armed with */
+static atomic_t s_arm_trig = ATOMIC_INIT(-1);
+static atomic_t s_arm_cfg = ATOMIC_INIT(-1);
+static atomic_t s_arm_awg = ATOMIC_INIT(-1);
+static atomic_t s_arm_tb = ATOMIC_INIT(-1);
 
 /* Settle by observation (awto-2000#303): after a change, capture without publishing until two
- * consecutive frames agree per enabled channel. Tolerances vs 8-bit ADC noise (~1-2 codes rms):
- * min/max see the extremes of 256 noisy samples, so 4 codes; the mean averages them, so 2. */
+ * consecutive frames agree per enabled channel on min and max (4 codes: extremes of 256 samples at
+ * ~1-2 codes rms ADC noise). No mean: it moves with trigger phase on untriggered frames. */
 #define SETTLE_TOL_MINMAX 4
-#define SETTLE_TOL_MEAN   2
 /* Max wait per change: base + frames x one capture. Placeholder until measured on a full range
  * sweep (settle times in the log, x1.25), awto-2000#303. On expiry: publish the last frame, LOG_WRN. */
 #define SETTLE_MAX_BASE_MS   300
 #define SETTLE_MAX_FRAMES    6
 
 struct chan_stats {
-	uint8_t min, max, mean;
+	uint8_t min, max;
 };
 
 static uint32_t settle_max_ms(const struct acq_backend *be, uint8_t tb)
@@ -270,15 +275,14 @@ static void frame_stats(const struct scope_frame *f, const struct scope_cfg *cfg
 {
 	for (unsigned int ch = 0; ch < SCOPE_CHANNELS; ch++) {
 		const uint8_t *d = ch ? f->s2 : f->s;
-		unsigned int mn = 255, mx = 0, sum = 0;
+		unsigned int mn = 255, mx = 0;
 
 		use[ch] = ch == 0 || (cfg->ch[ch].on && f->mv_per_div2);
 		for (size_t i = 0; i < FPGA_CAPTURE_DEPTH; i++) {
 			mn = MIN(mn, d[i]);
 			mx = MAX(mx, d[i]);
-			sum += d[i];
 		}
-		st[ch] = (struct chan_stats){ mn, mx, (uint8_t)(sum / FPGA_CAPTURE_DEPTH) };
+		st[ch] = (struct chan_stats){ mn, mx };
 	}
 }
 
@@ -294,10 +298,9 @@ static bool stats_agree(const struct chan_stats *a, const struct chan_stats *b, 
 			continue;
 		}
 		unsigned int dmn = abs((int)a[ch].min - b[ch].min), dmx = abs((int)a[ch].max - b[ch].max);
-		unsigned int dme = abs((int)a[ch].mean - b[ch].mean);
 
-		*delta = MAX(*delta, MAX(MAX(dmn, dmx), dme));
-		ok = ok && dmn <= SETTLE_TOL_MINMAX && dmx <= SETTLE_TOL_MINMAX && dme <= SETTLE_TOL_MEAN;
+		*delta = MAX(*delta, MAX(dmn, dmx));
+		ok = ok && dmn <= SETTLE_TOL_MINMAX && dmx <= SETTLE_TOL_MINMAX;
 	}
 	return ok;
 }
@@ -311,7 +314,15 @@ static bool afe_pending(void)
 /* Any change not yet captured and settled: front end, timebase or AWG output. */
 static bool change_pending(void)
 {
-	return afe_pending() || awg_gen() != s_cap_awg;
+	return afe_pending() || awg_gen() != s_cap_awg || atomic_get(&s_trig_gen) != s_cap_trig;
+}
+
+/* Normal/Single armed with the current settings and waiting for an edge: settled, nothing more is coming. */
+static bool armed_waiting(void)
+{
+	return atomic_get(&s_state) == SCOPE_ST_WAIT && atomic_get(&s_arm_trig) == atomic_get(&s_trig_gen) &&
+	       (uint32_t)atomic_get(&s_arm_cfg) == scope_cfg_gen() && (uint32_t)atomic_get(&s_arm_awg) == awg_gen() &&
+	       atomic_get(&s_arm_tb) == scope_acq_get_timebase();
 }
 
 /* Fresh-frame bound: 2 x (worst_ms + pending relay switching) x 1.25 (a2k_acq_limit_ms), plus for a pending change
@@ -363,6 +374,16 @@ bool scope_acq_fresh(struct scope_frame *out)
 	return any;
 }
 
+bool scope_acq_settling(void)
+{
+	bool busy = s_be && scope_acq_running() && change_pending() && !armed_waiting();
+
+	if (busy) {
+		k_sem_give(&s_go);   /* captures run on demand: a poller must keep the settle going */
+	}
+	return busy;
+}
+
 int scope_acq_settle_wait(void)
 {
 	const struct acq_backend *be = s_be;
@@ -373,7 +394,7 @@ int scope_acq_settle_wait(void)
 	}
 	const int64_t limit_ms = fresh_limit_ms(be);
 
-	while (scope_acq_running() && change_pending()) {
+	while (scope_acq_running() && change_pending() && !armed_waiting()) {
 		if (k_uptime_get() - t0 > limit_ms) {
 			LOG_WRN("scope_acq: settle wait for *OPC? %lld ms (limit %lld ms)", k_uptime_get() - t0, limit_ms);
 			return -ETIMEDOUT;
@@ -546,8 +567,8 @@ static int settle_frames(const struct acq_backend *be, const struct scope_cfg *c
 				el, frames, limit, delta);
 			return 0;
 		}
-		if (awg_gen() != awg_g) {
-			return -EAGAIN;
+		if (awg_gen() != awg_g || scope_acq_cancelled(gen) || scope_cfg_gen() != s_afe_applied) {
+			return -EAGAIN;   /* settings moved under us: restart with them */
 		}
 		int rc = be->capture(&s_work, gen);
 
@@ -604,6 +625,11 @@ static void acq_thread(void *a, void *b, void *c)
 		bool settle = !s_work.roll && s_work.sweep == SCOPE_SWEEP_AUTO && change_pending();
 		uint32_t awg_g = awg_gen();
 		int64_t c0 = k_uptime_get();
+
+		atomic_set(&s_arm_cfg, (atomic_val_t)s_afe_applied);
+		atomic_set(&s_arm_awg, (atomic_val_t)awg_g);
+		atomic_set(&s_arm_tb, s_work.tb);
+		atomic_set(&s_arm_trig, gen);
 		int rc = discard ? be->capture(&s_work, gen) : 0;
 		int64_t c1 = k_uptime_get();
 
@@ -619,6 +645,7 @@ static void acq_thread(void *a, void *b, void *c)
 			s_cap_gen = s_afe_applied;
 			s_cap_tb = s_work.tb;
 			s_cap_awg = awg_g;
+			s_cap_trig = gen;
 		}
 		if (rc) {
 			if (rc != -EAGAIN) {

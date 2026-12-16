@@ -512,6 +512,11 @@ int dmm_func_set(enum dmm_func f)
 #define SEQ_MAX_MS      1000
 #define SWITCH_WORST_MS (2 * (SEQ_MAX_MS + GUARD_WAIT_MS) + SEQ_MAX_MS + SETTLE_MAX_MS)
 
+bool dmm_settling(void)
+{
+	return atomic_get(&s_req_func) >= 0 || atomic_get(&s_switching) >= 0;
+}
+
 int dmm_switch_wait(void)
 {
 	const int64_t limit = SWITCH_WORST_MS * 5 / 4, t0 = k_uptime_get();
@@ -547,6 +552,7 @@ bool dmm_func_supported(enum dmm_func f) { return false; }
 int dmm_func_set(enum dmm_func f) { return -ENOTSUP; }
 enum dmm_func dmm_func_get(void) { return DMM_FN_DCV; }
 int dmm_switch_wait(void) { return 0; }
+bool dmm_settling(void) { return false; }
 bool dmm_is_current_mode(void) { return false; }
 uint32_t dmm_guard_refusals(int32_t *mv) { if (mv) { *mv = 0; } return 0; }
 #endif

@@ -108,11 +108,11 @@ int awg_arb_store(unsigned slot, const int16_t samples[A2K_AWG_PTS])
 	}
 	k_mutex_lock(&s_lock, K_FOREVER);
 	s_arb_base = -1;
-	atomic_inc(&s_gen);
 	if (A2K_AWG_IS_ARB(s_cfg.type) && s_cfg.type - A2K_AWG_ARB1 == slot) {
 		s_table_ok = false;
 		rc = s_cfg.on ? awg_apply(true) : 0;
 	}
+	atomic_inc(&s_gen);   /* after the hardware write: frames before it show the old output */
 	k_mutex_unlock(&s_lock);
 	return rc;
 }
@@ -220,7 +220,6 @@ static int commit(bool shape)
 {
 	int rc = 0;
 
-	atomic_inc(&s_gen);
 	if (shape) {
 		s_table_ok = false;
 	}
@@ -236,6 +235,7 @@ static int set_locked(int (*fn)(void *), void *arg)
 	k_mutex_lock(&s_lock, K_FOREVER);
 	int rc = fn(arg);
 
+	atomic_inc(&s_gen);   /* after the hardware write: frames before it show the old output */
 	k_mutex_unlock(&s_lock);
 	return rc;
 }
@@ -333,7 +333,6 @@ static int do_en(void *a)
 	const bool on = *(bool *)a;
 	const bool was = s_cfg.on;
 
-	atomic_inc(&s_gen);
 	s_cfg.on = on;
 	int rc = awg_apply(false);
 

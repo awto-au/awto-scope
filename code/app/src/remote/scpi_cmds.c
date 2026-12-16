@@ -210,10 +210,13 @@ static scpi_result_t trig_slope_q(scpi_t *ctx)
 
 /* ── waveform + measurements (CH1 only: the capture ring holds one channel) ── */
 
-/* A capture taken with the current settings into port scratch; -230 if none yet. */
+/* Latest capture into port scratch, at once: settled or not is STAT:OPER:COND? bit 1 (awto-2000#303).
+ * -230 only if no capture exists yet. */
 bool scpi_frame(scpi_t *ctx)
 {
-	if (!scope_acq_fresh(&port(ctx)->frame)) {
+	uint32_t seen = 0;
+
+	if (!scope_acq_latest(&port(ctx)->frame, &seen)) {
 		SCPI_ErrorPush(ctx, SCPI_ERROR_DATA_CORRUPT);
 		return false;
 	}
@@ -359,6 +362,7 @@ const scpi_command_t scpi_cmds[] = {
 	{ .pattern = "STATus:QUEStionable:ENABle", .callback = SCPI_StatusQuestionableEnable },
 	{ .pattern = "STATus:QUEStionable:ENABle?", .callback = SCPI_StatusQuestionableEnableQ },
 	{ .pattern = "STATus:PRESet", .callback = SCPI_StatusPreset },
+	{ .pattern = "STATus:OPERation:CONDition?", .callback = scpi_oper_cond_q },
 	/* Rigol DS1000Z subset */
 	{ .pattern = "RUN", .callback = run },
 	{ .pattern = "STOP", .callback = stop },
