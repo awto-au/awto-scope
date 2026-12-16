@@ -379,6 +379,7 @@ const scpi_command_t scpi_cmds[] = {
 	{ .pattern = "SOURce:VOLTage[:LEVel][:IMMediate]:OFFSet?", .callback = scpi_awg_offs_q },
 	{ .pattern = "OUTPut[:STATe]", .callback = scpi_awg_output },
 	{ .pattern = "OUTPut[:STATe]?", .callback = scpi_awg_output_q },
+	{ .pattern = "SOURce:ARB#:DATA", .callback = scpi_awg_arb_data },
 	{ .pattern = "SOURce:FUNCtion[:SHAPe]", .callback = scpi_awg_func },
 	{ .pattern = "SOURce:FUNCtion[:SHAPe]?", .callback = scpi_awg_func_q },
 	{ .pattern = "SOURce:FREQuency[:FIXed]", .callback = scpi_awg_freq },
