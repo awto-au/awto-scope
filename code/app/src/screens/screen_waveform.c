@@ -1,3 +1,4 @@
+#include "meter.h"
 #include "screens/screen_waveform.h"
 #include "screens/keys.h"
 #include "a2k/ui/screen_mgr.h"
@@ -14,6 +15,7 @@
 #include <zephyr/sys/util.h>
 #include <lvgl.h>
 #include <stdio.h>
+#include <string.h>
 #include <math.h>
 
 LOG_MODULE_REGISTER(a2k_screen_waveform, LOG_LEVEL_INF);
@@ -22,8 +24,8 @@ LOG_MODULE_REGISTER(a2k_screen_waveform, LOG_LEVEL_INF);
  *  Y  0.. 19  top bar:  [CH1 badge][CH2 badge][  timebase  ][trig info]
  *  Y 20.. 21  separator line
  *  Y 22..209  graticule  12 div × 8 div  (188px tall, 300px wide, X=10..309)
- *  Y 210..211 separator line
- *  Y 212..239 measurement bar: meas A | meas B | status
+ *  Y 197..198 separator line
+ *  Y 199..239 measurement bar: METER CH1 dc/ac/rms; slots 1-2; slots 3-4 (each tagged by channel colour)
  * ────────────────────────────────────────────────────────────────────────*/
 
 #define SCR_W        320
@@ -31,12 +33,12 @@ LOG_MODULE_REGISTER(a2k_screen_waveform, LOG_LEVEL_INF);
 
 #define BAR_H        20
 #define SEP_H         2
-#define MEAS_H       28
+#define MEAS_H       41   /* 3 rows of 13 px */
 
 #define GRAT_X        10
 #define GRAT_Y       (BAR_H + SEP_H)
 #define GRAT_W       300
-#define GRAT_H       (SCR_H - BAR_H - SEP_H - SEP_H - MEAS_H)   /* 188 */
+#define GRAT_H       (SCR_H - BAR_H - SEP_H - SEP_H - MEAS_H)   /* 175 */
 
 /* Fluke palette (RGB565 via lv_color_make) */
 #define COL_BG       lv_color_make(0x10,0x10,0x10)
@@ -51,6 +53,7 @@ LOG_MODULE_REGISTER(a2k_screen_waveform, LOG_LEVEL_INF);
 #define COL_WHITE    lv_color_white()
 #define COL_DIM      lv_color_make(0x60,0x60,0x60)
 #define COL_SEP      lv_color_make(0x50,0x50,0x50)
+#define COL_METER    lv_color_make(0x00,0xD8,0xFF)   /* cyan: meter row, distinct from CH1/CH2 */
 
 #define LEVEL_STEP  4   /* half the trigger hysteresis band */
 #define CODES_FULL  (A2K_VDIV * A2K_CODES_PER_DIV)   /* codes across the graticule height */
@@ -60,10 +63,12 @@ static lv_obj_t *s_trace;
 static lv_obj_t *s_trig;
 static lv_obj_t *s_tinfo;
 static lv_obj_t *s_tb;
-static lv_obj_t *s_ch[SCOPE_CHANNELS];
+static lv_obj_t *s_ch[SCOPE_CHANNELS], *s_chtag[SCOPE_CHANNELS];
 static lv_obj_t *s_zero[SCOPE_CHANNELS];
 static lv_obj_t *s_status;
-static lv_obj_t *s_slot[SCOPE_MEAS_SLOTS];
+static lv_obj_t *s_slot[SCOPE_MEAS_SLOTS], *s_slottag[SCOPE_MEAS_SLOTS];
+static lv_obj_t *s_meter_val;
+static struct meter_stream s_meter;
 static lv_obj_t *s_curline[2];
 /* heap-allocated while the screen is open; lv_line takes lv_point_precise_t, no narrower type */
 static lv_point_precise_t *s_pts;
@@ -121,6 +126,28 @@ static lv_color_t ch_col(unsigned int ch)
     return ch ? COL_CH2 : COL_CH1;
 }
 
+/* Filled colour tag ("CH1", "METER CH1"): says whose reading follows; returns the x after it. */
+static lv_obj_t *make_tag(lv_obj_t *parent, const char *txt, lv_color_t col, int x, int y)
+{
+    lv_obj_t *t = lv_label_create(parent);
+
+    lv_label_set_text(t, txt);
+    lv_obj_set_style_text_font(t, &aw_s12, LV_PART_MAIN);
+    lv_obj_set_style_text_color(t, COL_BG, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(t, col, LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(t, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_radius(t, 2, LV_PART_MAIN);
+    lv_obj_set_style_pad_hor(t, 2, LV_PART_MAIN);
+    lv_obj_set_pos(t, x, y);
+    return t;
+}
+
+static void set_tag(lv_obj_t *t, const char *txt, lv_color_t col)
+{
+    lv_label_set_text(t, txt);
+    lv_obj_set_style_bg_color(t, col, LV_PART_MAIN);
+}
+
 /* font height, not object height: the label may not be laid out yet on first call */
 static void put_marker(lv_obj_t *m, int y)
 {
@@ -168,14 +195,15 @@ static void update_scale_ui(const struct scope_cfg *c)
         const struct scope_ch_cfg *h = &c->ch[ch];
 
         if (!h->on) {
-            snprintf(buf, sizeof(buf), "%u off", ch + 1);
+            snprintf(buf, sizeof(buf), "off");
         } else {
             a2k_fmt_si(v, sizeof(v), scope_vdiv_mv(h->vdiv) / 1000.0f * scope_probe_x(h->probe), "V");
-            snprintf(buf, sizeof(buf), "%u %s %s%s%s", ch + 1, v, scope_coupling_name(h->coupling),
+            snprintf(buf, sizeof(buf), "%s %s%s%s", v, scope_coupling_name(h->coupling),
                      h->bw_limit ? " B" : "", h->invert ? " I" : "");
         }
         lv_label_set_text(s_ch[ch], buf);
         lv_obj_set_style_text_color(s_ch[ch], h->on ? ch_col(ch) : COL_DIM, LV_PART_MAIN);
+        lv_obj_set_style_bg_color(s_chtag[ch], h->on ? ch_col(ch) : COL_DIM, LV_PART_MAIN);
         if (h->on) {
             lv_obj_remove_flag(s_zero[ch], LV_OBJ_FLAG_HIDDEN);
             put_marker(s_zero[ch], code_to_y(A2K_ZERO_CODE, h->vpos));
@@ -292,11 +320,13 @@ void screen_waveform_enter(void *ctx)
     lv_obj_set_style_pad_all(topbar, 0, LV_PART_MAIN);
     lv_obj_set_scrollable(topbar, false);
 
-    s_ch[0] = make_label(topbar, COL_CH1, 2);
-    s_ch[1] = make_label(topbar, COL_CH2, 74);
-    s_tb = make_label(topbar, COL_WHITE, 140);
-    s_status = make_label(topbar, COL_WHITE, 188);
-    s_tinfo = make_label(topbar, COL_TRIG, 228);
+    s_chtag[0] = make_tag(topbar, "CH1", COL_CH1, 2, 3);
+    s_ch[0] = make_label(topbar, COL_CH1, 30);
+    s_chtag[1] = make_tag(topbar, "CH2", COL_CH2, 84, 3);
+    s_ch[1] = make_label(topbar, COL_CH2, 112);
+    s_tb = make_label(topbar, COL_WHITE, 168);
+    s_status = make_label(topbar, COL_WHITE, 206);
+    s_tinfo = make_label(topbar, COL_TRIG, 244);
 
     /* ── separators ────────────────────────────────────────────────────*/
     make_sep(s_scr, BAR_H);
@@ -317,12 +347,18 @@ void screen_waveform_enter(void *ctx)
     lv_obj_set_style_pad_all(measbar, 0, LV_PART_MAIN);
     lv_obj_set_scrollable(measbar, false);
 
-    /* four slots, two per line */
+    /* row 0: CH1 meter (DC mean / AC RMS / true RMS over frames); rows 1-2: four slots, each tagged */
+    make_tag(measbar, "METER CH1", COL_METER, 4, 0);
+    s_meter_val = make_label(measbar, COL_METER, 74);
+    lv_obj_set_y(s_meter_val, 0);
+    lv_label_set_text(s_meter_val, "---");
     for (int i = 0; i < SCOPE_MEAS_SLOTS; i++) {
-        s_slot[i] = make_label(measbar, COL_CH1, 4 + (i & 1) * 160);
-        lv_obj_set_y(s_slot[i], 2 + (i >> 1) * 13);
+        s_slottag[i] = make_tag(measbar, "CH1", COL_CH1, 4 + (i & 1) * 160, 13 + (i >> 1) * 13);
+        s_slot[i] = make_label(measbar, COL_CH1, 32 + (i & 1) * 160);
+        lv_obj_set_y(s_slot[i], 13 + (i >> 1) * 13);
     }
     lv_label_set_text(s_slot[0], "waiting for trigger");
+    memset(&s_meter, 0, sizeof(s_meter));
     scope_menus_create(s_scr, meas_y, MEAS_H);
     scope_menus_set_frame(s_frame);
 
@@ -395,6 +431,20 @@ void screen_waveform_key(void *ctx, uint8_t key)
 }
 
 /* ── measurements and cursors ───────────────────────────────────────────*/
+/* CH1 meter row: DC mean, AC RMS, total RMS over the last METER_FRAMES_DEFAULT live frames */
+static void show_meter(void)
+{
+    char dc[12], ac[12], rms[12];
+
+    if (!meter_stream_feed(&s_meter, s_frame, 0, METER_FRAMES_DEFAULT) || !s_meter.last.valid) {
+        return;
+    }
+    a2k_fmt_si(dc, sizeof(dc), (float)s_meter.last.dc_uv * 1e-6f, "V");
+    a2k_fmt_si(ac, sizeof(ac), (float)s_meter.last.acrms_uv * 1e-6f, "V");
+    a2k_fmt_si(rms, sizeof(rms), (float)s_meter.last.rms_uv * 1e-6f, "V");
+    lv_label_set_text_fmt(s_meter_val, "DC %s  AC %s  RMS %s", dc, ac, rms);
+}
+
 static void show_slots(const struct scope_cfg *c, int i0, int n)
 {
     struct a2k_meas_all m[SCOPE_CHANNELS];
@@ -423,6 +473,7 @@ static void show_slots(const struct scope_cfg *c, int i0, int n)
         snprintf(txt, sizeof(txt), "%s %s", a2k_meas_name(v->meas[i].item), val);
         lv_label_set_text(s_slot[i], txt);
         lv_obj_set_style_text_color(s_slot[i], ch_col(ch), LV_PART_MAIN);
+        set_tag(s_slottag[i], ch ? "CH2" : "CH1", ch_col(ch));
     }
 }
 
@@ -471,6 +522,7 @@ static void show_cursors(const struct scope_cfg *c)
                  i == 2 ? d : i == 3 ? (tcur ? r : "") : "");
         lv_label_set_text(s_slot[i], txt);
         lv_obj_set_style_text_color(s_slot[i], i < 2 ? COL_WHITE : ch_col(ch), LV_PART_MAIN);
+        set_tag(s_slottag[i], ch ? "CH2" : "CH1", ch_col(ch));
     }
 }
 
@@ -574,6 +626,7 @@ void screen_waveform_render(void *ctx)
     } else if (!s_recalled && scope_acq_latest(s_frame, &s_seen)) {
         fresh = true;
         scope_autoset_frame(s_frame);
+        show_meter();
     }
     scope_menus_tick();
     uint32_t g = scope_cfg_gen();
