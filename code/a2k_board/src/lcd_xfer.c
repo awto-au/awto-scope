@@ -49,8 +49,8 @@ void lcd_fill_polled(uint32_t n, uint16_t colour)
 
 /* DMA2 Ch1, as stock fw_dma_blit (DMA1 Ch1 is ADC1's request line). v2bis numbers from 1. */
 #define LCD_DMA_CH      1
-/* Longest bus or IRQ stall: APM32 page erase 3.5 ms (datasheet tERASE, CPU fetch stalls), x1.25.
- * The SPI1 fast path (<128 B, 43 us) and the other irq_locks are shorter. */
+/* Longest CPU stall: internal flash page erase (calibration NVS write/GC), tERASE 3.5 ms
+ * (APM32F103xE DS V2.2 Table 31) x1.25. SPI1 fast path and other irq_locks are shorter. */
 #define LCD_STALL_US    4375U
 /* driver caps block_size at 0xFFFF bytes: the chunk loop splits longer runs */
 
