@@ -256,10 +256,11 @@ static atomic_t s_arm_tb = ATOMIC_INIT(-1);
  * consecutive frames agree per enabled channel on min and max (4 codes: extremes of 256 samples at
  * ~1-2 codes rms ADC noise). No mean: it moves with trigger phase on untriggered frames. */
 #define SETTLE_TOL_MINMAX 4
-/* Max wait per change: base + frames x one capture. Placeholder until measured on a full range
- * sweep (settle times in the log, x1.25), awto-2000#303. On expiry: publish the last frame, LOG_WRN. */
+/* Max wait per change: base + frames x worst_ms, or SETTLE_MAX_FRAMES captures once past the base (physical
+ * settle: relays, offset DAC, AWG filter). The frame cap bounds slow timebases, where worst_ms is loose
+ * (awto-2000#303). On expiry: publish the last frame, LOG_WRN. */
 #define SETTLE_MAX_BASE_MS   300
-#define SETTLE_MAX_FRAMES    6
+#define SETTLE_MAX_FRAMES    4
 
 struct chan_stats {
 	uint8_t min, max;
@@ -562,9 +563,9 @@ static int settle_frames(const struct acq_backend *be, const struct scope_cfg *c
 	while (true) {
 		int64_t el = k_uptime_get() - t0;
 
-		if (el > limit) {
-			LOG_WRN("scope_acq: settle expired after %lld ms, %u frames (limit %u ms, last delta %u codes)",
-				el, frames, limit, delta);
+		if (el > limit || (frames >= SETTLE_MAX_FRAMES && el > SETTLE_MAX_BASE_MS)) {
+			LOG_WRN("scope_acq: settle expired after %lld ms, %u frames (limit %u ms / %u frames, last delta %u codes)",
+				el, frames, limit, SETTLE_MAX_FRAMES, delta);
 			return 0;
 		}
 		if (awg_gen() != awg_g || scope_acq_cancelled(gen) || scope_cfg_gen() != s_afe_applied) {
