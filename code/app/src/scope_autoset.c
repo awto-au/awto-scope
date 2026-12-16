@@ -130,14 +130,14 @@ void scope_autoset_frame(const struct scope_frame *f)
 	}
 	a.round++;
 	if (m.ok[A2K_M_PERIOD]) {
-		int tb = a2k_autoset_tb((double)m.v[A2K_M_PERIOD] * (double)f->ts * 1e9);
+		int tb = a2k_autoset_tb(m.v[A2K_M_PERIOD] * f->ts * 1e9f);
 
 		if (tb < 0 || tb >= A2K_TB_ROLL_FIRST || tb == f->tb) {
 			finish(src);
 			return;
 		}
 		scope_acq_set_timebase(tb);
-	} else if (m.ok[A2K_M_PKPK] && m.v[A2K_M_PKPK] >= A2K_AUTOSET_SMALL_PP / 2 &&
+	} else if (m.ok[A2K_M_PKPK] && m.v[A2K_M_PKPK] >= (float)A2K_AUTOSET_SMALL_PP * 0.5f &&
 		   f->tb + 3 < A2K_TB_ROLL_FIRST) {
 		scope_acq_set_timebase(f->tb + 3);   /* no period in view: slower by a decade */
 	} else {

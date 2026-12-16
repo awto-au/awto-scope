@@ -98,8 +98,8 @@ void a2k_meas_all(const uint8_t *s, uint16_t n, struct a2k_meas_all *o)
 	if (amp < MIN_AMP) {
 		return;
 	}
-	o->v[A2K_M_OVERSHOOT] = (mx - top) / amp * 100.0f;
-	o->v[A2K_M_PRESHOOT] = (base - mn) / amp * 100.0f;
+	o->v[A2K_M_OVERSHOOT] = ((float)mx - top) / amp * 100.0f;
+	o->v[A2K_M_PRESHOOT] = (base - (float)mn) / amp * 100.0f;
 	o->ok[A2K_M_OVERSHOOT] = o->ok[A2K_M_PRESHOOT] = true;
 
 	/* mid-level crossings, hysteresis-free: the record is one capture, noise is the user's problem */
@@ -114,7 +114,12 @@ void a2k_meas_all(const uint8_t *s, uint16_t n, struct a2k_meas_all *o)
 	int cycles = 0;
 	uint16_t at = 0;
 
-	for (float x = cross(s, n, at, mid, +1, &nx); x >= 0; x = cross(s, n, at, mid, +1, &nx)) {
+	while (true) {
+		float x = cross(s, n, at, mid, +1, &nx);
+
+		if (x < 0) {
+			break;
+		}
 		at = nx;
 		lastr = x;
 		cycles++;

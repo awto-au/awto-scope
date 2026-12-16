@@ -293,10 +293,10 @@ void screen_waveform_enter(void *ctx)
     lv_obj_set_scrollable(topbar, false);
 
     s_ch[0] = make_label(topbar, COL_CH1, 2);
-    s_ch[1] = make_label(topbar, COL_CH2, 80);
-    s_tb = make_label(topbar, COL_WHITE, 160);
-    s_status = make_label(topbar, COL_WHITE, 214);
-    s_tinfo = make_label(topbar, COL_TRIG, 254);
+    s_ch[1] = make_label(topbar, COL_CH2, 74);
+    s_tb = make_label(topbar, COL_WHITE, 140);
+    s_status = make_label(topbar, COL_WHITE, 188);
+    s_tinfo = make_label(topbar, COL_TRIG, 228);
 
     /* ── separators ────────────────────────────────────────────────────*/
     make_sep(s_scr, BAR_H);

@@ -330,7 +330,7 @@ void scope_menus_create(lv_obj_t *parent, int y, int h)
 		lv_obj_set_width(l, 78);
 		lv_obj_align(l, LV_ALIGN_CENTER, 0, 0);
 		lv_label_set_text(l, "");
-		lv_obj_add_flag(c, LV_OBJ_FLAG_HIDDEN);
+		lv_obj_set_hidden(c, true);
 		s_cell[i] = c;
 	}
 	s_page = P_NONE;
@@ -339,7 +339,7 @@ void scope_menus_create(lv_obj_t *parent, int y, int h)
 
 void scope_menus_destroy(void)
 {
-	memset(s_cell, 0, sizeof(s_cell));   /* the screen delete took the objects */
+	memset((void *)s_cell, 0, sizeof(s_cell));   /* the screen delete took the objects */
 	s_page = P_NONE;
 	s_frame = NULL;
 }
@@ -448,7 +448,7 @@ void scope_menus_tick(void)
 	if (s_page == P_NONE) {
 		if (s_dirty) {
 			for (int i = 0; i < CELLS; i++) {
-				lv_obj_add_flag(s_cell[i], LV_OBJ_FLAG_HIDDEN);
+				lv_obj_set_hidden(s_cell[i], true);
 			}
 			s_dirty = false;
 		}
@@ -465,6 +465,6 @@ void scope_menus_tick(void)
 		}
 		snprintf(t, sizeof(t), "%s\n%s", it->label ? it->label : "", v);
 		lv_label_set_text(lv_obj_get_child(s_cell[i], 0), t);
-		lv_obj_remove_flag(s_cell[i], LV_OBJ_FLAG_HIDDEN);
+		lv_obj_set_hidden(s_cell[i], false);
 	}
 }

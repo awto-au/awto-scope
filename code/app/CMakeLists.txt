@@ -51,6 +51,7 @@ target_sources(app PRIVATE
     src/screens/ui_overlay.c
     src/remote/scpi_port.c
     src/remote/scpi_cmds.c
+    src/remote/scpi_scope.c
     src/remote/scpi_dmm.c
     src/remote/scpi_awg.c
 )

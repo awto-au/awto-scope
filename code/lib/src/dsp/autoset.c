@@ -5,10 +5,10 @@
 /* Smallest step whose range holds a trace of pp codes at cur: mv * pp / 150 target. */
 static int fit_step(const uint16_t *mv, int n, int cur, int pp)
 {
-	double want = (double)mv[cur] * (pp > 0 ? pp : 1) / A2K_AUTOSET_TARGET_PP;
+	float want = (float)mv[cur] * (float)(pp > 0 ? pp : 1) / (float)A2K_AUTOSET_TARGET_PP;
 
 	for (int i = 0; i < n; i++) {
-		if (mv[i] >= want * (1.0 - 1e-9)) {
+		if (mv[i] >= want * (1.0f - 1e-6f)) {
 			return i;
 		}
 	}
@@ -34,7 +34,7 @@ int a2k_autoset_vdiv(const uint16_t *mv, int n, int cur, int min, int max)
 	return cur;
 }
 
-int a2k_autoset_tb(double period_ns)
+int a2k_autoset_tb(float period_ns)
 {
-	return a2k_tb_ceil(period_ns / 4.0);
+	return a2k_tb_ceil(period_ns / 4.0f);
 }

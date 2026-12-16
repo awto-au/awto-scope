@@ -51,6 +51,8 @@ uint8_t scope_acq_get_timebase(void);
 /* Q15 gain (stock volt-cal) for CH1 at the current V/div; A2K_CAL_UNITY if none.
  * Frame samples are already corrected; trigger codes are raw: a2k_cal_fwd/inv with this. */
 uint16_t scope_acq_gain(void);
+/* Same for channel 0 / 1 (CH2 exists on the V07 backend only). */
+uint16_t scope_acq_gain_ch(unsigned int ch);
 /* Copy the newest frame if it is newer than *seen; returns true and updates *seen. */
 bool scope_acq_latest(struct scope_frame *out, uint32_t *seen);
 /* A frame whose capture started after this call (current settings); stopped: the newest.

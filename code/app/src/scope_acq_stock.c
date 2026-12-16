@@ -202,7 +202,7 @@ static int stock_roll(struct scope_frame *f, const struct fpga_afe afe[2], atomi
 	s_roll_tb = f->tb;
 	s_roll_mv[0] = afe[0].mv_per_div;
 	s_roll_mv[1] = afe[1].mv_per_div;
-	s_roll_next = k_uptime_get() + (int64_t)(pt * 1000.0f);
+	s_roll_next = k_uptime_get() + (int32_t)(pt * 1000.0f);
 	f->mv_per_div = afe[0].mv_per_div;
 	f->mv_per_div2 = afe[1].mv_per_div;
 	f->ts = pt;

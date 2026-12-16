@@ -19,6 +19,6 @@ int a2k_autoset_vdiv(const uint16_t *mv, int n, int cur, int min, int max);
 
 /* Timebase step that puts about four periods of a signal across the screen; -1 if the
  * period (ns) is out of range of the table. */
-int a2k_autoset_tb(double period_ns);
+int a2k_autoset_tb(float period_ns);
 
 #endif /* A2K_DSP_AUTOSET_H */

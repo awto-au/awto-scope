@@ -177,7 +177,7 @@ uint16_t scope_acq_cal_gain(unsigned int mode, unsigned int ch, uint16_t mv_per_
 
 /* aw2 gateware: CH1 on both interleaved slices = stock single-channel mode 0, channel 0.
  * V07 stock capture: dual mode 1. */
-uint16_t scope_acq_gain(void)
+uint16_t scope_acq_gain_ch(unsigned int ch)
 {
 	struct fpga_afe a;
 	bool dual = false;
@@ -185,7 +185,12 @@ uint16_t scope_acq_gain(void)
 #if defined(CONFIG_AW2_STOCK_FPGA)
 	dual = s_be == &acq_stock;
 #endif
-	return scope_acq_cal_gain(dual, 0, fpga_afe_get(0, &a) ? FPGA_AFE_DEFAULT.mv_per_div : a.mv_per_div);
+	return scope_acq_cal_gain(dual, ch, fpga_afe_get(ch, &a) ? FPGA_AFE_DEFAULT.mv_per_div : a.mv_per_div);
+}
+
+uint16_t scope_acq_gain(void)
+{
+	return scope_acq_gain_ch(0);
 }
 
 bool scope_acq_latest(struct scope_frame *out, uint32_t *seen)
@@ -371,7 +376,8 @@ static uint8_t trig_index(const struct acq_backend *be, uint8_t tb, int hpos)
 		return SCOPE_ACQ_TRIG_INDEX;
 	}
 	float spd = (float)a2k_tb_ns[tb] * 1e-9f / be->sample_s(tb);   /* samples per division */
-	float idx = SCOPE_ACQ_TRIG_INDEX - (float)hpos / SCOPE_HPOS_UNIT * spd;
+	const int centre = SCOPE_ACQ_TRIG_INDEX;
+	float idx = (float)centre - (float)hpos / (float)SCOPE_HPOS_UNIT * spd;
 
 	return (uint8_t)CLAMP((int)idx, SCOPE_ACQ_TRIG_MIN, SCOPE_ACQ_TRIG_MAX);
 }

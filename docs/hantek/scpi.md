@@ -32,7 +32,7 @@ The aw2 firmware speaks SCPI text. The commands are IEEE 488.2 common commands p
 | Command | Reply / effect |
 |---|---|
 | `*IDN?` | `awto,<model>,<serial>,aw2-<ver>`. Model `2D82AUTO` with AWG, `2C82AUTO` without (`unit_id_model()`); serial = Hantek serial from the MachXO2 UFM, else the MCU UID in hex (`unit_id.c`; shell `id` shows both). Same string is the USB serial. |
-| `*RST` | Trigger level 0 V (code 128), rising edge, 1 µs/div, acquisition running. Front-end relays are not changed. |
+| `*RST` | Default scope setup (both channels 1 V/div DC, trigger code 128, rising, Auto sweep, 1 µs/div, position 0, Y-T), acquisition running. |
 | `*TST?` | `0` if the FPGA answered at boot, else `1` |
 | `*CLS` `*ESE[?]` `*ESR?` `*OPC[?]` `*SRE[?]` `*STB?` `*WAI` | IEEE 488.2 (library) |
 | `SYSTem:ERRor[:NEXT]?` `SYSTem:ERRor:COUNt?` `SYSTem:VERSion?` | SCPI-99 (library) |
@@ -41,16 +41,26 @@ The aw2 firmware speaks SCPI text. The commands are IEEE 488.2 common commands p
 | `:RUN` / `:STOP` | Start or stop acquisition. |
 | `:TRIGger:EDGe:SLOPe POSitive\|NEGative\|RFALl` `[?]` | FPGA trigger edge |
 | `:TRIGger:EDGe:LEVel <V>` `[?]` | CH1 volts. Stored as an ADC code, so it moves with V/div. Outside codes 8..247 gives -222. |
-| `:TIMebase[:MAIN]:SCALe <s>` `[?]` | Rounded up to the next 1-2-5 step, 5 ns..2 ms/div. Above 2 ms gives -222. |
+| `:TIMebase[:MAIN]:SCALe <s>` `[?]` | Rounded up to the next 1-2-5 step, 5 ns..500 s/div (34 steps). 200 ms/div and slower roll. Above 500 s gives -222. The aw2 gateware stops at 2 ms/div. |
+| `:TIMebase[:MAIN]:OFFSet <s>` `[?]` | Trigger point delay, +-5 div; positive moves the trigger left. V07 only. |
+| `:TIMebase:MODE MAIN\|XY` `[?]` | Y-T or X-Y (CH1 across, CH2 up); the query reports `ROLL` at 200 ms/div and slower. |
 | `:CHANnel<1\|2>:SCALe <V>` `[?]` | Rounded up to the next OEM step (10 mV..10 V, 1-2-5). Above 10 V gives -222. |
 | `:CHANnel<n>:COUPling AC\|DC\|GND` `[?]` | GND keeps the AC/DC relay where it was |
 | `:CHANnel<n>:BWLimit 20M\|OFF` `[?]` | `20M` is Rigol's token. The 2D82 filter corner has not been measured. |
+| `:CHANnel<n>:DISPlay ON\|OFF` `[?]` | Trace shown / hidden (capture is always dual on V07). |
+| `:CHANnel<n>:INVert ON\|OFF` `[?]` | Inverts the captured samples about code 128; measurements follow. |
+| `:CHANnel<n>:PROBe 1\|10\|100\|1000` `[?]` | Display scaling only (volts, V/div label). |
+| `:CHANnel<n>:OFFSet <V>` `[?]` | Trace position at the current scale, +-4 div; display shift only. |
+| `:TRIGger:SWEep AUTO\|NORMal\|SINGle` `[?]` | Auto = REG17 bit0 set (completes without a trigger). Normal waits. Single waits once, then stops. |
+| `:TRIGger:EDGe:SOURce CHAN1\|CHAN2` `[?]` | Selects the channel the level refers to; the V07 source select is not decoded (trigger.md). |
+| `:TRIGger:STATus?` | `AUTO`, `WAIT`, `TD`, `RUN` (roll), `STOP` |
+| `:TFORce` / `:TRIGger:HALF` / `:SINGle` / `:AUToscale` | Force one capture, level to the middle of the source trace, single capture, autoset |
 | `:WAVeform:SOURce CHAN1\|CHAN2` `[?]` | CH2 only with the stock V07 design (stock-capture.md); else -240 |
 | `:WAVeform:FORMat BYTE` `[?]` | BYTE only |
 | `:WAVeform:POINts?` | `256` |
 | `:WAVeform:PREamble?` | `0,0,256,1,xinc,xorigin,0,yinc,0,128`: Rigol order. t = i·xinc + xorigin (trigger at t = 0); V = (code − 128)·yinc |
 | `:WAVeform:DATA?` | IEEE 488.2 block `#3256` + 256 codes, oldest first, trigger at sample 128. The record can span more than the 12 screen divisions. |
-| `:MEASure:ITEM? <item>[,CHAN1\|CHAN2]` | `VMAX VMIN VPP VAVG VRMS` (V), `PERiod RTIMe FTIMe` (s), `FREQuency` (Hz), `PDUTy` (0..1), over the whole 256-sample record. VRMS is AC RMS about the mean. |
+| `:MEASure:ITEM? <item>[,CHAN1\|CHAN2]` | `VMAX VMIN VPP VTOP VBASe VAMP VMID VAVG VRMS` (V, probe included), `PERiod RTIMe FTIMe PWIDth NWIDth` (s), `FREQuency` (Hz), `OVERshoot PREShoot PDUTy NDUTy` (fractions), over the whole 256-sample record. VRMS is about zero. `9.9E37` if not computable. |
 | `:MEASure:ITEM? VDC\|VACRMS\|VTRMS\|MFREQuency[,CHAN1\|CHAN2[,<frames>]]` | Meter readings over `<frames>` fresh captures (1..128, default 32; one if stopped): DC mean, AC RMS, AC+DC RMS (V), frequency (Hz). Windowed to whole periods. See meter.md. |
 | `:SOURce:VOLTage[:AMPLitude] <Vpp>` `[?]` | AWG sine amplitude, peak-to-peak (Rigol DG), 0..20. Peak = Vpp/2. Words from the unit's stored cal (MachXO2 UFM 0x29C..0x2A4: REG1c = peak x cal / 2.5 x 32767), 1.0 / 0 if none. Applied to whichever FPGA design answers (aw2 or stock V07). |
 | `:SOURce:VOLTage:OFFSet <V>` `[?]` | AWG offset, -10..10. REG1e = 32767 - (off + trim) x cal / 2.5 x 32767. |
@@ -60,8 +70,8 @@ Channel queries before any setting since boot queue -230 "Data corrupt or stale"
 
 ## Not yet
 
-- Calibrated volts (per-range offset and gain), `:TIMebase:OFFSet`, 1-2-5 sample rates (decimation is powers of two only).
-- `:SINGle`, `:TRIGger:STATus?`, CH2 capture, DMM (Agilent 34401) dialect, AWG waveforms other than sine.
+- Calibrated volts (per-range offset and gain), 1-2-5 sample rates on the aw2 gateware (decimation is powers of two only).
+- DMM (Agilent 34401) dialect, AWG waveforms other than sine.
 - USBTMC: Zephyr's class is device_next only (awto-2000#226).
 
 ## Testing
