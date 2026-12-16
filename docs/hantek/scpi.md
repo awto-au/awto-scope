@@ -33,7 +33,7 @@ The aw2 firmware speaks SCPI text. The commands are IEEE 488.2 common commands p
 |---|---|
 | `*IDN?` | `awto,<model>,<serial>,aw2-<ver>`. Model `2D82AUTO` with AWG, `2C82AUTO` without (`unit_id_model()`); serial = Hantek serial from the MachXO2 UFM, else the MCU UID in hex (`unit_id.c`; shell `id` shows both). Same string is the USB serial. |
 | `*RST` | Default scope setup (both channels 1 V/div DC, trigger code 128, rising, Auto sweep, 1 µs/div, position 0, Y-T), acquisition running. |
-| `*TST?` | `0` if the FPGA answered at boot, else `1` |
+| `*TST?` | `0` if an FPGA design answered (aw2 gateware or the stock V07 ident read), else `1` |
 | `*CLS` `*ESE[?]` `*ESR?` `*OPC[?]` `*SRE[?]` `*STB?` `*WAI` | IEEE 488.2 (library) |
 | `SYSTem:ERRor[:NEXT]?` `SYSTem:ERRor:COUNt?` `SYSTem:VERSion?` | SCPI-99 (library) |
 | `SYSTem:DFU` | Hand over to the stock bootloader's USB DFU (0483:df11); no reply. Same as the serial shell's `dfu`. Error -200 if the bootloader image is not a known one. |

@@ -16,6 +16,9 @@
 #include "a2k/dsp/scale.h"
 #include "a2k_board/fpga.h"
 #include "a2k_board/stock_dfu.h"
+#if defined(CONFIG_AW2_STOCK_FPGA)
+#include "a2k_board/stock_fpga.h"
+#endif
 #include "scope_cfg.h"
 
 #if !USE_FULL_ERROR_LIST
@@ -46,7 +49,11 @@ scpi_result_t scpi_qfail(scpi_t *ctx)
 
 static scpi_result_t core_tst_q(scpi_t *ctx)
 {
-	SCPI_ResultInt32(ctx, fpga_status()->ok ? 0 : 1);   /* 0 = pass */
+	bool ok = fpga_status()->ok;   /* aw2 gateware */
+#if defined(CONFIG_AW2_STOCK_FPGA)
+	ok = ok || stock_fpga_v07();   /* V07 board: stock gateware answers the ident read */
+#endif
+	SCPI_ResultInt32(ctx, ok ? 0 : 1);   /* 0 = pass */
 	return SCPI_RES_OK;
 }
 
