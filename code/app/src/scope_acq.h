@@ -67,6 +67,8 @@ uint32_t scope_acq_started(void);
 void scope_acq_force(void);
 /* Trigger level to the middle of the source channel's newest frame; false if there is none. */
 bool scope_acq_trigger_50(void);
+/* Same from a given frame (a fresh capture, not the newest one that may predate a setting change). */
+bool scope_acq_trigger_50_of(const struct scope_frame *f);
 
 enum scope_status { SCOPE_ST_STOP, SCOPE_ST_AUTO, SCOPE_ST_WAIT, SCOPE_ST_TRIGD, SCOPE_ST_ROLL };
 enum scope_status scope_acq_status(void);

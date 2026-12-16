@@ -102,6 +102,34 @@ const char *scope_status_name(enum scope_status st)
 	return n[st];
 }
 
+/* Middle of the frame's source channel, as a raw trigger code. */
+static uint8_t mid_level(const struct scope_frame *f)
+{
+	const uint8_t *d = f->src ? f->s2 : f->s;
+	unsigned int mn = 255, mx = 0;
+
+	for (size_t i = 0; i < sizeof(f->s); i++) {
+		mn = MIN(mn, d[i]);
+		mx = MAX(mx, d[i]);
+	}
+	uint16_t gain = f->src ? f->gain2 : f->gain;
+
+	return (uint8_t)CLAMP(a2k_cal_inv(gain ? gain : A2K_CAL_UNITY, (int)(mn + mx) / 2),
+			      SCOPE_ACQ_LEVEL_MIN, SCOPE_ACQ_LEVEL_MAX);
+}
+
+bool scope_acq_trigger_50_of(const struct scope_frame *f)
+{
+	uint8_t old, edge;
+
+	if (!f->seq) {
+		return false;
+	}
+	scope_acq_get_trigger(&old, &edge);
+	scope_acq_set_trigger(mid_level(f), edge);
+	return true;
+}
+
 bool scope_acq_trigger_50(void)
 {
 	uint8_t level = 0, edge, old;
@@ -109,17 +137,7 @@ bool scope_acq_trigger_50(void)
 
 	k_mutex_lock(&s_lock, K_FOREVER);
 	if (s_latest.seq) {
-		const uint8_t *d = s_latest.src ? s_latest.s2 : s_latest.s;
-		unsigned int mn = 255, mx = 0;
-
-		for (size_t i = 0; i < sizeof(s_latest.s); i++) {
-			mn = MIN(mn, d[i]);
-			mx = MAX(mx, d[i]);
-		}
-		uint16_t gain = s_latest.src ? s_latest.gain2 : s_latest.gain;
-
-		level = (uint8_t)CLAMP(a2k_cal_inv(gain ? gain : A2K_CAL_UNITY, (int)(mn + mx) / 2),
-				       SCOPE_ACQ_LEVEL_MIN, SCOPE_ACQ_LEVEL_MAX);
+		level = mid_level(&s_latest);
 		ok = true;
 	}
 	k_mutex_unlock(&s_lock);
@@ -210,6 +228,10 @@ bool scope_acq_latest(struct scope_frame *out, uint32_t *seen)
 	return fresh;
 }
 
+/* Offset-DAC (RC) settle after a front-end change, waited once after the discarded record.
+ * Value: the first read that was good in vdiv_settle (awto-2000#280). */
+#define OFFSET_SETTLE_MS 45
+
 static uint32_t s_afe_applied = UINT32_MAX;   /* scope_cfg_gen() last pushed to the relays */
 static uint32_t s_cap_gen = UINT32_MAX;       /* s_afe_applied / timebase of the last good capture */
 static uint8_t s_cap_tb = UINT8_MAX;
@@ -222,7 +244,8 @@ static bool change_pending(const struct acq_backend *be)
 
 /* Wait for a capture begun after the call: the in-flight one finishes, then a new one
  * (a2k_acq_limit_ms: 2 x (worst_ms + pending relay switching) x 1.25, + 1.25 x worst_ms for a
- * discarded capture). False if none came: a stale frame is never returned as fresh. */
+ * discarded capture + OFFSET_SETTLE_MS). False if none came: a stale frame is never returned as fresh.
+ * Normal sweep waiting for a trigger: the forced frame counts, no other capture is coming. */
 bool scope_acq_fresh(struct scope_frame *out)
 {
 	uint32_t seen = 0;
@@ -244,9 +267,11 @@ bool scope_acq_fresh(struct scope_frame *out)
 	}
 	uint32_t worst = be->worst_ms(scope_acq_get_timebase());
 	uint32_t afe_ms = scope_cfg_gen() != s_afe_applied ? SCOPE_CHANNELS * be->afe_ms : 0;
-	int64_t limit_ms = a2k_acq_limit_ms(worst + afe_ms) + (change_pending(be) ? (worst * 5 + 3) / 4 : 0);
+	int64_t limit_ms = a2k_acq_limit_ms(worst + afe_ms) +
+			   (change_pending(be) ? (worst * 5 + 3) / 4 + OFFSET_SETTLE_MS * 5 / 4 : 0);
 
-	while (scope_acq_running() && !(any && out->start > after)) {
+	while (scope_acq_running() && !(any && (out->start > after || (out->force && !change_pending(be) &&
+								       atomic_get(&s_state) == SCOPE_ST_WAIT)))) {
 		if (k_uptime_get() - t0 > limit_ms) {
 			LOG_WRN("scope_acq: no fresh capture in %lld ms (limit %lld ms)",
 				k_uptime_get() - t0, limit_ms);
@@ -439,6 +464,10 @@ static void acq_thread(void *a, void *b, void *c)
 		bool discard = !s_work.roll && change_pending(be);
 		int64_t c0 = k_uptime_get();
 		int rc = discard ? be->capture(&s_work, gen) : 0;
+
+		if (discard && !rc && scope_cfg_gen() != s_cap_gen) {
+			k_sleep(K_MSEC(OFFSET_SETTLE_MS));
+		}
 		int64_t c1 = k_uptime_get();
 
 		rc = rc ?: be->capture(&s_work, gen);
@@ -465,8 +494,12 @@ static void acq_thread(void *a, void *b, void *c)
 		s_work.seq = s_latest.seq + 1;
 		s_latest = s_work;
 		for (unsigned int ch = 0; ch < SCOPE_CHANNELS; ch++) {   /* the copy only: roll keeps raw history */
-			if (cfg.ch[ch].invert) {
-				invert(ch ? s_latest.s2 : s_latest.s, FPGA_CAPTURE_DEPTH);
+			uint8_t *d = ch ? s_latest.s2 : s_latest.s;
+
+			if (cfg.ch[ch].coupling == SCOPE_CPL_GND) {   /* the zero line: RANGE 111 offset is uncalibrated (#293) */
+				memset(d, A2K_ZERO_CODE, FPGA_CAPTURE_DEPTH);
+			} else if (cfg.ch[ch].invert) {
+				invert(d, FPGA_CAPTURE_DEPTH);
 			}
 		}
 		k_mutex_unlock(&s_lock);

@@ -8,6 +8,7 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <string.h>
 #include <zephyr/device.h>
 #include <zephyr/drivers/uart.h>
 #include <zephyr/kernel.h>
@@ -159,6 +160,29 @@ static void usb_irq(const struct device *dev, void *user_data)
 	}
 }
 
+/* After an input-buffer overrun the parser has lost the line start: drop input up to the next LF
+ * so the tail is not parsed as commands (-101 / -350 cascade). */
+static void feed_usb(char *buf, uint32_t n)
+{
+	static bool discard;
+	scpi_buffer_t *b = &s_usb.ctx.buffer;
+
+	if (discard) {
+		char *lf = memchr(buf, '\n', n);
+
+		if (!lf) {
+			return;
+		}
+		n -= lf + 1 - buf;
+		buf = lf + 1;
+		discard = false;
+	}
+	if (n > 0) {
+		discard = n > b->length - b->position - 1;   /* SCPI_Input pushes -363 and resets */
+		SCPI_Input(&s_usb.ctx, buf, (int)n);
+	}
+}
+
 static void usb_thread(void *a, void *b, void *c)
 {
 	ARG_UNUSED(a); ARG_UNUSED(b); ARG_UNUSED(c);
@@ -169,7 +193,7 @@ static void usb_thread(void *a, void *b, void *c)
 		uint32_t n;
 
 		while ((n = ring_buf_get(&s_rx, (uint8_t *)buf, sizeof(buf))) > 0) {
-			SCPI_Input(&s_usb.ctx, buf, (int)n);
+			feed_usb(buf, n);
 			if (s_rx_throttled) {   /* ring has room again: resume, the callback picks up what the CDC ring held */
 				s_rx_throttled = false;
 				uart_irq_rx_enable(s_cdc);

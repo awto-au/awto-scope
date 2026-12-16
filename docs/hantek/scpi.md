@@ -33,7 +33,7 @@ The aw2 firmware speaks SCPI text. The commands are IEEE 488.2 common commands p
 |---|---|
 | `*IDN?` | `awto,<model>,<serial>,aw2-<ver>`. Model `2D82AUTO` with AWG, `2C82AUTO` without (`unit_id_model()`); serial = Hantek serial from the MachXO2 UFM, else the MCU UID in hex (`unit_id.c`; shell `id` shows both). Same string is the USB serial. |
 | `*RST` | Default scope setup (both channels 1 V/div DC, trigger code 128, rising, Auto sweep, 1 µs/div, position 0, Y-T), acquisition running. |
-| `*TST?` | `0` if the FPGA answered at boot, else `1` |
+| `*TST?` | `0` if an FPGA design answered (aw2 gateware or the stock V07 ident read), else `1` |
 | `*CLS` `*ESE[?]` `*ESR?` `*OPC[?]` `*SRE[?]` `*STB?` `*WAI` | IEEE 488.2 (library) |
 | `SYSTem:ERRor[:NEXT]?` `SYSTem:ERRor:COUNt?` `SYSTem:VERSion?` | SCPI-99 (library) |
 | `SYSTem:DFU` | Hand over to the stock bootloader's USB DFU (0483:df11); no reply. Same as the serial shell's `dfu`. Error -200 if the bootloader image is not a known one. |
@@ -63,6 +63,7 @@ The aw2 firmware speaks SCPI text. The commands are IEEE 488.2 common commands p
 | `:MEASure:ITEM? <item>[,CHAN1\|CHAN2]` | `VMAX VMIN VPP VTOP VBASe VAMP VMID VAVG VRMS` (V, probe included), `PERiod RTIMe FTIMe PWIDth NWIDth` (s), `FREQuency` (Hz), `OVERshoot PREShoot PDUTy NDUTy` (fractions), over the whole 256-sample record. VRMS is about zero. `9.9E37` if not computable. |
 | `:MEASure:ITEM? VDC\|VACRMS\|VTRMS\|MFREQuency[,CHAN1\|CHAN2[,<frames>]]` | Meter readings over `<frames>` fresh captures (1..128, default 32; one if stopped): DC mean, AC RMS, AC+DC RMS (V), frequency (Hz). Windowed to whole periods. See meter.md. |
 | `:SOURce:FUNCtion[:SHAPe] SQUare\|RAMP\|SINusoid\|TRAPezoid\|ARB1..ARB4` `[?]` | AWG waveform (query: `SQU RAMP SIN TRAP ARB1..4`). Frequency is clamped to the type's maximum. aw2 gateware: SIN/SQU/RAMP only, others -221. ARBn needs a stored slot. |
+| `:SOURce:ARB<n>:DATA #<n><len><int16 LE ...>` | Store 1..512 points in arb slot n (1..4), held to the 512-point table; -222 if the length is odd or over 512 points. Line buffer 1056 bytes; after an overrun (-363) input is dropped up to the next LF. |
 | `:SOURce:FREQuency[:FIXed] <Hz>` `[?]` | 1 Hz up to square 10 MHz, ramp 1 MHz, sine 25 MHz, trapezoid 5 MHz, arb 25 MHz; above that -222. V07: DDS word = Hz x 2^32 / 250 MHz. |
 | `:SOURce:VOLTage[:AMPLitude] <Vpp>` `[?]` | AWG peak-to-peak (Rigol DG). Peak = Vpp/2; peak + \|offset\| <= 2.5 V (stock clamp), else -222. Words from the unit's stored cal (MachXO2 UFM 0x29C..0x2A4: REG1c = peak x cal / 2.5 x 32767), 1.0 / 0 if none. Applied to whichever FPGA design answers (aw2 or stock V07). |
 | `:SOURce:VOLTage:OFFSet <V>` `[?]` | AWG offset. REG1e = 32767 - (off + trim) x cal / 2.5 x 32767. Same 2.5 V clamp. |
@@ -76,7 +77,7 @@ Channel queries before any setting since boot queue -230 "Data corrupt or stale"
 ## Not yet
 
 - Calibrated volts (per-range offset and gain), 1-2-5 sample rates on the aw2 gateware (decimation is powers of two only).
-- DMM (Agilent 34401) dialect; AWG arb upload over SCPI (arb slots load through the driver API).
+- DMM (Agilent 34401) dialect.
 - USBTMC: Zephyr's class is device_next only (awto-2000#226).
 
 ## Testing

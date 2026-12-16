@@ -2,6 +2,7 @@
  * Gaps vs stock are recorded in adapt_pending(); WS-S setters replace them. */
 #include "screens/screen_auto.h"
 #include "scope_acq.h"
+#include "scope_cfg.h"
 #include "a2k/dsp/scale.h"
 #include "a2k_board/fpga.h"
 #include <zephyr/kernel.h>
@@ -14,13 +15,9 @@ LOG_MODULE_REGISTER(aw2_auto, LOG_LEVEL_INF);
 
 #define MAX_TB_NS 2000000u   /* a2k_tb_ns[] last step; 500 s/div needs WS-S */
 
-/* TODO(WS-S): probe scale (display V/div = input / probe), invert, hpos, auto sweep. None have
- * setters yet; the front end still gets the probe-reduced range, so traces are right but labelled /probe. */
+/* TODO(WS-S): invert, hpos, auto sweep have no setters yet. */
 static void adapt_pending(const struct auto_preset *p)
 {
-	if (p->probe1 != 1 || (p->c2_mv && p->probe2 != 1)) {
-		LOG_DBG("TODO WS-S probe %ux/%ux", p->probe1, p->probe2);
-	}
 	if (p->hpos_pct != 50) {
 		LOG_DBG("TODO WS-S hpos %u%%", p->hpos_pct);
 	}
@@ -29,20 +26,34 @@ static void adapt_pending(const struct auto_preset *p)
 	}
 }
 
-static uint16_t afe_mv(uint32_t shown_mv, uint8_t probe, bool *clipped)
+static unsigned int probe_index(uint8_t x)
 {
-	uint16_t mv = fpga_afe_vdiv_ceil(shown_mv / probe);
-
-	if (!mv) {
-		*clipped = true;
-		return 10000;   /* largest OEM range */
+	for (unsigned int i = 0; i < SCOPE_PROBE_COUNT; i++) {
+		if (scope_probe_x(i) == x) {
+			return i;
+		}
 	}
-	return mv;
+	return 0;
+}
+
+/* Preset channel into scope_cfg: V/div, coupling and probe are read back from there (afe_sync applies them). */
+static uint16_t set_channel(struct scope_cfg *c, unsigned int ch, uint32_t shown_mv, uint8_t probe,
+			    bool ac, bool *clipped)
+{
+	struct scope_ch_cfg *h = &c->ch[ch];
+	uint32_t want = shown_mv / probe;
+
+	h->vdiv = scope_vdiv_step_ceil(want);
+	*clipped |= want > scope_vdiv_mv(h->vdiv);
+	h->coupling = ac ? SCOPE_CPL_AC : SCOPE_CPL_DC;
+	h->probe = probe_index(probe);
+	return scope_vdiv_mv(h->vdiv);
 }
 
 int screen_auto_apply(uint16_t id, struct auto_result *r)
 {
 	struct auto_result local;
+	struct scope_cfg c;
 
 	if (!r) {
 		r = &local;
@@ -52,22 +63,14 @@ int screen_auto_apply(uint16_t id, struct auto_result *r)
 		return -EINVAL;
 	}
 	const struct auto_preset *p = &auto_presets[id];
-	struct fpga_afe a1 = { .mv_per_div = afe_mv(p->c1_mv, p->probe1, &r->range_clipped),
-			       .dc = !(p->flags & AUTO_F_AC1) };
-	int rc = fpga_afe_apply(0, &a1);
 
-	if (rc && !r->rc) {
-		r->rc = rc;
-	}
+	scope_cfg_get(&c);
+	uint16_t mv1 = set_channel(&c, 0, p->c1_mv, p->probe1, p->flags & AUTO_F_AC1, &r->range_clipped);
+
 	if (p->c2_mv) {
-		struct fpga_afe a2 = { .mv_per_div = afe_mv(p->c2_mv, p->probe2, &r->range_clipped),
-				       .dc = !(p->flags & AUTO_F_AC2) };
-
-		rc = fpga_afe_apply(1, &a2);
-		if (rc && !r->rc) {
-			r->rc = rc;
-		}
+		set_channel(&c, 1, p->c2_mv, p->probe2, p->flags & AUTO_F_AC2, &r->range_clipped);
 	}
+	scope_cfg_set(&c);
 
 	int tb = a2k_tb_ceil((float)p->tb_ns);
 
@@ -78,12 +81,12 @@ int screen_auto_apply(uint16_t id, struct auto_result *r)
 	scope_acq_set_timebase((uint8_t)tb);
 	r->tb_ns = a2k_tb_ns[tb];
 
-	int32_t code = 128 + (int32_t)((int64_t)(p->trig_mv / p->probe1) * A2K_CODES_PER_DIV / a1.mv_per_div);
+	int32_t code = 128 + (int32_t)((int64_t)(p->trig_mv / p->probe1) * A2K_CODES_PER_DIV / mv1);
 
 	scope_acq_set_trigger((uint8_t)CLAMP(code, SCOPE_ACQ_LEVEL_MIN, SCOPE_ACQ_LEVEL_MAX),
 			      (p->flags & AUTO_F_FALL) ? FPGA_EDGE_FALLING : FPGA_EDGE_RISING);
 	adapt_pending(p);
-	LOG_INF("auto %u '%s': %u mV/div, tb %u ns, trig code %d rc %d", id, p->name, a1.mv_per_div,
+	LOG_INF("auto %u '%s': %u mV/div, tb %u ns, trig code %d rc %d", id, p->name, mv1,
 		r->tb_ns, (int)code, r->rc);
 	return r->rc;
 }

@@ -322,7 +322,10 @@ scpi_result_t scpi_trig_force(scpi_t *ctx)
 
 scpi_result_t scpi_trig_half(scpi_t *ctx)
 {
-	if (!scope_acq_trigger_50()) {
+	if (!scpi_frame(ctx)) {
+		return SCPI_RES_ERR;
+	}
+	if (!scope_acq_trigger_50_of(&((struct scpi_port *)ctx->user_context)->frame)) {
 		SCPI_ErrorPush(ctx, SCPI_ERROR_EXECUTION_ERROR);
 		return SCPI_RES_ERR;
 	}

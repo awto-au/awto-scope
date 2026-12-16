@@ -6,7 +6,8 @@
 #include "scope_acq.h"
 #include "a2k_board/usb_cdc_stats.h"
 
-#define SCPI_PORT_INPUT_LEN 256   /* longest command line */
+/* Longest line: ":SOURce:ARB4:DATA #41024" (23) + 512 int16 samples + LF + NUL. */
+#define SCPI_PORT_INPUT_LEN 1056
 #define SCPI_PORT_ERRQ_LEN  16    /* SYST:ERR? queue depth */
 
 /* One SCPI session: parser state, error queue and output sink. One per transport. */
