@@ -18,10 +18,11 @@ LOG_MODULE_REGISTER(a2k_battery, LOG_LEVEL_INF);
 #define CH_BAT     15     /* PC5 */
 #define CH_TEMP    16
 #define CH_VREF    17
-#define VREF_MV    1200   /* VREFINT typ (RM0008) */
+#define VREF_MV    1210   /* VREFINT typ, APM32F103xDxE DS V2.2 */
 #define BAT_X10    18     /* x1.8, stock fw (PCB rev 3 uses x1.2) */
-#define V25_MV     1430   /* temp sensor at 25 C, STM32F103 typ; APM32 not characterised */
-#define SLOPE_UV   4300   /* uV/C, same source */
+/* Temp sensor typ, APM32F103xDxE DS V1.6 Table 45 (dropped from DS V1.8+; uncalibrated, awto-2000#281) */
+#define V25_MV     1410
+#define SLOPE_UV   4200   /* uV/C */
 
 /* fADC = 96 MHz / 8 = 12 MHz (rated max 14). Conversion 239.5 + 12.5 cycles = 21 us; x1.25. */
 #define CONV_TIMEOUT_US 27
