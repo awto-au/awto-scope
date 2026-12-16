@@ -437,9 +437,15 @@ static void acq_thread(void *a, void *b, void *c)
 
 		/* first record after a change starts with samples taken under the old settings: discard */
 		bool discard = !s_work.roll && change_pending(be);
+		int64_t c0 = k_uptime_get();
 		int rc = discard ? be->capture(&s_work, gen) : 0;
+		int64_t c1 = k_uptime_get();
 
 		rc = rc ?: be->capture(&s_work, gen);
+		if (k_uptime_get() - c1 > be->worst_ms(s_work.tb) || c1 - c0 > be->worst_ms(s_work.tb)) {
+			LOG_WRN("scope_acq: capture %lld ms, discard %lld ms (worst %u ms) rc=%d",
+				k_uptime_get() - c1, c1 - c0, be->worst_ms(s_work.tb), rc);
+		}
 		if (rc == 0) {
 			s_cap_gen = s_afe_applied;
 			s_cap_tb = s_work.tb;
