@@ -102,6 +102,34 @@ const char *scope_status_name(enum scope_status st)
 	return n[st];
 }
 
+/* Middle of the frame's source channel, as a raw trigger code. */
+static uint8_t mid_level(const struct scope_frame *f)
+{
+	const uint8_t *d = f->src ? f->s2 : f->s;
+	unsigned int mn = 255, mx = 0;
+
+	for (size_t i = 0; i < sizeof(f->s); i++) {
+		mn = MIN(mn, d[i]);
+		mx = MAX(mx, d[i]);
+	}
+	uint16_t gain = f->src ? f->gain2 : f->gain;
+
+	return (uint8_t)CLAMP(a2k_cal_inv(gain ? gain : A2K_CAL_UNITY, (int)(mn + mx) / 2),
+			      SCOPE_ACQ_LEVEL_MIN, SCOPE_ACQ_LEVEL_MAX);
+}
+
+bool scope_acq_trigger_50_of(const struct scope_frame *f)
+{
+	uint8_t old, edge;
+
+	if (!f->seq) {
+		return false;
+	}
+	scope_acq_get_trigger(&old, &edge);
+	scope_acq_set_trigger(mid_level(f), edge);
+	return true;
+}
+
 bool scope_acq_trigger_50(void)
 {
 	uint8_t level = 0, edge, old;
@@ -109,17 +137,7 @@ bool scope_acq_trigger_50(void)
 
 	k_mutex_lock(&s_lock, K_FOREVER);
 	if (s_latest.seq) {
-		const uint8_t *d = s_latest.src ? s_latest.s2 : s_latest.s;
-		unsigned int mn = 255, mx = 0;
-
-		for (size_t i = 0; i < sizeof(s_latest.s); i++) {
-			mn = MIN(mn, d[i]);
-			mx = MAX(mx, d[i]);
-		}
-		uint16_t gain = s_latest.src ? s_latest.gain2 : s_latest.gain;
-
-		level = (uint8_t)CLAMP(a2k_cal_inv(gain ? gain : A2K_CAL_UNITY, (int)(mn + mx) / 2),
-				       SCOPE_ACQ_LEVEL_MIN, SCOPE_ACQ_LEVEL_MAX);
+		level = mid_level(&s_latest);
 		ok = true;
 	}
 	k_mutex_unlock(&s_lock);
@@ -439,6 +457,7 @@ static void acq_thread(void *a, void *b, void *c)
 		bool discard = !s_work.roll && change_pending(be);
 		int64_t c0 = k_uptime_get();
 		int rc = discard ? be->capture(&s_work, gen) : 0;
+
 		int64_t c1 = k_uptime_get();
 
 		rc = rc ?: be->capture(&s_work, gen);
