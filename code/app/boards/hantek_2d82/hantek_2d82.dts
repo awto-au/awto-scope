@@ -208,8 +208,8 @@
 	fpga_spi: fpga@0 {
 		compatible = "awto,aw2-gateware";
 		reg = <0>;
-		/* aw2_gateware is clocked by SCK itself (fpga-spi-v2.md), not oversampled; cap = MCU SPI rating used here */
-		spi-max-frequency = <18000000>;
+		/* 24 MHz = pclk/4 at 96 MHz: 0 errors on V07; /2 (48 MHz) fails MISO timing (awto-2000#283) */
+		spi-max-frequency = <24000000>;
 	};
 
 	machxo2_sspi: sspi@1 {

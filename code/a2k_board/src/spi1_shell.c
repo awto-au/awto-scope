@@ -42,6 +42,7 @@ static int cmd_hz(const struct shell *sh, size_t argc, char **argv)
 #define HLEN_ID       3u
 #define HLEN_WIN      6u
 #define ID_N          8u
+#define ID_CMP        7u      /* byte 7 of REG 0x05 is live, not ident (awto-2000#283) */
 
 static const struct spi_dt_spec s_spi = SPI_DT_SPEC_GET(
 	DT_NODELABEL(fpga_spi), SPI_OP_MODE_CONTROLLER | SPI_WORD_SET(8) | SPI_TRANSFER_MSB);
@@ -167,7 +168,7 @@ static void run_path(const struct shell *sh, enum aw2_spi1_path p, const char *n
 			s_st.rc_err++;
 		} else if (all_ff(&s_rx[HLEN_ID], ID_N)) {
 			s_st.id_drop++;
-		} else if (memcmp(&s_rx[HLEN_ID], s_id_ref, ID_N)) {
+		} else if (memcmp(&s_rx[HLEN_ID], s_id_ref, ID_CMP)) {
 			s_st.id_bad++;
 		}
 		if (win) {
