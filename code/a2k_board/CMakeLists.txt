@@ -1,7 +1,7 @@
 zephyr_library()
 zephyr_library_sources_ifdef(CONFIG_AW2_BACKLIGHT  src/backlight.c)
 zephyr_library_sources_ifdef(CONFIG_AW2_BUZZER     src/buzzer.c)
-zephyr_library_sources_ifdef(CONFIG_AW2_FPU       src/a2k_fpu.c src/fpu_shell.c src/fpu_ieee.c)
+zephyr_library_sources_ifdef(CONFIG_AW2_FPU       src/a2k_fpu.c src/fpu_shell.c src/fpu_ieee.c src/fpu_lat.c)
 if(CONFIG_AW2_FPU_AEABI)
   zephyr_library_sources(src/a2k_fpu_aeabi.c)
   # libcalls emitted at LTO codegen are invisible to the plugin: keep the definitions in a plain object
