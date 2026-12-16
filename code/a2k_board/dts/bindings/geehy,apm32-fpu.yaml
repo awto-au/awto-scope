@@ -1,0 +1,13 @@
+description: |
+  Geehy APM32F103xDxE floating-point accelerator (UM ch.30). Single precision,
+  memory-mapped; registers CTRL/ISTS/FPO/FPI1/FPI2/IM at offsets 0x00..0x14.
+
+compatible: "geehy,apm32-fpu"
+
+include: base.yaml
+
+properties:
+  reg:
+    required: true
+  clocks:
+    required: true

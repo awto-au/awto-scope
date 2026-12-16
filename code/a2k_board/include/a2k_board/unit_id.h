@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 #define UNIT_SERIAL_LEN 32   /* UFM offset 0x2B0, NUL-terminated within 32 B */
-#define UNIT_UID_LEN    12   /* STM32F1 96-bit UID */
+#define UNIT_UID_LEN    12   /* APM32F103 96-bit UID (STM32F1 layout) */
 #define UNIT_ID_STR_LEN 33
 
 /* Read once at boot (UID, UFM serial, AWG flag). Never blocks past the SSPI bounds, never writes. */

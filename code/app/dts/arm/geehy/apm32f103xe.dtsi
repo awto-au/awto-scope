@@ -1,0 +1,103 @@
+/*
+ * Geehy APM32F103xE (xDxE series) SoC description.
+ * Register-compatible blocks keep their st,stm32-* compatibles so the Zephyr STM32 drivers bind;
+ * every APM32 difference lives in this file. SoC Kconfig stays SOC_STM32F103XE. awto-2000#284
+ * Sources: UM = APM32F103xCxDxE User Manual V1.7, DS = APM32F103xDxE Datasheet V2.2, header/SVD = DFP 1.2.1.
+ */
+
+#include <st/f1/stm32f103Xe.dtsi>
+
+/ {
+	/* SRAM 128 KB on the VE/ZE parts (DS Table 1, p.9); the STM32 base says 64 KB. */
+	sram0: memory@20000000 {
+		reg = <0x20000000 DT_SIZE_K(128)>;
+	};
+
+	/* Rated limits, checked by BUILD_ASSERT in apm32_clock.c. The crystal and PLL multiplier are board choices. */
+	apm32_limits: apm32-limits {
+		compatible = "geehy,apm32-limits";
+		max-hclk-hz = <DT_FREQ_M(96)>;      /* UM clock tree p.60; DS Table 13 p.42 */
+		max-pclk1-hz = <DT_FREQ_M(48)>;     /* UM p.60-61; UM p.65 says 36 MHz, DS Table 13 says 48 */
+		max-pclk2-hz = <DT_FREQ_M(96)>;     /* UM p.60; DS Table 13 */
+		max-pll-out-hz = <DT_FREQ_M(96)>;   /* DS PLL table p.54 */
+		max-hsi-pll-sysclk-hz = <DT_FREQ_M(64)>;  /* UM p.61 note 5 */
+	};
+
+	soc {
+		/*
+		 * DMA2 ch4 and ch5 share NVIC line 59; line 60 is reserved (UM IRQ table p.95, header
+		 * DMA2_Channel4_5_IRQn). Listing 59 twice fails the ISR table (one ISR per line), so it is
+		 * listed once: the driver's ch4 ISR serves only ch4. Do not use DMA2 ch5 until a shared handler exists.
+		 */
+		dma2: dma@40020400 {
+			interrupts = <56 0>, <57 0>, <58 0>, <59 0>;
+		};
+
+		/*
+		 * Floating-point accelerator: memory-mapped, single precision, APM32F103xDxE only
+		 * (UM ch.30 p.449; DS 3.10 p.14, Table 1 p.9; base address DS memory map p.36).
+		 * Clock: RCM_AHBCLKEN bit 3 FPUEN (UM p.72); RCM_CFG bit 27 FPUPSC /1 or /2 (UM p.67).
+		 * No NVIC line in the IRQ table (UM p.93-95).
+		 */
+		fpu: fpu@40024000 {
+			compatible = "geehy,apm32-fpu";
+			reg = <0x40024000 0x400>;
+			clocks = <&rcc STM32_CLOCK(AHB1, 3)>;
+			status = "disabled";
+		};
+
+		/*
+		 * USBD2: same register window and 512 B packet RAM size as USBD1, selected by
+		 * USBD_SWITCH bit 0 at offset 0x100 (UM p.408); only one of the two runs, and
+		 * USBD2 may run beside CAN (UM p.402 note 1). IRQs 61/62 (UM p.95, header).
+		 */
+		usbd2: usbd2@40005c00 {
+			compatible = "st,stm32-usb";
+			reg = <0x40005c00 0x400>;
+			interrupts = <62 0>;
+			interrupt-names = "usb";
+			num-bidir-endpoints = <8>;
+			ram-size = <512>;
+			maximum-speed = "full-speed";
+			clocks = <&rcc STM32_CLOCK(APB1, 23)>;
+			phys = <&usb_fs_phy>;
+			status = "disabled";
+		};
+
+		/*
+		 * SCI2C (I2C3/I2C4): a different I2C core at the I2C1/I2C2 addresses, selected by
+		 * I2C_SWITCH bit 0 at offset 0x100 (UM p.275, p.288; SVD SCI2C1/2). No own IRQ lines
+		 * in the table (UM p.93-95): the I2C1/I2C2 lines and clock gates are assumed.
+		 */
+		sci2c1: sci2c@40005400 {
+			compatible = "geehy,apm32-sci2c";
+			reg = <0x40005400 0x400>;
+			clocks = <&rcc STM32_CLOCK(APB1, 21)>;
+			interrupts = <31 0>, <32 0>;
+			interrupt-names = "event", "error";
+			status = "disabled";
+		};
+
+		sci2c2: sci2c@40005800 {
+			compatible = "geehy,apm32-sci2c";
+			reg = <0x40005800 0x400>;
+			clocks = <&rcc STM32_CLOCK(APB1, 22)>;
+			interrupts = <33 0>, <34 0>;
+			interrupt-names = "event", "error";
+			status = "disabled";
+		};
+
+		/*
+		 * EMMC = SMC + DMC (UM ch.4). The DMC (SDRAM) shares this register window, enabled by
+		 * DMC_SW at 0x400 (UM p.47); it is not wired on the 100-pin V parts (DS Table 1 p.9).
+		 * RCM_AHBCLKEN bit 8 (UM p.73; the DFP header differs), IRQ 48 (UM p.94).
+		 */
+		emmc: memory-controller@a0000000 {
+			compatible = "geehy,apm32-emmc";
+			reg = <0xa0000000 0x1000>;
+			clocks = <&rcc STM32_CLOCK(AHB1, 8)>;
+			interrupts = <48 0>;
+			status = "disabled";
+		};
+	};
+};

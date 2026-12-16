@@ -24,6 +24,15 @@
 #error "APM32 USB needs SYSCLK 48/72/96/120 MHz"
 #endif
 
+#define LIM  DT_NODELABEL(apm32_limits)
+#define RCC_ DT_NODELABEL(rcc)
+#define HCLK (DT_PROP(RCC_, clock_frequency) / DT_PROP(RCC_, ahb_prescaler))
+
+/* Board clocks must stay within the SoC dtsi limits (UM p.60, DS Table 13). */
+BUILD_ASSERT(HCLK <= DT_PROP(LIM, max_hclk_hz), "HCLK above APM32 limit");
+BUILD_ASSERT(HCLK / DT_PROP(RCC_, apb1_prescaler) <= DT_PROP(LIM, max_pclk1_hz), "PCLK1 above APM32 limit");
+BUILD_ASSERT(HCLK / DT_PROP(RCC_, apb2_prescaler) <= DT_PROP(LIM, max_pclk2_hz), "PCLK2 above APM32 limit");
+
 ErrorStatus __real_LL_SetFlashLatency(uint32_t freq);
 
 /* Zephyr calls this before raising HCLK, so wait states are right before the switch. */

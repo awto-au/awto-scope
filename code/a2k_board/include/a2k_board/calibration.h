@@ -10,7 +10,7 @@
  * Hantek 2D82 calibration data structures — reversed from vendor firmware.
  *
  * Vendor storage: 0x2f8-byte image in the MachXO2 UFM (fw_fpga_write_config /
- * fw_fpga_config_restore). STM32F103VET6 flash holds fallback copies used when a UFM flag != 1:
+ * fw_fpga_config_restore). APM32F103VET6 flash holds fallback copies used when a UFM flag != 1:
  *   scope DAC cal 0x1f8 B: 0x0806F000 (g_scope_flash_start)
  *   volt cal 0xec B:       0x08059800 (g_volt_cali_flash_start), read-only
  *   DMM factors 0x10 B:    0x0806A000, read-only

@@ -38,7 +38,7 @@ K_MSGQ_DEFINE(a2k_msgq, sizeof(struct a2k_msg), 32, 4);
 
 bool g_is_renode;
 
-/* STM32F103 RCC/FLASH registers read directly — reports what HW actually configured */
+/* RCC/FLASH registers (STM32F1-compatible layout) read directly — reports what HW actually configured */
 #define AW2_RCC_CR    (*(volatile uint32_t *)(0x40021000U))
 #define AW2_RCC_CFGR  (*(volatile uint32_t *)(0x40021004U))
 #define AW2_FLASH_ACR (*(volatile uint32_t *)(0x40022000U))
@@ -70,11 +70,7 @@ static void log_environment(bool is_renode)
     LOG_INF("clk: src=%s  PLL=%ux%s  SYSCLK=%uMHz  HCLK=%uMHz",
             sws_str[sws], pllmul + 2, pllsrc ? "HSE" : "HSI/2",
             sysclk / 1000000U, hclk / 1000000U);
-#if defined(CONFIG_AW2_APM32_96MHZ)
-#define APB_MAX "(max48)  APB2=%uMHz(max96)"   /* APM32F103 datasheet V2.1 */
-#else
-#define APB_MAX "(max36)  APB2=%uMHz(max72)"   /* STM32F103 */
-#endif
+#define APB_MAX "(max48)  APB2=%uMHz(max96)"   /* APM32F103 DS Table 13 p.42 */
     LOG_INF("clk: APB1=%uMHz" APB_MAX "  CFGR=0x%08x",
             apb1 / 1000000U, apb2 / 1000000U, cfgr);
 

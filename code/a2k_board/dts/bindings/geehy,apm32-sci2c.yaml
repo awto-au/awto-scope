@@ -1,0 +1,13 @@
+description: |
+  Geehy APM32F103xDxE SCI2C core (I2C3/I2C4), selected over I2C1/I2C2 by I2C_SWITCH
+  at offset 0x100 (UM p.275). No driver yet.
+
+compatible: "geehy,apm32-sci2c"
+
+include: base.yaml
+
+properties:
+  reg:
+    required: true
+  interrupts:
+    required: true

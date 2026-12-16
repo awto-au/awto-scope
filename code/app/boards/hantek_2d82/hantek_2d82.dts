@@ -3,7 +3,7 @@
  * Zephyr board devicetree — a STARTING POINT for clean-room firmware.
  *
  * Derived from firmware reverse-engineering (see docs/hantek/):
- *   MCU   STM32F103VET6  (Cortex-M3, 512K flash / 64K RAM, 100-pin, HAS FSMC)
+ *   MCU   APM32F103VET6  (Cortex-M3, 512K flash / 128K RAM, 100-pin, EMMC for the LCD)
  *   FPGA  Lattice MachXO2 (capture engine) -- GPIO/SPI control (NOT memory-mapped)
  *   ADC   AD9288 dual 8-bit 40MSPS -> FPGA (not MCU)
  *   DAC   3PD5651E 12-bit parallel (=DAC902) -- AWG, streamed by FPGA
@@ -19,13 +19,13 @@
 
 /dts-v1/;
 #include <zephyr/dt-bindings/pwm/stm32_pwm.h>
-#include <st/f1/stm32f103Xe.dtsi>
+#include <geehy/apm32f103xe.dtsi>
 #include <st/f1/stm32f103v(c-d-e)tx-pinctrl.dtsi>
 #include <zephyr/dt-bindings/gpio/gpio.h>
 #include <zephyr/dt-bindings/pwm/pwm.h>
 
 / {
-	model = "Hantek 2000-series handheld scope (STM32F103VET6)";
+	model = "Hantek 2000-series handheld scope (APM32F103VET6)";
 	compatible = "hantek,2d82", "st,stm32f103";
 
 	chosen {
@@ -133,8 +133,8 @@
 };
 
 /* ---- Clocks ----
- * The board runs SYSCLK = 72 MHz from an 8 MHz HSE crystal via PLL x9
- *   (AHB 72, APB1 36, APB2 72). [V] confirmed from the clock-config registers.
+ * Default (stock firmware, Renode): SYSCLK 72 MHz from the 8 MHz HSE crystal via PLL x9.
+ * hantek_2d82_hw.overlay raises it to 96 MHz; rated limits are in the SoC dtsi.
  */
 &clk_hse {
 	clock-frequency = <DT_FREQ_M(8)>;   /* 8 MHz crystal [V, from PLLx9->72MHz] */
@@ -149,10 +149,10 @@
 
 &rcc {
 	clocks = <&pll>;
-	clock-frequency = <DT_FREQ_M(72)>;  /* SYSCLK 72 MHz [V] */
+	clock-frequency = <DT_FREQ_M(72)>;  /* stock fw value [V] */
 	ahb-prescaler = <1>;
-	apb1-prescaler = <2>;               /* APB1 36 MHz [V] */
-	apb2-prescaler = <1>;               /* APB2 72 MHz [V] */
+	apb1-prescaler = <2>;               /* APB1 36 MHz at 72 [V] */
+	apb2-prescaler = <1>;               /* APB2 72 MHz at 72 [V] */
 };
 
 /* ---- Peripherals (literal-pool refs from firmware show which are used) ----
@@ -222,7 +222,7 @@
 zephyr_udc0: &usb {                    /* [V] USB FS device -- DFU + the Hantek USB control protocol
                            * (already RE'd: VID 0x0483 PID 0x2d42, EP2 out / EP1 in,
                            * 9-byte frame; see hkoosha/hanteker hanteker_lib)
-                           * STM32F103 label is &usb (not &usbd which is a different binding) */
+                           * APM32F103 label is &usb (not &usbd which is a different binding) */
 	/* the UDC driver applies the default pinctrl state; without one it fails with -ENOENT */
 	pinctrl-0 = <&usb_dm_pa11 &usb_dp_pa12>;
 	pinctrl-names = "default";
@@ -319,12 +319,6 @@ zephyr_udc0: &usb {                    /* [V] USB FS device -- DFU + the Hantek 
 
 &iwdg {
 	status = "okay";
-};
-
-/* Renode testing: expand SRAM to 1MB so heap/stack sizes are not constrained.
- * Real HW has 64KB; this override is only for emulation convenience. */
-&sram0 {
-	reg = <0x20000000 0x100000>;   /* 1MB for Renode testing */
 };
 
 /* Flash layout: 20K custom DFU bootloader @0x08000000, app @0x08005000. [V] */

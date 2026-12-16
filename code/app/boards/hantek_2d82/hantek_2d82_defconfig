@@ -1,4 +1,4 @@
-# Hantek 2D82AUTO (STM32F103VET6) board defconfig
+# Hantek 2D82AUTO (APM32F103VET6) board defconfig
 # SoC series/variant are set by board.yml; do not repeat them here.
 # SPDX-License-Identifier: Apache-2.0
 

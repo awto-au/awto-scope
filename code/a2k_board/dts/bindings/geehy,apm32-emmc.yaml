@@ -1,0 +1,11 @@
+description: |
+  Geehy APM32F103xDxE external memory controller (SMC + DMC, UM ch.4). No driver yet;
+  the LCD window is a2k,ili9341-fsmc.
+
+compatible: "geehy,apm32-emmc"
+
+include: base.yaml
+
+properties:
+  reg:
+    required: true

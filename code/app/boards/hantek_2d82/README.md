@@ -1,11 +1,11 @@
-# Zephyr board: hantek_2d82 (STM32F103VET6 handheld scope)
+# Zephyr board: hantek_2d82 (APM32F103VET6 handheld scope)
 
 A **clean-room starting point** for writing your own Zephyr firmware for the Hantek
 2000-series (2D82AUTO / 2D72 / 2D42 / 2C72 / 2C42). Built from firmware RE — see
 [docs/hantek/](../../../../docs/hantek/).
 
 ## What's SOLID (verified in firmware / community)
-- **SoC = STM32F103VET6** → Zephyr `stm32f103Xe.dtsi` (exact match; FSMC present).
+- **SoC = APM32F103VET6** (Geehy) → `dts/arm/geehy/apm32f103xe.dtsi`, which includes Zephyr's `stm32f103Xe.dtsi` and overrides the differences (128 KB SRAM, DMA2 IRQs, FPU and other Geehy-only blocks); STM32 drivers bind unchanged.
 - **Flash layout:** 20 KB vendor **DFU bootloader @0x08000000** (leave it — it's how
   you flash: F1+Power = DFU entry), your **app @0x08005000**. Partitions in the dts.
   This is the default (Option B, plain `west build`). An MCUboot variant (Option C,
@@ -58,7 +58,7 @@ Persistence (`persist.c`, `ufm.c`, awto-2000#248): aw2 cal (scope, AWG, DMM) and
 - Each blob has a version byte; a mismatch loads defaults and keeps the stored record.
 - MCU-flash backup of the stock image is taken before any UFM erase (`ufm restore-stock --yes`). NVS holds only that backup.
 
-RAM (STM32F103VET6 64 KB; budget B, awto-2000#241): LVGL widgets/draw formats/theme/flex/grid off, single draw buffer (6 % of screen), screen buffers on the LVGL heap, SCPI minimal error list. Sizes and their measurement sources are in `app/hw.conf` comments.
+RAM (APM32F103VET6 128 KB; budget B, awto-2000#241): LVGL widgets/draw formats/theme/flex/grid off, single draw buffer (6 % of screen), screen buffers on the LVGL heap, SCPI minimal error list. Sizes and their measurement sources are in `app/hw.conf` comments.
 
 - **FSMC used for ONE device = the LCD** (parallel TFT @0x60000000); init in
   `FUN_08019488`/`FUN_08019562`.
@@ -75,7 +75,7 @@ Every **pin number** in the dts is a guess `[?]`. To make it real:
    AWG waveform table). This is the big custom driver (`hantek,machxo2-ctrl`).
 4. **LCD** — the panel controller (reads `pGLCD_ID`) + FSMC timings.
 5. **CS7721 DMM** — the serial read + range/function GPIOs.
-6. **Clock tree** — HSE freq + PLL (assume 8 MHz HSE → 72 MHz until traced).
+6. **Clock tree** — HSE freq + PLL (8 MHz HSE; default PLL x9 = 72 MHz, hw overlay x12 = 96 MHz).
 
 ## Custom drivers to write (bindings referenced in the dts)
 - `hantek,machxo2-ctrl` — FPGA config (JTAG bitstream) + runtime register access.

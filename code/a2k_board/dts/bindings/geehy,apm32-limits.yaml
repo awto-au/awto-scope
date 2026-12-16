@@ -1,0 +1,22 @@
+description: Rated clock limits of the APM32 SoC, read by build-time asserts (apm32_clock.c).
+
+compatible: "geehy,apm32-limits"
+
+include: base.yaml
+
+properties:
+  max-hclk-hz:
+    type: int
+    required: true
+  max-pclk1-hz:
+    type: int
+    required: true
+  max-pclk2-hz:
+    type: int
+    required: true
+  max-pll-out-hz:
+    type: int
+    required: true
+  max-hsi-pll-sysclk-hz:
+    type: int
+    required: true

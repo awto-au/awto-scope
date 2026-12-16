@@ -45,3 +45,9 @@
 &adc1 {
 	status = "disabled";
 };
+
+/* Renode testing: expand SRAM to 1 MB so heap/stack sizes are not constrained.
+ * Real HW has 128 KB (SoC dtsi); hantek_2d82_hw.overlay replaces this file and keeps the SoC value. */
+&sram0 {
+	reg = <0x20000000 0x100000>;
+};
