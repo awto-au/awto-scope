@@ -210,6 +210,17 @@ bool scope_acq_latest(struct scope_frame *out, uint32_t *seen)
 	return fresh;
 }
 
+void scope_acq_inject(const struct scope_frame *f)
+{
+	scope_acq_stop();
+	k_mutex_lock(&s_lock, K_FOREVER);
+	uint32_t seq = s_latest.seq + 1;
+
+	s_latest = *f;
+	s_latest.seq = seq;
+	k_mutex_unlock(&s_lock);
+}
+
 static uint32_t s_afe_applied = UINT32_MAX;   /* scope_cfg_gen() last pushed to the relays */
 static uint32_t s_cap_gen = UINT32_MAX;       /* s_afe_applied / timebase of the last good capture */
 static uint8_t s_cap_tb = UINT8_MAX;

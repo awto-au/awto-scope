@@ -72,7 +72,7 @@ static lv_obj_t *s_tags, *s_unit, *s_bar, *s_minmax, *s_maxl, *s_info, *s_key[4]
 static uint32_t s_seen, s_refuse_seen, s_refuse_until;
 static bool s_skip_cur;   /* after a refusal the next step jumps over A/mA */
 static char s_refuse_msg[40];
-static bool s_hold, s_rel, s_rel_arm, s_mm_valid;
+static bool s_hold, s_hold_drawn, s_rel, s_rel_arm, s_mm_valid;
 static float s_rel_v, s_min, s_max;   /* base units */
 static enum dmm_unit s_unit_last;
 static struct dmm_reading s_last;
@@ -139,7 +139,11 @@ static void show_keys(void)
 	lv_obj_set_style_bg_color(s_keybg[1], s_rel ? KEY_ON : KEY_BG, LV_PART_MAIN);
 	lv_obj_set_style_bg_color(s_keybg[2], s_hold ? KEY_ON : KEY_BG, LV_PART_MAIN);
 	leds_run_set(!s_hold);   /* green = live, red (HOLD LED) = frozen */
+	s_hold_drawn = s_hold;
 }
+
+bool screen_dmm_hold(void) { return s_hold; }
+void screen_dmm_hold_set(bool hold) { s_hold = hold; }
 
 static void reset_stats(void)
 {
@@ -389,6 +393,9 @@ void screen_dmm_render(void *ctx)
 
 	if (refusing) {
 		set_text(s_info, s_refuse_msg);
+	}
+	if (s_hold != s_hold_drawn) {   /* set from SCPI */
+		show_keys();
 	}
 	int rc = dmm_reading_get(&r, &seq);
 

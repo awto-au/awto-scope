@@ -657,15 +657,13 @@ static void show_cursors(const struct scope_cfg *c)
 
             pts[0] = (lv_point_precise_t){ x, 0 };
             pts[1] = (lv_point_precise_t){ x, GRAT_H };
-            val[k] = ((float)p / 255.0f * A2K_HDIV - A2K_HDIV / 2.0f + (float)c->hpos / SCOPE_HPOS_UNIT) *
-                     (float)a2k_tb_ns[scope_acq_get_timebase()] * 1e-9f;
+            val[k] = scope_view_cur_value(c, true, ch, (uint8_t)p);
         } else {
             int y = p * (GRAT_H - 1) / 255;
 
             pts[0] = (lv_point_precise_t){ 0, y };
             pts[1] = (lv_point_precise_t){ GRAT_W, y };
-            val[k] = ((0.5f - (float)p / 255.0f) * A2K_VDIV - (float)c->ch[ch].vpos / A2K_CODES_PER_DIV) *
-                     scope_vdiv_mv(c->ch[ch].vdiv) / 1000.0f * (float)scope_probe_x(c->ch[ch].probe);
+            val[k] = scope_view_cur_value(c, false, ch, (uint8_t)p);
         }
         if (memcmp(pts, s_curpts[k], sizeof(pts))) {
             memcpy(s_curpts[k], pts, sizeof(pts));

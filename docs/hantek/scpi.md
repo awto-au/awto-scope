@@ -70,6 +70,22 @@ The aw2 firmware speaks SCPI text. The commands are IEEE 488.2 common commands p
 | `:SOURce:FUNCtion:RAMP:SYMMetry <pct>` `[?]` | Ramp symmetry (rising share of the period), 1..99 |
 | `:SOURce:FUNCtion:TRAPezoid:RISE\|HIGH\|FALL <pct>` `[?]` | Trapezoid segment shares, each >= 1, sum <= 100 (the rest is the low level); defaults 25/25/25. Lower another field first to make room. |
 | `:OUTPut ON\|OFF` `[?]` | Output on writes shape, frequency, amplitude and offset (V07: table, REG18, REG1c/1e, REG02 bit6); off writes amplitude 0 and clears REG02 bit6. Starts off. Defaults: sine 1 kHz, 1 V peak, 0 V. |
+| `DMM:HOLD ON\|OFF` `[?]` | Same state as the DMM screen's HOLD key; `DMM:MEASure?` returns the frozen reading. Entering the DMM screen clears it. |
+| `*SAV <1\|2>` / `*RCL <n>` | Custom1 / Custom2 scope setup (channels, trigger, timebase). Saves to the UFM log once persistence is armed; -200 otherwise or if the slot is empty. Other slots give -222. |
+| `:SAVE:WAVeform <1>` / `:LOAD:WAVeform <1>` | Stored waveform, one RAM slot. Load stops the run and shows the stored frame; measurements and `:WAV:DATA?` read it. |
+| `:ACQuire:MDEPth 3000\|6000` `[?]` | Stored only: both backends capture 256 points. |
+| `:AUTomotive:PRESet <id>` | Applies a preset by the id `auto list` prints (front end, timebase, trigger). Unknown id gives -222. |
+| `:CALibrate:STARt` / `:CALibrate:STATus?` | No offset measurement yet: STARt takes one fresh capture and reports `DONE` (`FAIL` if none arrived), applies no correction. `IDLE` before. |
+| `:SYSTem:BACKlight <1..10>` `[?]` | Menu backlight level. |
+| `:SYSTem:BACKlight:TIMeout <0\|30\|60\|90\|120>` `[?]` | Dim timeout in seconds, 0 = never; the menu steps. |
+| `:SYSTem:POWer:AUTOoff <0\|5\|10\|20\|30>` `[?]` | Auto power-off in minutes, 0 = never; the menu steps. |
+| `:SYSTem:BEEPer ON\|OFF` `[?]` | Key sound. |
+| `:SYSTem:INFO?` | `"<model>","aw2 <git> <date>","n/a","<FPGA>"`; no PCB revision is readable. FPGA is `Hantek Vnn` or `aw2_gateware`. |
+| `:SYSTem:BATTery?` | `<level 0..4>,<charging 0\|1>`; the 5-bar gauge's top two bars both report 4. |
+| `:CURSor:MODE OFF\|MANual` `[?]` | Cursors on the scope screen. |
+| `:CURSor:MANual:SOURce CHAN1\|CHAN2` `[?]`, `:TYPE VOLTage\|TIME` `[?]` | Cursor channel and axis shown. |
+| `:CURSor:MANual:CAY\|CBY <V>` `[?]`, `:CAX\|CBX <s>` `[?]` | Cursor A / B on each axis, at the shown scale (volts include probe, time includes trigger delay). 256 positions across the graticule; off the graticule gives -222. |
+| `:CURSor:MANual:YDELta?` `XDELta?` `IXDELta?` | B - A in volts, B - A in seconds, 1 / XDELta (`9.9E37` if zero). |
 
 Channel queries before any setting since boot queue -230 "Data corrupt or stale" and reply `9.9E37`. The relays latch, so their power-up state is unknown. A setting made with the shell command `fpga afe` counts as known.
 

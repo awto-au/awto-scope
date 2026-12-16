@@ -1,0 +1,443 @@
+/* System, save / recall, cursor and preset SCPI commands (awto-2000#280). Reuses persist_sys (menu
+ * settings), scope_store, scope_view cursors and screen_auto_apply; no new state except a few flags. */
+#include "remote/scpi_misc.h"
+#include "remote/scpi_port.h"
+#include "remote/scpi_scope.h"
+
+#include <errno.h>
+#include <stdio.h>
+#include <zephyr/kernel.h>
+#include "a2k_board/persist.h"
+#include "a2k_board/backlight.h"
+#include "a2k_board/power.h"
+#include "a2k_board/unit_id.h"
+#if defined(CONFIG_AW2_STOCK_FPGA)
+#include "a2k_board/stock_fpga.h"
+#endif
+#include "scope_acq.h"
+#include "scope_cfg.h"
+#include "scope_store.h"
+#include "scope_view.h"
+#include "screens/screen_auto.h"
+
+#ifndef SCPI_ERROR_DATA_OUT_OF_RANGE
+#define SCPI_ERROR_DATA_OUT_OF_RANGE (-222)
+#endif
+#ifndef SCPI_ERROR_HARDWARE_ERROR
+#define SCPI_ERROR_HARDWARE_ERROR (-240)
+#endif
+
+#ifndef AW2_FW_STR
+#define AW2_FW_STR "unknown"
+#endif
+
+static scpi_result_t range_err(scpi_t *ctx)
+{
+	SCPI_ErrorPush(ctx, SCPI_ERROR_DATA_OUT_OF_RANGE);
+	return SCPI_RES_ERR;
+}
+
+static scpi_result_t exec_err(scpi_t *ctx)
+{
+	SCPI_ErrorPush(ctx, SCPI_ERROR_EXECUTION_ERROR);
+	return SCPI_RES_ERR;
+}
+
+/* ── *SAV / *RCL: the Custom1 / Custom2 setups ───────────────────────── */
+
+/* Slot 1..SCOPE_STORE_SETUPS -> 0-based; false (-222) outside. */
+static bool slot_param(scpi_t *ctx, unsigned int max, unsigned int *slot)
+{
+	int32_t n;
+
+	if (!SCPI_ParamInt32(ctx, &n, TRUE)) {
+		return false;
+	}
+	if (n < 1 || (uint32_t)n > max) {
+		(void)range_err(ctx);
+		return false;
+	}
+	*slot = (unsigned int)n - 1u;
+	return true;
+}
+
+scpi_result_t scpi_sav(scpi_t *ctx)
+{
+	unsigned int n;
+	struct scope_setup s;
+
+	if (!slot_param(ctx, SCOPE_STORE_SETUPS, &n)) {
+		return SCPI_RES_ERR;
+	}
+	scope_setup_get(&s);
+	return scope_store_save_setup(n, &s) ? exec_err(ctx) : SCPI_RES_OK;
+}
+
+scpi_result_t scpi_rcl(scpi_t *ctx)
+{
+	unsigned int n;
+	struct scope_setup s;
+
+	if (!slot_param(ctx, SCOPE_STORE_SETUPS, &n)) {
+		return SCPI_RES_ERR;
+	}
+	if (scope_store_load_setup(n, &s)) {
+		return exec_err(ctx);
+	}
+	scope_setup_apply(&s);
+	return SCPI_RES_OK;
+}
+
+/* ── :SAVE:WAVeform / :LOAD:WAVeform ─────────────────────────────────── */
+
+scpi_result_t scpi_save_wave(scpi_t *ctx)
+{
+	unsigned int n;
+
+	if (!slot_param(ctx, SCOPE_STORE_WAVES, &n)) {
+		return SCPI_RES_ERR;
+	}
+	if (!scpi_frame(ctx)) {
+		return SCPI_RES_ERR;
+	}
+	return scope_store_save_wave(n, &((struct scpi_port *)ctx->user_context)->frame) ? exec_err(ctx)
+											  : SCPI_RES_OK;
+}
+
+/* Recall stops the run and shows the stored frame; measurements and :WAV:DATA? read it. */
+scpi_result_t scpi_load_wave(scpi_t *ctx)
+{
+	unsigned int n;
+	struct scope_frame *f = &((struct scpi_port *)ctx->user_context)->frame;
+
+	if (!slot_param(ctx, SCOPE_STORE_WAVES, &n)) {
+		return SCPI_RES_ERR;
+	}
+	if (scope_store_load_wave(n, f)) {
+		return exec_err(ctx);
+	}
+	scope_acq_inject(f);
+	return SCPI_RES_OK;
+}
+
+/* ── :ACQuire:MDEPth ─────────────────────────────────────────────────── */
+
+/* Stored only: both V07 backends capture FPGA_CAPTURE_DEPTH points, no depth register is driven. */
+static uint16_t s_mdepth = 3000;
+
+scpi_result_t scpi_acq_mdepth(scpi_t *ctx)
+{
+	int32_t d;
+
+	if (!SCPI_ParamInt32(ctx, &d, TRUE)) {
+		return SCPI_RES_ERR;
+	}
+	if (d != 3000 && d != 6000) {
+		SCPI_ErrorPush(ctx, SCPI_ERROR_ILLEGAL_PARAMETER_VALUE);
+		return SCPI_RES_ERR;
+	}
+	s_mdepth = (uint16_t)d;
+	return SCPI_RES_OK;
+}
+
+scpi_result_t scpi_acq_mdepth_q(scpi_t *ctx)
+{
+	SCPI_ResultUInt32(ctx, s_mdepth);
+	return SCPI_RES_OK;
+}
+
+/* ── :AUTomotive:PRESet <id> (ids as `auto list`) ────────────────────── */
+
+scpi_result_t scpi_auto_preset(scpi_t *ctx)
+{
+	int32_t id;
+
+	if (!SCPI_ParamInt32(ctx, &id, TRUE)) {
+		return SCPI_RES_ERR;
+	}
+	if (id < 0 || id > UINT16_MAX) {
+		return range_err(ctx);
+	}
+	int rc = screen_auto_apply((uint16_t)id, NULL);
+
+	if (rc == -EINVAL) {
+		return range_err(ctx);
+	}
+	if (rc) {
+		SCPI_ErrorPush(ctx, SCPI_ERROR_HARDWARE_ERROR);
+		return SCPI_RES_ERR;
+	}
+	return SCPI_RES_OK;
+}
+
+/* ── :CALibrate:STARt / :STATus? ─────────────────────────────────────── */
+
+/* No offset-measure routine exists yet: STARt takes a fresh capture with the current front end and
+ * reports DONE if it arrived. It applies no correction. */
+static const char *s_cal_state = "IDLE";
+
+scpi_result_t scpi_cal_start(scpi_t *ctx)
+{
+	s_cal_state = scpi_frame(ctx) ? "DONE" : "FAIL";
+	return SCPI_RES_OK;
+}
+
+scpi_result_t scpi_cal_status_q(scpi_t *ctx)
+{
+	SCPI_ResultMnemonic(ctx, s_cal_state);
+	return SCPI_RES_OK;
+}
+
+/* ── :SYSTem:* (menu settings, persist_sys) ──────────────────────────── */
+
+scpi_result_t scpi_sys_back(scpi_t *ctx)
+{
+	int32_t v;
+	struct persist_sys s = *persist_sys_get();
+
+	if (!SCPI_ParamInt32(ctx, &v, TRUE)) {
+		return SCPI_RES_ERR;
+	}
+	if (v < 1 || v > BACKLIGHT_LEVEL_MAX) {
+		return range_err(ctx);
+	}
+	s.backlight = v == BACKLIGHT_LEVEL_MAX ? 0 : (uint8_t)v;
+	backlight_set_level((uint8_t)v);
+	persist_sys_set(&s);
+	return SCPI_RES_OK;
+}
+
+scpi_result_t scpi_sys_back_q(scpi_t *ctx)
+{
+	SCPI_ResultUInt32(ctx, persist_sys_backlight(persist_sys_get()));
+	return SCPI_RES_OK;
+}
+
+/* Dim timeout 30 / 60 / 90 / 120 s or 0 = never: the menu steps. */
+scpi_result_t scpi_sys_back_tim(scpi_t *ctx)
+{
+	int32_t v;
+	struct persist_sys s = *persist_sys_get();
+
+	if (!SCPI_ParamInt32(ctx, &v, TRUE)) {
+		return SCPI_RES_ERR;
+	}
+	if (v < 0 || v > 120 || v % 30) {
+		return range_err(ctx);
+	}
+	s.dim = (uint8_t)(v / 30);
+	persist_sys_set(&s);
+	return SCPI_RES_OK;
+}
+
+scpi_result_t scpi_sys_back_tim_q(scpi_t *ctx)
+{
+	SCPI_ResultUInt32(ctx, persist_sys_dim_s(persist_sys_get()));
+	return SCPI_RES_OK;
+}
+
+/* Auto power-off 5 / 10 / 20 / 30 min or 0 = never: the menu steps. */
+scpi_result_t scpi_sys_pow_auto(scpi_t *ctx)
+{
+	static const uint8_t min[] = { 0, 5, 10, 20, 30 };
+	int32_t v;
+	struct persist_sys s = *persist_sys_get();
+
+	if (!SCPI_ParamInt32(ctx, &v, TRUE)) {
+		return SCPI_RES_ERR;
+	}
+	for (size_t i = 0; i < ARRAY_SIZE(min); i++) {
+		if (v == min[i]) {
+			s.auto_off = (uint8_t)i;
+			persist_sys_set(&s);
+			return SCPI_RES_OK;
+		}
+	}
+	return range_err(ctx);
+}
+
+scpi_result_t scpi_sys_pow_auto_q(scpi_t *ctx)
+{
+	SCPI_ResultUInt32(ctx, persist_sys_off_s(persist_sys_get()) / 60u);
+	return SCPI_RES_OK;
+}
+
+scpi_result_t scpi_sys_beep(scpi_t *ctx)
+{
+	scpi_bool_t on;
+	struct persist_sys s = *persist_sys_get();
+
+	if (!SCPI_ParamBool(ctx, &on, TRUE)) {
+		return SCPI_RES_ERR;
+	}
+	s.key_sound_off = !on;
+	persist_sys_set(&s);
+	return SCPI_RES_OK;
+}
+
+scpi_result_t scpi_sys_beep_q(scpi_t *ctx)
+{
+	SCPI_ResultBool(ctx, !persist_sys_get()->key_sound_off);
+	return SCPI_RES_OK;
+}
+
+/* model, firmware, PCB, FPGA. No PCB revision is readable: "n/a". */
+scpi_result_t scpi_sys_info_q(scpi_t *ctx)
+{
+	char fpga[24] = "aw2_gateware";
+
+#if defined(CONFIG_AW2_STOCK_FPGA)
+	uint8_t id[8];
+
+	if (stock_fpga_ident(id) == 0 && id[6]) {
+		snprintf(fpga, sizeof(fpga), "Hantek V%02u", id[6]);
+	}
+#endif
+	SCPI_ResultText(ctx, unit_id_model());
+	SCPI_ResultText(ctx, "aw2 " AW2_FW_STR);
+	SCPI_ResultText(ctx, "n/a");
+	SCPI_ResultText(ctx, fpga);
+	return SCPI_RES_OK;
+}
+
+/* :SYSTem:BATTery? -> level 0..4, charging 0|1. The gauge has 0..POWER_LEVELS bars; the top two share 4. */
+scpi_result_t scpi_sys_batt_q(scpi_t *ctx)
+{
+	const struct power_state *ps = power_state();
+
+	SCPI_ResultUInt32(ctx, MIN(ps->level, 4u));
+	SCPI_ResultBool(ctx, ps->charging);
+	return SCPI_RES_OK;
+}
+
+/* ── :CURSor:* (manual cursors, scope_view) ──────────────────────────── */
+
+static bool s_type_time;   /* :CURS:MAN:TYPE while the cursors are off */
+
+static bool cur_time(void)
+{
+	uint8_t m = scope_view()->cur_mode;
+
+	return m == SCOPE_CUR_OFF ? s_type_time : m == SCOPE_CUR_TIME;
+}
+
+static const scpi_choice_def_t s_curs_mode[] = {
+	{ "OFF", 0 }, { "MANual", 1 }, SCPI_CHOICE_LIST_END
+};
+
+scpi_result_t scpi_curs_mode(scpi_t *ctx)
+{
+	int32_t m;
+
+	if (!SCPI_ParamChoice(ctx, s_curs_mode, &m, TRUE)) {
+		return SCPI_RES_ERR;
+	}
+	s_type_time = cur_time();
+	scope_view()->cur_mode = !m ? SCOPE_CUR_OFF : s_type_time ? SCOPE_CUR_TIME : SCOPE_CUR_VOLT;
+	return SCPI_RES_OK;
+}
+
+scpi_result_t scpi_curs_mode_q(scpi_t *ctx)
+{
+	SCPI_ResultMnemonic(ctx, scope_view()->cur_mode == SCOPE_CUR_OFF ? "OFF" : "MAN");
+	return SCPI_RES_OK;
+}
+
+scpi_result_t scpi_curs_source(scpi_t *ctx)
+{
+	return scpi_source(ctx, TRUE, &scope_view()->cur_src) ? SCPI_RES_OK : SCPI_RES_ERR;
+}
+
+scpi_result_t scpi_curs_source_q(scpi_t *ctx)
+{
+	SCPI_ResultMnemonic(ctx, scope_view()->cur_src ? "CHAN2" : "CHAN1");
+	return SCPI_RES_OK;
+}
+
+static const scpi_choice_def_t s_curs_type[] = {
+	{ "VOLTage", 0 }, { "TIME", 1 }, SCPI_CHOICE_LIST_END
+};
+
+scpi_result_t scpi_curs_type(scpi_t *ctx)
+{
+	int32_t t;
+
+	if (!SCPI_ParamChoice(ctx, s_curs_type, &t, TRUE)) {
+		return SCPI_RES_ERR;
+	}
+	s_type_time = t;
+	if (scope_view()->cur_mode != SCOPE_CUR_OFF) {
+		scope_view()->cur_mode = t ? SCOPE_CUR_TIME : SCOPE_CUR_VOLT;
+	}
+	return SCPI_RES_OK;
+}
+
+scpi_result_t scpi_curs_type_q(scpi_t *ctx)
+{
+	SCPI_ResultMnemonic(ctx, cur_time() ? "TIME" : "VOLT");
+	return SCPI_RES_OK;
+}
+
+/* One cursor: time / volt axis, A (0) or B (1). Positions are 0..255 across the graticule. */
+static scpi_result_t cur_set(scpi_t *ctx, bool time, unsigned int k)
+{
+	float v;
+	struct scope_cfg c;
+
+	if (!SCPI_ParamFloat(ctx, &v, TRUE)) {
+		return SCPI_RES_ERR;
+	}
+	scope_cfg_get(&c);
+	int pos = scope_view_cur_pos(&c, time, scope_view()->cur_src, v);
+
+	if (pos < 0) {
+		return range_err(ctx);
+	}
+	scope_view()->cur_pos[time][k] = (uint8_t)pos;
+	return SCPI_RES_OK;
+}
+
+static float cur_get(bool time, unsigned int k)
+{
+	struct scope_cfg c;
+	const struct scope_view *sv = scope_view();
+
+	scope_cfg_get(&c);
+	return scope_view_cur_value(&c, time, sv->cur_src, sv->cur_pos[time][k]);
+}
+
+static scpi_result_t cur_q(scpi_t *ctx, bool time, unsigned int k)
+{
+	SCPI_ResultFloat(ctx, cur_get(time, k));
+	return SCPI_RES_OK;
+}
+
+scpi_result_t scpi_curs_cax(scpi_t *ctx) { return cur_set(ctx, true, 0); }
+scpi_result_t scpi_curs_cbx(scpi_t *ctx) { return cur_set(ctx, true, 1); }
+scpi_result_t scpi_curs_cay(scpi_t *ctx) { return cur_set(ctx, false, 0); }
+scpi_result_t scpi_curs_cby(scpi_t *ctx) { return cur_set(ctx, false, 1); }
+scpi_result_t scpi_curs_cax_q(scpi_t *ctx) { return cur_q(ctx, true, 0); }
+scpi_result_t scpi_curs_cbx_q(scpi_t *ctx) { return cur_q(ctx, true, 1); }
+scpi_result_t scpi_curs_cay_q(scpi_t *ctx) { return cur_q(ctx, false, 0); }
+scpi_result_t scpi_curs_cby_q(scpi_t *ctx) { return cur_q(ctx, false, 1); }
+
+scpi_result_t scpi_curs_xdel_q(scpi_t *ctx)
+{
+	SCPI_ResultFloat(ctx, cur_get(true, 1) - cur_get(true, 0));
+	return SCPI_RES_OK;
+}
+
+scpi_result_t scpi_curs_ydel_q(scpi_t *ctx)
+{
+	SCPI_ResultFloat(ctx, cur_get(false, 1) - cur_get(false, 0));
+	return SCPI_RES_OK;
+}
+
+/* 1 / XDELta; 9.9e37 (Rigol "not available") when the cursors coincide. */
+scpi_result_t scpi_curs_ixdel_q(scpi_t *ctx)
+{
+	float d = cur_get(true, 1) - cur_get(true, 0);
+
+	SCPI_ResultFloat(ctx, d != 0.0f ? 1.0f / d : 9.9e37f);
+	return SCPI_RES_OK;
+}

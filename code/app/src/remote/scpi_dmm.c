@@ -5,6 +5,7 @@
 #include <math.h>
 #include "a2k_board/dmm.h"
 #include "a2k/dsp/scale.h"
+#include "screens/screen_dmm.h"
 
 #define DMM_INVALID_VALUE 9.9e37f   /* Rigol "not available"; also sent for OL */
 
@@ -15,6 +16,10 @@ static const scpi_choice_def_t s_funcs[] = {
 	{ "DCMA", DMM_FN_DCMA }, { "ACMA", DMM_FN_ACMA }, SCPI_CHOICE_LIST_END
 };
 
+/* HOLD latch: the reading frozen when hold turned on (the HOLD key may set it first: latched on the next query). */
+static struct dmm_reading s_held;
+static bool s_held_ok;
+
 /* DMM:FUNCtion <name>: same path as the DMM screen; current modes pass the voltage guard. */
 scpi_result_t scpi_dmm_func(scpi_t *ctx)
 {
@@ -23,6 +28,7 @@ scpi_result_t scpi_dmm_func(scpi_t *ctx)
 	if (!SCPI_ParamChoice(ctx, s_funcs, &f, TRUE)) {
 		return SCPI_RES_ERR;
 	}
+	s_held_ok = false;
 	if (dmm_func_set((enum dmm_func)f)) {
 		SCPI_ErrorPush(ctx, SCPI_ERROR_EXECUTION_ERROR);
 		return SCPI_RES_ERR;
@@ -44,13 +50,47 @@ scpi_result_t scpi_dmm_meas_q(scpi_t *ctx)
 {
 	struct dmm_reading r;
 	float v = DMM_INVALID_VALUE;
+	bool ok;
 
-	if (dmm_reading_get(&r, NULL) == 0 && r.status == DMM_OK) {
+	if (!screen_dmm_hold()) {
+		s_held_ok = false;
+	} else if (!s_held_ok) {
+		s_held_ok = dmm_reading_get(&s_held, NULL) == 0;
+	}
+	if (s_held_ok) {
+		r = s_held;
+		ok = true;
+	} else {
+		ok = dmm_reading_get(&r, NULL) == 0;
+	}
+	if (ok && r.status == DMM_OK) {
 		v = (float)r.count * a2k_pow10f(r.exp10);
 	} else {
 		SCPI_ErrorPush(ctx, SCPI_ERROR_DATA_CORRUPT);
 	}
 	SCPI_ResultFloat(ctx, v);
+	return SCPI_RES_OK;
+}
+
+/* DMM:HOLD ON|OFF: same state as the HOLD key; MEAS? returns the frozen reading. */
+scpi_result_t scpi_dmm_hold(scpi_t *ctx)
+{
+	scpi_bool_t on;
+
+	if (!SCPI_ParamBool(ctx, &on, TRUE)) {
+		return SCPI_RES_ERR;
+	}
+	s_held_ok = false;
+	screen_dmm_hold_set(on);
+	if (on) {
+		s_held_ok = dmm_reading_get(&s_held, NULL) == 0;
+	}
+	return SCPI_RES_OK;
+}
+
+scpi_result_t scpi_dmm_hold_q(scpi_t *ctx)
+{
+	SCPI_ResultBool(ctx, screen_dmm_hold());
 	return SCPI_RES_OK;
 }
 
