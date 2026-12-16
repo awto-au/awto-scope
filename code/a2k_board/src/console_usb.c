@@ -92,6 +92,9 @@ static int mirror_read(const struct shell_transport *t, void *data, size_t lengt
 
 		*cnt = n > 0 ? n : 0;
 		s_st.rx_bytes += *cnt;
+		if (*cnt == 0) {
+			uart_irq_rx_enable(s_cdc);   /* drained: let the callback signal the next chunk */
+		}
 	}
 	return rc;
 }
@@ -104,6 +107,8 @@ static void cdc_irq(const struct device *dev, void *user_data)
 		cdc_tx_drain(dev);
 	}
 	if (uart_irq_rx_ready(dev)) {
+		/* device_next re-runs this callback while RX is enabled and data is pending; the shell reads later, so pause RX */
+		uart_irq_rx_disable(dev);
 		s_handler(SHELL_TRANSPORT_EVT_RX_RDY, s_ctx);
 	}
 }

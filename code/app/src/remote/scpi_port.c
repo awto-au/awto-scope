@@ -52,11 +52,14 @@ void scpi_port_init(struct scpi_port *p, void (*out)(void *arg, const char *data
 #define TX_STALL_MS 100
 /* One FS packet: the CDC RX ring is flow-controlled by NAK, so this only needs to hold one. */
 #define RX_RING_SIZE 64
+/* One FS packet: usb_out blocks until it drains, so a bigger ring only costs RAM. */
+#define TX_RING_SIZE 64
 
 static const struct device *const s_cdc = DEVICE_DT_GET(DT_NODELABEL(cdc_acm_uart0));
 static struct scpi_port s_usb;
 static struct usb_cdc_stats s_st;
 RING_BUF_DECLARE(s_rx, RX_RING_SIZE);
+RING_BUF_DECLARE(s_scpi_tx, TX_RING_SIZE);
 static K_SEM_DEFINE(s_rx_sem, 0, 1);
 static K_SEM_DEFINE(s_tx_sem, 0, 1);
 static volatile bool s_rx_throttled;
@@ -68,7 +71,7 @@ const struct usb_cdc_stats *scpi_usb_stats(void)
 	return &s_st;
 }
 
-/* Runs in the SCPI thread: waits for TX space so a reply is never cut short while the host reads. */
+/* Runs in the SCPI thread (sole writer of s_scpi_tx): waits for ring space so a reply is never cut short while the host reads. */
 static void usb_out(void *arg, const char *data, size_t len)
 {
 	ARG_UNUSED(arg);
@@ -81,22 +84,41 @@ static void usb_out(void *arg, const char *data, size_t len)
 	}
 
 	while (len > 0) {
-		int n = uart_fifo_fill(s_cdc, p, len);
-
-		if (n > 0) {
-			p += n;
-			len -= n;
-			s_st.tx_bytes += n;
-			continue;
-		}
 		k_sem_reset(&s_tx_sem);
+		uint32_t n = ring_buf_put(&s_scpi_tx, p, len);
+
+		p += n;
+		len -= n;
+		s_st.tx_hwm = MAX(s_st.tx_hwm, ring_buf_size_get(&s_scpi_tx));
 		uart_irq_tx_enable(s_cdc);
-		if (k_sem_take(&s_tx_sem, K_MSEC(TX_STALL_MS)) != 0) {
-			uart_irq_tx_disable(s_cdc);
+		if (len > 0 && k_sem_take(&s_tx_sem, K_MSEC(TX_STALL_MS)) != 0) {
 			s_st.tx_drop_full += len;
 			return;
 		}
 	}
+}
+
+/* device_next CDC ACM: uart_fifo_fill only from this callback, which sends what was filled on return. */
+static void usb_tx_drain(const struct device *dev)
+{
+	uint8_t *p;
+	uint32_t len;
+
+	while ((len = ring_buf_get_ptr(&s_scpi_tx, &p, 0)) > 0) {
+		int n = uart_fifo_fill(dev, p, len);
+
+		ring_buf_consume(&s_scpi_tx, n > 0 ? n : 0);
+		s_st.tx_bytes += n > 0 ? n : 0;
+		if (n < (int)len) {
+			k_sem_give(&s_tx_sem);
+			return;
+		}
+	}
+	uart_irq_tx_disable(dev);
+	if (!ring_buf_is_empty(&s_scpi_tx)) {
+		uart_irq_tx_enable(dev);   /* put raced the disable */
+	}
+	k_sem_give(&s_tx_sem);
 }
 
 static void usb_irq(const struct device *dev, void *user_data)
@@ -106,13 +128,14 @@ static void usb_irq(const struct device *dev, void *user_data)
 
 	uart_irq_update(dev);
 	if (uart_irq_tx_ready(dev)) {
-		uart_irq_tx_disable(dev);
-		k_sem_give(&s_tx_sem);
+		usb_tx_drain(dev);
 	}
 	while (uart_irq_rx_ready(dev)) {
 		uint32_t space = ring_buf_space_get(&s_rx);
 
 		if (space == 0) {   /* leave it in the CDC ring: the OUT endpoint NAKs, nothing is lost */
+			/* device_next re-runs this callback while RX is enabled and data is pending: disable, or sysworkq spins */
+			uart_irq_rx_disable(dev);
 			s_rx_throttled = true;
 			s_st.rx_throttled++;
 			break;
@@ -139,6 +162,10 @@ static void usb_thread(void *a, void *b, void *c)
 
 		while ((n = ring_buf_get(&s_rx, (uint8_t *)buf, sizeof(buf))) > 0) {
 			SCPI_Input(&s_usb.ctx, buf, (int)n);
+			if (s_rx_throttled) {   /* ring has room again: resume, the callback picks up what the CDC ring held */
+				s_rx_throttled = false;
+				uart_irq_rx_enable(s_cdc);
+			}
 		}
 	}
 }
