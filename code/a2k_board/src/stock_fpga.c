@@ -3,6 +3,7 @@
  * Wire protocol per the stock decompile (awto-2000#237): one CS (PA4) per transaction,
  * multi-byte values little-endian, reads clock a dummy byte (stock 0xFF). Diag builds only. */
 #include <errno.h>
+#include <math.h>
 #include <string.h>
 #include <zephyr/drivers/spi.h>
 #include <a2k_board/spi1.h>
@@ -349,6 +350,43 @@ int stock_fpga_cap_read(uint16_t start, uint8_t *ch1, uint8_t *ch2, size_t pairs
 	if (rc == 0 && head < n) {
 		rc = read_part(0, n - head, ch1, ch2, head / 2);
 	}
+	k_mutex_unlock(&sfpga_lock);
+	return rc;
+}
+
+/* Stock fw_awg_mode_enable order: REG1c amp, REG1e offset, REG18 DDS word, sine table, REG02 bit6.
+ * hz 0 = output off: REG1c 0 and REG02 bit6 cleared. */
+#define AWG_DDS_HZ 250000000ULL
+
+int stock_fpga_awg(uint16_t amp, uint16_t off, uint32_t hz)
+{
+	static uint8_t buf[2 + 2 * AWG_PTS];
+	const uint32_t word = (uint32_t)((((uint64_t)hz << 32) + AWG_DDS_HZ / 2) / AWG_DDS_HZ);
+	const uint8_t amp_le[2] = { hz ? amp : 0, hz ? amp >> 8 : 0 };
+	const uint8_t off_le[2] = { off, off >> 8 };
+	const uint8_t freq_le[4] = { word, word >> 8, word >> 16, word >> 24 };
+	uint32_t r02 = 0;
+
+	stock_fpga_shadow(0x02, &r02);
+	const uint8_t en = hz ? (r02 | 0x40) : (r02 & ~0x40u);
+
+	k_mutex_lock(&sfpga_lock, K_FOREVER);
+	int rc = sfpga_write(0x1c, amp_le, 2);
+
+	rc = rc ?: sfpga_write(0x1e, off_le, 2);
+	if (hz) {
+		buf[0] = ST_AWG;
+		buf[1] = 0x00;
+		for (int i = 0; i < AWG_PTS; i++) {
+			int16_t v = -(int16_t)(32767.0f * sinf(2.0f * 3.14159265f * i / AWG_PTS));
+
+			buf[2 + 2 * i] = (uint16_t)v >> 8;
+			buf[3 + 2 * i] = v & 0xff;
+		}
+		rc = rc ?: sfpga_write(0x18, freq_le, 4);
+		rc = rc ?: sfpga_xfer(buf, sizeof(buf), 0);
+	}
+	rc = rc ?: sfpga_write(0x02, &en, 1);
 	k_mutex_unlock(&sfpga_lock);
 	return rc;
 }

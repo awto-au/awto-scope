@@ -51,13 +51,16 @@ The aw2 firmware speaks SCPI text. The commands are IEEE 488.2 common commands p
 | `:WAVeform:PREamble?` | `0,0,256,1,xinc,xorigin,0,yinc,0,128`: Rigol order. t = i·xinc + xorigin (trigger at t = 0); V = (code − 128)·yinc |
 | `:WAVeform:DATA?` | IEEE 488.2 block `#3256` + 256 codes, oldest first, trigger at sample 128. The record can span more than the 12 screen divisions. |
 | `:MEASure:ITEM? <item>[,CHAN1\|CHAN2]` | `VMAX VMIN VPP VAVG VRMS` (V), `PERiod RTIMe FTIMe` (s), `FREQuency` (Hz), `PDUTy` (0..1), over the whole 256-sample record. VRMS is AC RMS about the mean. |
+| `:SOURce:VOLTage[:AMPLitude] <Vpp>` `[?]` | AWG sine amplitude, peak-to-peak (Rigol DG), 0..20. Peak = Vpp/2. Words from the unit's stored cal (MachXO2 UFM 0x29C..0x2A4: REG1c = peak x cal / 2.5 x 32767), 1.0 / 0 if none. Applied to whichever FPGA design answers (aw2 or stock V07). |
+| `:SOURce:VOLTage:OFFSet <V>` `[?]` | AWG offset, -10..10. REG1e = 32767 - (off + trim) x cal / 2.5 x 32767. |
+| `:OUTPut ON\|OFF` `[?]` | Output on applies amplitude and offset as a 1 kHz sine; off writes amplitude 0 (stock: clears REG02 bit6). Starts off. |
 
 Channel queries before any setting since boot queue -230 "Data corrupt or stale" and reply `9.9E37`. The relays latch, so their power-up state is unknown. A setting made with the shell command `fpga afe` counts as known.
 
 ## Not yet
 
 - Calibrated volts (per-range offset and gain), `:TIMebase:OFFSet`, 1-2-5 sample rates (decimation is powers of two only).
-- `:SINGle`, `:TRIGger:STATus?`, CH2 capture, DMM (Agilent 34401) and AWG (Rigol DG) dialects.
+- `:SINGle`, `:TRIGger:STATus?`, CH2 capture, DMM (Agilent 34401) dialect, AWG waveforms other than sine.
 - USBTMC: Zephyr's class is device_next only (awto-2000#226).
 
 ## Testing

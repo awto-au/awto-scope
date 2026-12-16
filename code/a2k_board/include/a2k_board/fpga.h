@@ -24,7 +24,10 @@
 #define FPGA_REG_MEASOFF    0x1F04u   /* interleave-cal measured B-slice offset */
 #define FPGA_REG_PWM1       0x1D10u   /* CH1 offset PWM word, 2 bytes LE, pad 3; CH2 at +2, pad 2 */
 #define FPGA_REG_FAST       0x1D20u   /* bit0 FAST CH1, bit1 FAST CH2, bit2 drive the CH2 offset pad (EFB image) */
-#define FPGA_REG_AFE1       0x1D00u   /* CH1 front-end byte -> U1 74HC595; CH2 at +1 -> U7 */
+#define FPGA_REG_AFE1       0x1D00u   /* CH1 front-end byte -> U7 74HC595; CH2 at +1 -> U1 */
+#define FPGA_REG_AFE_DIV    0x1D02u   /* 595 shift step = value + 1 fabric clocks, default 31 (EFB image) */
+#define FPGA_REG_AFE_CFG    0x1D03u   /* bit0 LSB first, bit1 invert the byte (bench) */
+#define FPGA_REG_AFE_RAW1   0x1D04u   /* bit-bang U1: [0] DS [1] RCLK [2] SRCLK, [3] pads follow bits 2:0; U7 at +1 */
 #define FPGA_REG_UNMAPPED   0x1FFFu   /* unmapped: reads FPGA_UNMAPPED_VALUE (alive probe) */
 #define FPGA_UNMAPPED_VALUE 0xA5u
 

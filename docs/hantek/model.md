@@ -134,11 +134,10 @@ Two 74HC595 SIPO shift registers driven by FPGA, controlling relays/gain on the 
 
 | Chip | FPGA pins       | Role              |
 |------|-----------------|-------------------|
-| U1   | 62/63/64 DS/SHCP/STCP | CH1 AFE relay/gain |
-| U7   | 8/9/10 DS/SHCP/STCP   | CH2 AFE relay/gain |
+| U7   | 8/9/10 DS/RCLK/SRCLK   | CH1 AFE relay/gain |
+| U1   | 62/63/64 DS/RCLK/SRCLK | CH2 AFE relay/gain |
 
-U7's DS/SHCP/STCP pin order is inferred by mirroring U1 (CH1), not individually
-board-traced; the chip identity and role are confirmed in [board.md](board.md).
+U7 = CH1 is bench-proven; U1 = CH2 is by elimination (awto-2000#275). The chip identity and role are confirmed in [board.md](board.md).
 Not daisy-chained. CH config byte layout (REG 0x00/0x01):
 `[7:5]=voltage_range[2:0], [4]=coupling, [2]=BW_limit_filter, [1:0]=gain_band`
 

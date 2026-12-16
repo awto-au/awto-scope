@@ -67,7 +67,7 @@ All runtime transactions: CS LOW → 2-byte command+register header → optional
 
 | Bit | Field | Description |
 |-----|-------|-------------|
-| [7:5] | `RANGE[2:0]` | Voltage range → FPGA → U1 74HC595 → relays |
+| [7:5] | `RANGE[2:0]` | Voltage range → FPGA → 74HC595 (U7 for CH1) → relays |
 | [4] | `COUPLING` | 1=DC, 0=AC |
 | [3] | `RELAY_COIL_A` | High-gain relay pulse (500 mV–10 V). Cleared in second write. |
 | [2] | `BW_LIMIT` | 1=bandwidth-limit filter enabled |
@@ -90,11 +90,11 @@ All runtime transactions: CS LOW → 2-byte command+register header → optional
 | 10 V | 0x68 | 011 | 1 | 0 |
 
 GND coupling override: `RANGE[7:5]` forced to `0b111` (`|0xE0`) regardless of V/div.  
-FPGA drives U1 (74HC595): FPGA pin 62=DS, 63=SHCP, 64=STCP → QA-QH → CH1 relays (confirmed).
+FPGA drives U7 (74HC595): pin 8=DS, 9=RCLK (latch), 10=SRCLK (shift clock) → QA-QH → CH1 relays (bench, awto-2000#275).
 
 ### REG 0x01 — CH2 Front-End Control
 `fw_fpga_ch2_frontend` @ `0x0801f5b0` · Shadow: `*DAT_08010ebc` · 1 byte  
-Identical structure to REG 0x00. FPGA drives U7 (74HC595): pins 8/9/10 (order unverified).
+Identical structure to REG 0x00. FPGA drives U1 (74HC595): pins 62/63/64 = DS/RCLK/SRCLK; CH2 by elimination, not yet bench-confirmed (awto-2000#275).
 
 ### REG 0x02 — Trigger Mode + AWG Enable
 `1 byte`
@@ -338,14 +338,14 @@ After calibration: `corrected = clamp(raw − zero_offset − 0x80, 0, 0xFF)`
 
 | SPI Reg | Bytes | Function | FPGA Pins |
 |---------|-------|----------|-----------|
-| 0x00 | 1 | CH1 AFE range/coupling/relay | 62,63,64 → U1 → relays |
-| 0x01 | 1 | CH2 AFE range/coupling/relay | 8,9,10 → U7 → relays |
-| 0x02 | 1 | Trigger mode + AWG enable | internal only |
+| 0x00 | 1 | CH1 AFE range/coupling/relay | 8,9,10 → U7 → relays |
+| 0x01 | 1 | CH2 AFE range/coupling/relay | 62,63,64 → U1 → relays |
+| 0x02 | 1 | Trigger mode + AWG enable | bit6 gates DAC_CLK (54) in V07 (decode); the amp enable is pin 61, not driven by this bit in aw2 |
 | 0x03 | 3 | Trigger hysteresis lo/ctr/hi | internal only |
 | 0x06 | 2 | Post-trigger sample count (bench; stock feeds it from the trigger cursor) | internal only |
 | 0x08 | 2 | Post-trigger sample count, CH2 path | internal only |
-| 0x0a | 2 | CH1 vertical offset DAC | **unknown — CIB arc bug** |
-| 0x0c | 2 | CH2 vertical offset DAC | **unknown — CIB arc bug** |
+| 0x0a | 2 | CH1 vertical offset DAC | V07 pad unknown (CIB arc bug); aw2 drives a PWM on **pin 3** that moves the CH1 ADC code (bench, awto-2000#257) |
+| 0x0c | 2 | CH2 vertical offset DAC | V07 pad unknown; aw2 drives pin 2 (conflicts with XTAL_FB below, open: awto-2000#27) |
 | 0x0e | 1 | Timebase mode / channel select | internal (gates ENCA/ENCB) |
 | 0x0f | 4 | Sample divisor: rate = 500 MHz/(arm+1)/(div+1) | internal counter |
 | 0x17 | 1 | Trigger edge (bit0, unconfirmed on bench) + bit1 (blocks trigger) | internal only |
@@ -409,21 +409,25 @@ ENCA/ENCB are 180° out of phase at 125 MHz. Per channel the bench gets 125 MS/s
 | 37,39,40,41 | DAC_D1,D3,D4,D5 | pins 11,9,8,7 | inferred |
 | 45,51,52 | DAC_D8,D9,D10 | pins 4,3,2 | inferred |
 | 53 | DAC_D11 (MSB) | pin 1 | confirmed |
-| 54 | DAC_CLK | pin 28 | confirmed (net = PLL CLKOS = 125 MHz) |
-| 35 | DAC_PD | pin 15 | inferred (CIB arc bug) |
+| 54 | DAC_CLK | pin 28 | confirmed pad; rate open: V07 decode shows an ODDR on CLKOS3 250 MHz gated by REG 0x02 bit6, aw2 runs 125 MHz always on |
+| 35 | DAC_PD | pin 15 | **bench-confirmed** (aw2: high = DAC off, output 0.064 V; awto-2000#257) |
+| 61 | AWG_AMP_EN# | output amp after the DAC | **bench-confirmed, active low** (high or undriven = amp off, output 0–0.98 V; low or a clock = ±2.7 V; awto-2000#257) |
 
 ### AFE Shift Registers (74HC595)
 
 | FPGA Pin | Signal | Target | Confidence |
 |----------|--------|--------|------------|
-| 62 | U1_DS | U1 pin 14 DS (CH1 AFE data) | confirmed |
-| 63 | U1_SHCP | U1 pin 11 (CH1 shift clk) | confirmed |
-| 64 | U1_STCP | U1 pin 12 (CH1 latch clk) | confirmed |
-| 8 | U7_DS? | U7 pin 14 DS (CH2 AFE data) | inferred |
-| 9 | U7_SHCP? | U7 pin 11 | inferred |
-| 10 | U7_STCP? | U7 pin 12 | inferred |
+| 8 | U7_DS | U7 DS (CH1 AFE data, shared net with pin 62) | bench (#275) |
+| 9 | U7_RCLK | U7 latch, idle high, low during the shift, rising edge latches | bench (#275) |
+| 10 | U7_SRCLK | U7 shift clock, idle low, 8 rising edges, MSB first (shared net with pin 64) | bench (#275) |
+| 62 | U1_DS | U1 DS (CH2 AFE data) | decode (V07 netlist) |
+| 63 | U1_RCLK | U1 latch, same role as pin 9 | decode (V07 netlist) |
+| 64 | U1_SRCLK | U1 shift clock, same role as pin 10 | decode (V07 netlist) |
 
 U1 and U7 are NOT daisy-chained.
+- The earlier TSV names had SHCP/STCP swapped on both chips; the roles above are from the V07 decode and the bench bit-bang (awto-2000#275). 595 OE/MR have no FPGA pad.
+  - aw2 shift step: REG 0x1D02 (default 31 fabric clocks per step).
+  - Bench bit-bang: REG 0x1D04 (U1) / 0x1D05 (U7), bit 3 = pads follow bits 2:0 = {SRCLK, RCLK, DS}; REG 0x1D03 bit 0 = LSB first, bit 1 = invert.
 
 ### Unknown / Unresolved Pins
 
@@ -432,11 +436,12 @@ Full fabric-trace verdicts (FF drivers, clock domains, cone-size fingerprints) l
 
 | FPGA Pin | Verdict (see datapath doc) |
 |----------|----------------------------|
-| 60 | DAC-A-domain fabric output; leading reading = **AWG output-amp enable/mute** (REG 0x02 bit6 `AWG_ENABLE`). NOT a DAC data bit. Board trace needed. |
-| 99 | DAC-B-phase fabric output — a *different* signal from pin60. Board trace needed. |
-| 61 | **Clock-output tap** on the shared 125 MHz PLL clock net (fans out to DAC_CLK/DAC_PD/ADC_ENCB) — a deliberate fanout, not a short. Confirm which board net it clocks. |
-| 3 | Small status/control output (tiny fan-in cone), not datapath. |
-| 4 | Edge-CIB orphan (grouped with DAC_D6/D7, U7_DS) — decoder tooling gap (pluribus#29 item 3), not a design fact. |
+| 60 | DAC-A-domain output, fed from AWG EBR DO2 via a 250 MHz register (decode). **Not the amp enable**: high/low has no effect on the AWG output (bench). Role open. |
+| 99 | REG 0x0e bit5 (FAST CH2) per decode. No effect on the AWG (bench); scope effect untested. |
+| 4 | REG 0x0e bit4 (FAST CH1) per decode. Same status as pin 99. |
+| 3 | V07: `~spi_ser_ce` (decode). aw2 uses it as the CH1 offset PWM and it moves the CH1 ADC code (bench). Board net untraced. |
+| 2 | Listed above as XTAL_FB, but aw2 drives a CH2 offset PWM here. Continuity check open (awto-2000#27). |
+| 61 | Resolved: AWG amp enable, active low (DAC table above). |
 
 ### EBR Block RAM
 
