@@ -21,8 +21,10 @@ LOG_MODULE_DECLARE(scope_acq);
 
 #define PAIRS    FPGA_CAPTURE_DEPTH   /* samples per channel in a frame */
 #define BEFORE   (2 * SCOPE_ACQ_TRIG_INDEX)   /* ring bytes ahead of the trigger */
-/* REG 06/08 post-trigger count in pairs: the ring advances 2 B per unit (awto-2000#290).
- * +8 pairs covers the end-pointer jitter; the shortfall check in stock_capture guards each capture. */
+/* REG 06 pre-trigger fill / REG 08 post count, in pairs (ring advances 2 B per unit, awto-2000#290).
+ * Re-arm restarts the ring at 0 and REG 06 is all V07 enforces before a trigger: it must cover idx.
+ * +8 pairs covers the end-pointer jitter; the shortfall check in stock_capture guards the post side. */
+#define PRE_FOR(idx)  ((idx) + 8)
 #define POST_FOR(idx) ((PAIRS - (idx)) + 8)
 #define POST_MAX      POST_FOR(SCOPE_ACQ_TRIG_MIN)
 #define TRIG_MIN 10      /* band is level -10 .. +10 (rising) or +20 .. 0 (falling), 8-bit */
@@ -127,7 +129,7 @@ static void build_cfg(struct stock_cap *c, const struct rate *r, uint8_t level, 
 	int l = CLAMP(level, TRIG_MIN, TRIG_MAX);
 
 	*c = (struct stock_cap){
-		.arm = r->arm, .div = r->div, .post = POST_FOR(trig_idx),
+		.arm = r->arm, .div = r->div, .pre = PRE_FOR(trig_idx), .post = POST_FOR(trig_idx),
 		.band = { fall ? l + 20 : l - 10, fall ? l + 10 : l, fall ? l : l + 10 },
 		.off = { s_zero[0][vdiv_step(afe[0].mv_per_div)], s_zero[1][vdiv_step(afe[1].mv_per_div)] },
 	};

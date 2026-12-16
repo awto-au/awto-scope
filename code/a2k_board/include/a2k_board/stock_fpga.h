@@ -44,7 +44,8 @@ struct stock_cap {
 	uint8_t  arm;       /* [c8][07] clock pre-divider */
 	uint32_t div;       /* REG 0f; rate = 500 MHz / (arm + 1) / (div + 1) */
 	uint8_t  band[3];   /* REG 03 trigger band; byte order sets the edge (awto-2000#237) */
-	uint16_t post;      /* REG 06 / 08 */
+	uint16_t pre;       /* REG 06: enforced pre-trigger fill, pairs (awto-2000#290) */
+	uint16_t post;      /* REG 08: post-trigger count, pairs */
 	uint16_t off[2];    /* REG 0a / 0c offset DAC */
 };
 #define STOCK_RING 0x1800u   /* ring bytes: even = CH1, odd = CH2 */
