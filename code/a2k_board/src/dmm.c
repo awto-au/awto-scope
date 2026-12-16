@@ -242,12 +242,14 @@ static bool frame_matches(enum dmm_func f, const struct dmm_reading *r)
 
 /* ── current-mode guard (awto-2000#256) ───────────────────────────────────────
  * Stock fw_dmm_mode_dispatch / fw_dmm_func_a / fw_dmm_func_ma switch with no voltage check.
- * Before A/mA: measure DC V then AC V, refuse above DMM_GUARD_MV (overload counts). */
+ * Before A/mA: measure DC V then AC V, refuse when every frame is above DMM_GUARD_MV (overload counts). */
 #define SETTLE_FRAMES 8     /* also the mode self-check below */
 #define FRAME_MS      250   /* ~4 frames/s */
-#define GUARD_FRAMES  2     /* matching frames per measurement; the larger magnitude counts */
-/* Worst case: SETTLE_FRAMES to switch + GUARD_FRAMES, x1.25. On expiry: refuse (fail safe). */
-#define GUARD_WAIT_MS ((SETTLE_FRAMES + GUARD_FRAMES) * FRAME_MS * 5 / 4)
+#define GUARD_FRAMES  2     /* consecutive frames per measurement; refuse only if all exceed */
+/* AC V converter: first frames after a switch decay from ~9 V (from CAP), awto-2000#298 */
+#define AC_SKIP_FRAMES 2
+/* Worst case: SETTLE_FRAMES to switch + skip + GUARD_FRAMES, x1.25. On expiry: refuse (fail safe). */
+#define GUARD_WAIT_MS ((SETTLE_FRAMES + AC_SKIP_FRAMES + GUARD_FRAMES) * FRAME_MS * 5 / 4)
 #define FRAME_POLL_MS 50    /* poll step, a fraction of FRAME_MS; not a timeout */
 #define REFUSE_BEEP_MS 150  /* three beeps, UI choice: clearly not a key click */
 #define WARN_BEEP_MS   400
@@ -279,7 +281,8 @@ static bool measure_mv(enum dmm_func f, int32_t *mv)
 {
 	struct dmm_reading r;
 	uint32_t seq, first = 0;
-	int32_t worst = 0;
+	int32_t least = INT32_MAX;   /* smallest |mV|; overload = INT32_MAX */
+	int skip = f == DMM_FN_ACV ? AC_SKIP_FRAMES : 0;
 	int got = 0;
 
 	if (s_func != f) {
@@ -293,11 +296,15 @@ static bool measure_mv(enum dmm_func f, int32_t *mv)
 			continue;
 		}
 		first = seq;
+		if (skip > 0) {
+			skip--;
+			continue;
+		}
 		int32_t m = reading_mv(&r);
 
-		worst = (m < 0 || worst < 0) ? -1 : MAX(worst, m);
+		least = MIN(least, m < 0 ? INT32_MAX : m);
 		if (++got == GUARD_FRAMES) {
-			*mv = worst;
+			*mv = least == INT32_MAX ? -1 : least;
 			return true;
 		}
 	}

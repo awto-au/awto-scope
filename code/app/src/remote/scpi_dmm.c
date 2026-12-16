@@ -45,7 +45,7 @@ scpi_result_t scpi_dmm_func_q(scpi_t *ctx)
 	return SCPI_RES_OK;
 }
 
-/* DMM:MEASure?: latest reading in base units (V, A, Ohm, F, Hz); 9.9e37 if none or OL. */
+/* DMM:MEASure?: latest reading in base units (V, A, Ohm, F, Hz); 9.9e37 if none or OL (-230 only if none). */
 scpi_result_t scpi_dmm_meas_q(scpi_t *ctx)
 {
 	struct dmm_reading r;
@@ -65,7 +65,7 @@ scpi_result_t scpi_dmm_meas_q(scpi_t *ctx)
 	}
 	if (ok && r.status == DMM_OK) {
 		v = (float)r.count * a2k_pow10f(r.exp10);
-	} else {
+	} else if (!(ok && r.status == DMM_OVERLOAD)) {   /* OL is a valid reading: 9.9e37, no error */
 		SCPI_ErrorPush(ctx, SCPI_ERROR_DATA_CORRUPT);
 	}
 	SCPI_ResultFloat(ctx, v);
