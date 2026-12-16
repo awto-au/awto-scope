@@ -48,7 +48,7 @@ DMA: `prj.conf` keeps DMA off for Renode-safe bring-up; `hw.conf` turns it on (`
 
 - SPI1 DMA (awto-2000#258): hw builds only (overlay); per-chunk limit 65535 B; synchronous waits <= 1 s (driver); 8-bit widths and memory increment set per transfer.
 
-Other shell commands (diag builds): `fpga ...` (see [fpga.md](../../../../docs/hantek/fpga.md) "Bitstream storage and loading"), `stock ...` (V07 stock protocol), `sspi`, `ufm`, `persist`, `id`, `dfu`, `dmm`, `bat`, `lcd`, `led`, `key`, `backlight`, `scpi <line>`.
+Other shell commands: `fpga ...` (see [fpga.md](../../../../docs/hantek/fpga.md) "Bitstream storage and loading"), `stock ...` (V07 stock protocol), `sspi`, `ufm`, `persist`, `id`, `dfu`, `dmm`, `bat`, `lcd`, `led`, `key`, `backlight`, `scpi <line>`.
 - `stock stats [clear]`: `reads N retries N no-answer N`. V07 drops ~1 in 200 transactions (all-0xFF reply); register reads retry up to 3 tries, writes are not retried (no readback). A genuine all-0xFF reply also counts as no-answer.
 - `id`: Hantek serial (MachXO2 UFM @0x2B0, read-only, gated by IDCODE), serial suffix, MCU UID (12 B), AWG present/absent/unknown, model, FPGA IDCODE/USERCODE/TraceID. Same serial is the USB serial string and the `*IDN?` serial (UID hex if the UFM serial is missing). `unit_id.c`, awto-2000#253.
 - `persist info`: `have <mask> armed <0|1> pending <0|1>; scope/awg/dmm valid`. `persist save <scope|awg|dmm> --yes`, `persist compact --yes` (erases whole UFM, restores stock + live blobs).

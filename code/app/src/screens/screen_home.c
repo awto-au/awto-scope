@@ -1,4 +1,4 @@
-/* System info (Menu > System info): one page of identity and live state. Diag builds add
+/* System info (Menu > System info): one page of identity and live state. CONFIG_AW2_KEY_TEST adds
  * pin/FPGA annunciators (GPIOx_IDR, valid in any pin mode but analog; roles per awto-2000#238)
  * and the bench log. "--" = no data. */
 #include "screens/screen_home.h"

@@ -35,7 +35,7 @@ static void go(const a2k_screen_ops_t *ops)
 }
 
 /* App-wide keys, before the top screen sees them. Only one screen's objects live at a time.
- * Mode keys (Head/Scope/DMM/AWG/Menu) work in every build. Diag builds add, on the Menu screen:
+ * Mode keys (Head/Scope/DMM/AWG/Menu) always work. CONFIG_AW2_KEY_TEST adds, on the Menu screen:
  * F2 key-test grid, F3 register page, F4 relay test; the bench log is System info (F1 stays Vehicle diagnosis). Those pages get every
  * key and return by themselves; bench commands post DIAG_KEY_SHOW for the log. */
 static bool app_key(uint8_t key)

@@ -260,7 +260,7 @@ The MachXO2 has three configuration storage areas:
 
 **SRAM load (Transparent/Refresh mode):** Write bitstream to SRAM via SPI, send REFRESH — FPGA reconfigures in ~19ms with zero flash wear. Power cycle reverts to flash. Ideal for rapid iteration.
 
-**SRAM loader in aw2 firmware** (`code/a2k_board/src/machxo2_load.c`, `CONFIG_AW2_FPGA_LOAD`, diag builds, awto-2000#257): loads an image into config SRAM over SSPI (CS = PB4, TN-02155 s9.4); no CF / UFM / Feature Row writes.
+**SRAM loader in aw2 firmware** (`code/a2k_board/src/machxo2_load.c`, `CONFIG_AW2_FPGA_LOAD`, awto-2000#257): loads an image into config SRAM over SSPI (CS = PB4, TN-02155 s9.4); no CF / UFM / Feature Row writes.
 - Opcode whitelist (`OP_OK`, `BUILD_ASSERT` per frame): `0x79` REFRESH, `0xC6` ENABLE (`00` offline / `08` transparent), `0x0E 01` ERASE SRAM only, `0x3C` STATUS, `0x7A` BURST, `0xC0` USERCODE, `0xE0` IDCODE, `0x19` TRACEID, `0x26` DISABLE, `0xFF` NOOP.
 - Shell:
   - `fpga status`: IDCODE (LCMXO2-1200 = `0x012BA043`), USERCODE, TraceID, status bits (DONE/ISC_EN/BUSY/FAIL).

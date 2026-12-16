@@ -1,7 +1,7 @@
 #ifndef A2K_BOARD_DIAG_LOG_H
 #define A2K_BOARD_DIAG_LOG_H
 
-/* Diag builds: last lines of bench-command output, mirrored to the LCD diag screen. */
+/* Last lines of bench-command output, mirrored to the LCD diag screen. */
 #include <stddef.h>
 #include <stdint.h>
 

@@ -202,7 +202,6 @@ def west_build(name, confs, limit, extra_cmake=()):
 
 def stage_fw(F: Findings):
     build_one(F, "fw", "hw", ("hw.conf",))
-    build_one(F, "fw", "hwdiag", ("hw.conf", "diag.conf"))
 
 
 def build_one(F: Findings, stage, name, confs):
@@ -221,7 +220,7 @@ def build_one(F: Findings, stage, name, confs):
     return bd
 
 
-def build_dir_with_db(prefer=("hwdiag", "hw", "zcheck")):
+def build_dir_with_db(prefer=("hw", "zcheck")):
     base = Path(os.environ.get("AWTO_CHECK_BUILD_ROOT", REPO / "tmp"))
     for n in prefer:
         if (base / f"check-{n}" / "compile_commands.json").exists():
@@ -285,7 +284,7 @@ def stage_cppcheck(F: Findings):
 
 
 def stage_zcheck(F: Findings):
-    build_one(F, "zcheck", "zcheck", ("hw.conf", "diag.conf", "check.conf"))
+    build_one(F, "zcheck", "zcheck", ("hw.conf", "check.conf"))
 
 
 def stage_gateware(F: Findings):

@@ -1,4 +1,4 @@
-/* `stock` shell: drive the Hantek V07 design still in the FPGA (protocol: stock_fpga.c). Diag builds only. */
+/* `stock` shell: drive the Hantek V07 design still in the FPGA (protocol: stock_fpga.c). */
 #include <errno.h>
 #include <math.h>
 #include <stdlib.h>

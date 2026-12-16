@@ -15,7 +15,7 @@ config AW2_APM32_96MHZ
       Pair with a DTS PLL x12 / 96 MHz. Wrong on a genuine STM32F103 (72 MHz max).
 
 config AW2_FPU
-    bool "APM32F103xDxE FPU accelerator driver (a2k_fpu) + `fpu` shell bench; diag builds, awto-2000#284"
+    bool "APM32F103xDxE FPU accelerator driver (a2k_fpu) + `fpu` shell bench; awto-2000#284"
     depends on SHELL
 
 config AW2_FPU_CLK_DIV2
@@ -73,11 +73,11 @@ config AW2_FPGA
     depends on SPI
 
 config AW2_SSPI
-    bool "MachXO2 SSPI config port shell (read-only IDs + flash dump); diag builds"
+    bool "MachXO2 SSPI config port shell (read-only IDs + flash dump)"
     depends on SPI && SHELL
 
 config AW2_FPGA_LOAD
-    bool "MachXO2 SRAM loader over SSPI (fpga status|refresh|load|probe shell); diag builds, awto-2000#257"
+    bool "MachXO2 SRAM loader over SSPI (fpga status|refresh|load|probe shell); awto-2000#257"
     depends on AW2_FPGA && SPI && SHELL
     select CRC
     help

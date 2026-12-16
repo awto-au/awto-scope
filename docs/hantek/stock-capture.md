@@ -1,6 +1,6 @@
 # Scope capture on the stock V07 design (awto-2000#245)
 
-`scope_acq` picks its backend per capture: aw2_gateware if it answers (`fpga_status()->ok`), else the stock V07 design if REG 05 byte 6 is 7. Diag builds only (`CONFIG_AW2_STOCK_FPGA`).
+`scope_acq` picks its backend per capture: aw2_gateware if it answers (`fpga_status()->ok`), else the stock V07 design if REG 05 byte 6 is 7. `CONFIG_AW2_STOCK_FPGA` (hw.conf).
 
 ## Frame
 - `struct scope_frame`: CH1 `s[256]`, CH2 `s2[256]`, `mv_per_div` / `mv_per_div2` (0 = no CH2), `ts` (s per sample, every backend).

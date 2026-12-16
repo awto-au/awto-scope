@@ -1,7 +1,7 @@
 /* Hantek V07 design still in the FPGA, before aw2_gateware replaces it: stock-protocol transport,
  * register shadow, live API. Shell commands: stock_fpga_shell.c.
  * Wire protocol per the stock decompile (awto-2000#237): one CS (PA4) per transaction,
- * multi-byte values little-endian, reads clock a dummy byte (stock 0xFF). Diag builds only. */
+ * multi-byte values little-endian, reads clock a dummy byte (stock 0xFF). */
 #include <errno.h>
 #include <math.h>
 #include <string.h>
