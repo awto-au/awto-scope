@@ -21,9 +21,9 @@ LOG_MODULE_DECLARE(scope_acq);
 
 #define PAIRS    FPGA_CAPTURE_DEPTH   /* samples per channel in a frame */
 #define BEFORE   (2 * SCOPE_ACQ_TRIG_INDEX)   /* ring bytes ahead of the trigger */
-/* REG 06/08 post-trigger count: covers the 2 x (PAIRS - trig_idx) bytes read after the trigger
- * whether it counts bytes or pairs (open in dual mode, #245); checked on every capture. */
-#define POST_FOR(idx) (2 * (PAIRS - (idx)) + 32)
+/* REG 06/08 post-trigger count in pairs: the ring advances 2 B per unit (awto-2000#290).
+ * +8 pairs covers the end-pointer jitter; the shortfall check in stock_capture guards each capture. */
+#define POST_FOR(idx) ((PAIRS - (idx)) + 8)
 #define POST_MAX      POST_FOR(SCOPE_ACQ_TRIG_MIN)
 #define TRIG_MIN 10      /* band is level -10 .. +10 (rising) or +20 .. 0 (falling), 8-bit */
 #define TRIG_MAX 235
@@ -264,7 +264,7 @@ static int stock_capture(struct scope_frame *f, atomic_val_t gen)
 /* V07 AUTO with no trigger edge frees itself after a fixed ~2^28 cycles of 500 MHz (awto-2000#290) */
 #define AUTO_MS 537
 
-/* Ring + POST samples (upper bound: what sets the measured ~1200-sample fill is open, awto-2000#290),
+/* Ring + POST samples (upper bound: each post unit costs ~4 sample periods, cause open, awto-2000#290),
  * the AUTO timeout, plus the bus work: first-use relay defaults, zero-code load, config with its
  * settle, poll reads, burst (split at the ring end) with READ_TRIES (3) attempts. SPI: a2k_spi_ms. */
 static uint32_t stock_worst_ms(uint8_t tb)
