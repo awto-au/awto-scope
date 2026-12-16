@@ -33,7 +33,6 @@ static const struct stm32_pclken fpu_pclken = STM32_CLOCK_INFO(0, FPU_NODE);
 
 bool a2k_fpu_ready;
 uint32_t a2k_fpu_lean_expiries;
-uint8_t a2k_fpu_rmode = A2K_FPU_RM_POLL, a2k_fpu_nops = 3;
 static bool s_dwt;
 #define s_ready a2k_fpu_ready
 static int s_nlen_adj, s_clear_mode;
@@ -78,25 +77,13 @@ static int fpu_init(void)
 	return 0;
 }
 
-void a2k_fpu_lean_enable(void)
-{
-	SET_BIT(RCC->AHBENR, 1U << 3);   /* FPUEN, as a2k_fpu_info reads it */
-	if (IS_ENABLED(CONFIG_AW2_FPU_CLK_DIV2)) {
-		SET_BIT(RCC->CFGR, RCM_CFG_FPUPSC);
-	} else {
-		CLEAR_BIT(RCC->CFGR, RCM_CFG_FPUPSC);
-	}
-}
-
-#ifdef CONFIG_AW2_FPU_AEABI
-/* After the RCC driver (CLOCK_CONTROL_INIT_PRIORITY); earlier float ops enable the clock themselves. */
+/* Driver init after the RCC driver; the override has already set FPUEN at EARLY (a2k_fpu_aeabi.c). */
 static int fpu_sysinit(void)
 {
 	return fpu_init();
 }
 SYS_INIT(fpu_sysinit, PRE_KERNEL_1, 40);
 BUILD_ASSERT(CONFIG_CLOCK_CONTROL_INIT_PRIORITY < 40, "FPU init must follow the clock driver");
-#endif
 
 /* The manual does not say how DONE and the flags clear: try write-0, then write-1. */
 static int clear_ists(void)
@@ -158,7 +145,7 @@ static int finish(enum a2k_fpu_op op, struct a2k_fpu_res *r)
 	return 0;
 }
 
-int a2k_fpu_op1(enum a2k_fpu_op op, uint32_t a, uint8_t iter, struct a2k_fpu_res *r)
+static int a2k_fpu_op1_locked(enum a2k_fpu_op op, uint32_t a, uint8_t iter, struct a2k_fpu_res *r)
 {
 	int rc = begin(op, iter, 0);
 
@@ -169,7 +156,7 @@ int a2k_fpu_op1(enum a2k_fpu_op op, uint32_t a, uint8_t iter, struct a2k_fpu_res
 	return finish(op, r);
 }
 
-int a2k_fpu_op2(enum a2k_fpu_op op, uint32_t a, uint32_t b, struct a2k_fpu_res *r)
+static int a2k_fpu_op2_locked(enum a2k_fpu_op op, uint32_t a, uint32_t b, struct a2k_fpu_res *r)
 {
 	int rc = begin(op, 0, 0);
 
@@ -187,7 +174,7 @@ int a2k_fpu_op2(enum a2k_fpu_op op, uint32_t a, uint32_t b, struct a2k_fpu_res *
 	return finish(op, r);
 }
 
-int a2k_fpu_mac(float p, float q, float s, struct a2k_fpu_res *r)
+static int a2k_fpu_mac_locked(float p, float q, float s, struct a2k_fpu_res *r)
 {
 	int rc = begin(A2K_FPU_MAC, 0, 0);
 
@@ -200,7 +187,7 @@ int a2k_fpu_mac(float p, float q, float s, struct a2k_fpu_res *r)
 	return finish(A2K_FPU_MAC, r);
 }
 
-int a2k_fpu_vec(enum a2k_fpu_op op, const float *p, const float *q, uint8_t n, struct a2k_fpu_res *r)
+static int a2k_fpu_vec_locked(enum a2k_fpu_op op, const float *p, const float *q, uint8_t n, struct a2k_fpu_res *r)
 {
 	int nlen = n - 1 + s_nlen_adj;   /* nLEN = n-1: n stalls BUSY awaiting one more operand (awto-2000#284) */
 	int rc;
@@ -228,6 +215,64 @@ int a2k_fpu_vec(enum a2k_fpu_op op, const float *p, const float *q, uint8_t n, s
 		}
 	}
 	return finish(op, r);
+}
+
+/* The unit is shared with the __aeabi_* overrides (any context, ISRs included): an instrumented op holds IRQs
+ * off from CTRL to FPO. Worst hold = the DONE timeout (AW2_FPU_TIMEOUT_CYCLES) plus the operand writes. */
+int a2k_fpu_op1(enum a2k_fpu_op op, uint32_t a, uint8_t iter, struct a2k_fpu_res *r)
+{
+	int rc;
+	unsigned int key;
+
+	if (!s_ready && fpu_init()) {
+		return -ENODEV;
+	}
+	key = irq_lock();
+	rc = a2k_fpu_op1_locked(op, a, iter, r);
+	irq_unlock(key);
+	return rc;
+}
+
+int a2k_fpu_op2(enum a2k_fpu_op op, uint32_t a, uint32_t b, struct a2k_fpu_res *r)
+{
+	int rc;
+	unsigned int key;
+
+	if (!s_ready && fpu_init()) {
+		return -ENODEV;
+	}
+	key = irq_lock();
+	rc = a2k_fpu_op2_locked(op, a, b, r);
+	irq_unlock(key);
+	return rc;
+}
+
+int a2k_fpu_mac(float p, float q, float s, struct a2k_fpu_res *r)
+{
+	int rc;
+	unsigned int key;
+
+	if (!s_ready && fpu_init()) {
+		return -ENODEV;
+	}
+	key = irq_lock();
+	rc = a2k_fpu_mac_locked(p, q, s, r);
+	irq_unlock(key);
+	return rc;
+}
+
+int a2k_fpu_vec(enum a2k_fpu_op op, const float *p, const float *q, uint8_t n, struct a2k_fpu_res *r)
+{
+	int rc;
+	unsigned int key;
+
+	if (!s_ready && fpu_init()) {
+		return -ENODEV;
+	}
+	key = irq_lock();
+	rc = a2k_fpu_vec_locked(op, p, q, n, r);
+	irq_unlock(key);
+	return rc;
 }
 
 void a2k_fpu_set_nlen_adj(int adj)

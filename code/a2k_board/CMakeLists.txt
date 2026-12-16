@@ -1,18 +1,42 @@
 zephyr_library()
 zephyr_library_sources_ifdef(CONFIG_AW2_BACKLIGHT  src/backlight.c)
 zephyr_library_sources_ifdef(CONFIG_AW2_BUZZER     src/buzzer.c)
-zephyr_library_sources_ifdef(CONFIG_AW2_FPU       src/a2k_fpu.c src/fpu_shell.c src/fpu_ieee.c src/fpu_lat.c)
-if(CONFIG_AW2_FPU_AEABI)
-  zephyr_library_sources(src/a2k_fpu_aeabi.c)
+if(CONFIG_AW2_FPU)
+  zephyr_library_sources(src/a2k_fpu.c src/fpu_shell.c src/fpu_ieee.c src/fpu_lat.c src/a2k_fpu_aeabi.c)
   # libcalls emitted at LTO codegen are invisible to the plugin: keep the definitions in a plain object
   set_source_files_properties(src/a2k_fpu_aeabi.c PROPERTIES COMPILE_OPTIONS -fno-lto)
-  set(_aeabi_syms __aeabi_fmul __aeabi_fdiv __mulsf3 __divsf3)
-  if(NOT CONFIG_AW2_FPU_AEABI_MULDIV_ONLY)
-    list(APPEND _aeabi_syms __aeabi_fadd __aeabi_fsub __aeabi_frsub __aeabi_i2f __aeabi_ui2f __aeabi_l2f
-         __aeabi_ul2f __addsf3 __subsf3 __floatsisf __floatunsisf __floatdisf __floatundisf)
+  # libgcc's own add/sub and mul/div objects, symbols renamed a2k_soft_*: the bench's soft reference, linkable
+  # beside the override (awto-2000#284)
+  execute_process(COMMAND ${CMAKE_C_COMPILER} -mcpu=cortex-m3 -mthumb -print-libgcc-file-name
+                  OUTPUT_VARIABLE _a2k_libgcc OUTPUT_STRIP_TRAILING_WHITESPACE)
+  string(REGEX REPLACE "arm-zephyr-eabi-gcc$" "arm-zephyr-eabi-" _a2k_tp "${CMAKE_C_COMPILER}")
+  set(_a2k_sd ${CMAKE_CURRENT_BINARY_DIR}/softf)
+  file(MAKE_DIRECTORY ${_a2k_sd})
+  execute_process(COMMAND ${_a2k_tp}ar x ${_a2k_libgcc} _arm_addsubsf3.o _arm_muldivsf3.o
+                  WORKING_DIRECTORY ${_a2k_sd} RESULT_VARIABLE _a2k_rc)
+  if(NOT _a2k_rc EQUAL 0)
+    message(FATAL_ERROR "cannot extract libgcc soft-float objects from ${_a2k_libgcc}")
   endif()
+  set(_a2k_ren)
+  foreach(_s __aeabi_fadd __aeabi_fsub __aeabi_frsub __aeabi_i2f __aeabi_ui2f __aeabi_l2f __aeabi_ul2f
+          __aeabi_fmul __aeabi_fdiv __addsf3 __subsf3 __floatsisf __floatunsisf __floatdisf __floatundisf
+          __mulsf3 __divsf3)
+    list(APPEND _a2k_ren --redefine-sym ${_s}=a2k_soft_${_s})
+  endforeach()
+  foreach(_o _arm_addsubsf3 _arm_muldivsf3)
+    execute_process(COMMAND ${_a2k_tp}objcopy ${_a2k_ren} ${_a2k_sd}/${_o}.o ${_a2k_sd}/a2k_soft${_o}.o
+                    RESULT_VARIABLE _a2k_rc)
+    if(NOT _a2k_rc EQUAL 0)
+      message(FATAL_ERROR "objcopy rename of ${_o}.o failed")
+    endif()
+    zephyr_ld_options(${_a2k_sd}/a2k_soft${_o}.o)
+  endforeach()
+endif()
+if(CONFIG_AW2_FPU_AEABI)
   # -u pulls our archive member before libgcc even when no IR object references the symbol
-  foreach(_s ${_aeabi_syms})
+  foreach(_s __aeabi_fadd __aeabi_fsub __aeabi_frsub __aeabi_fmul __aeabi_fdiv __aeabi_i2f __aeabi_ui2f
+          __aeabi_l2f __aeabi_ul2f __addsf3 __subsf3 __mulsf3 __divsf3 __floatsisf __floatunsisf __floatdisf
+          __floatundisf)
     zephyr_ld_options(-Wl,-u,${_s})
   endforeach()
 endif()

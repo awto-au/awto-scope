@@ -502,7 +502,7 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sub_fpu,
 		"<sin|cos|tan|asin|acos|atan|invsqrt|div|atan2|cmp|mac|i2fp|fp2i|sum|sumsq|sub|prdct|dot> <args>",
 		cmd_op, 3, 30),
 	SHELL_CMD_ARG(bench, NULL, "[op-prefix]: accelerator vs soft-float cycles and error", cmd_bench, 1, 1),
-	SHELL_CMD_ARG(ieee, NULL, "[n]: lean add/sub/mul/div/i2f vs libgcc, bit-exact check + cycles (AW2_FPU_AEABI off)",
+	SHELL_CMD_ARG(ieee, NULL, "[n]: a2k_fpu_aeabi_* leaves vs libgcc copies, bit-exact check + cycles",
 		      a2k_fpu_ieee_cmd, 1, 1),
 	SHELL_SUBCMD_SET_END);
 SHELL_CMD_REGISTER(fpu, &sub_fpu, "APM32 FPU accelerator", NULL);

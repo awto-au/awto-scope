@@ -1,4 +1,4 @@
-/* `fpu ieee [n]`: lean accelerator ops vs the libgcc soft-float result, bit for bit. awto-2000#284 */
+/* `fpu ieee [n]`: the a2k_fpu_aeabi_* leaves vs libgcc's own objects (renamed copies), bit for bit and in cycles. awto-2000#284 */
 #include <zephyr/kernel.h>
 #include <zephyr/shell/shell.h>
 #include <stdio.h>
@@ -7,8 +7,7 @@
 #include "a2k_board/fpu.h"
 #include "a2k_board/fpu_lean.h"
 
-#define NOPS_ 5
-#define NMODE 6
+#define NOPS_ 9
 #define NCLS  3
 #define N_DEF 2000
 #define N_MAX 50000
@@ -17,43 +16,30 @@
 enum { C_NAN, C_INF, C_DEN, C_ULP1, C_ZSIGN, C_OTHER, NCAT };
 static const char *const cat_name[NCAT] = { "nan-vs-num", "inf", "denorm/flush", "1ulp", "zero-sign", "other" };
 static const char *const cls_name[NCLS] = { "full", "normal", "edge" };
-static const char *const op_name[NOPS_] = { "fadd", "fsub", "fmul", "fdiv", "i2f" };
 
-typedef uint32_t (*fn2)(uint32_t, uint32_t);
+typedef uint32_t (*fn2)(uint32_t, uint32_t);   /* 64-bit sources: a = low word, b = high word (AAPCS r0, r1) */
+enum kind { K_F2, K_I1, K_I64 };
 
-/* Soft references: volatile operands keep the compiler from folding, so the libgcc helper runs. */
-static uint32_t soft_add(uint32_t a, uint32_t b) { volatile float x = a2k_u2f(a), y = a2k_u2f(b); return a2k_f2u(x + y); }
-static uint32_t soft_sub(uint32_t a, uint32_t b) { volatile float x = a2k_u2f(a), y = a2k_u2f(b); return a2k_f2u(x - y); }
-static uint32_t soft_mul(uint32_t a, uint32_t b) { volatile float x = a2k_u2f(a), y = a2k_u2f(b); return a2k_f2u(x * y); }
-static uint32_t soft_div(uint32_t a, uint32_t b) { volatile float x = a2k_u2f(a), y = a2k_u2f(b); return a2k_f2u(x / y); }
-static uint32_t soft_i2f(uint32_t a, uint32_t b) { volatile int32_t x = (int32_t)a; return a2k_f2u((float)x); }
-static uint32_t nop_fn(uint32_t a, uint32_t b) { return a ^ b; }
-static const fn2 soft_fn[NOPS_] = { soft_add, soft_sub, soft_mul, soft_div, soft_i2f };
-
-struct mode {
+struct op {
 	const char *name;
-	fn2 fn[NOPS_];
+	enum kind kind;
+	fn2 soft, lean;
 };
 
-#define MODE_FNS(tag, rm, nn) \
-	static uint32_t add_##tag(uint32_t a, uint32_t b) { return a2k_fpu_lean_bin(A2K_FPU_SUM, a, b, rm, nn); } \
-	static uint32_t sub_##tag(uint32_t a, uint32_t b) { return a2k_fpu_lean_bin(A2K_FPU_SUB, a, b, rm, nn); } \
-	static uint32_t mul_##tag(uint32_t a, uint32_t b) { return a2k_fpu_lean_bin(A2K_FPU_PRDCT, a, b, rm, nn); } \
-	static uint32_t div_##tag(uint32_t a, uint32_t b) { return a2k_fpu_lean_bin(A2K_FPU_DIV, a, b, rm, nn); } \
-	static uint32_t i2f_##tag(uint32_t a, uint32_t b) { return a2k_fpu_lean_i2f_bits((int32_t)a, rm, nn); }
-#define MODE_ROW(tag, nm) { nm, { add_##tag, sub_##tag, mul_##tag, div_##tag, i2f_##tag } }
-
-MODE_FNS(imm, A2K_FPU_RM_IMM, 0)
-MODE_FNS(n1, A2K_FPU_RM_NOP, 1)
-MODE_FNS(n2, A2K_FPU_RM_NOP, 2)
-MODE_FNS(n3, A2K_FPU_RM_NOP, 3)
-MODE_FNS(n5, A2K_FPU_RM_NOP, 5)
-MODE_FNS(poll, A2K_FPU_RM_POLL, 0)
-
-static const struct mode modes[NMODE] = {
-	MODE_ROW(imm, "imm"), MODE_ROW(n1, "nop1"), MODE_ROW(n2, "nop2"),
-	MODE_ROW(n3, "nop3"), MODE_ROW(n5, "nop5"), MODE_ROW(poll, "poll"),
+#define OP(nm, k, soft, lean) { nm, k, (fn2)(soft), (fn2)(lean) }
+static const struct op ops[NOPS_] = {
+	OP("fadd", K_F2, a2k_soft___aeabi_fadd, a2k_fpu_aeabi_fadd),
+	OP("fsub", K_F2, a2k_soft___aeabi_fsub, a2k_fpu_aeabi_fsub),
+	OP("frsub", K_F2, a2k_soft___aeabi_frsub, a2k_fpu_aeabi_frsub),
+	OP("fmul", K_F2, a2k_soft___aeabi_fmul, a2k_fpu_aeabi_fmul),
+	OP("fdiv", K_F2, a2k_soft___aeabi_fdiv, a2k_fpu_aeabi_fdiv),
+	OP("i2f", K_I1, a2k_soft___aeabi_i2f, a2k_fpu_aeabi_i2f),
+	OP("ui2f", K_I1, a2k_soft___aeabi_ui2f, a2k_fpu_aeabi_ui2f),
+	OP("ul2f", K_I64, a2k_soft___aeabi_ul2f, a2k_fpu_aeabi_ul2f),
+	OP("l2f", K_I64, a2k_soft___aeabi_l2f, a2k_fpu_aeabi_l2f),
 };
+
+static uint32_t nop_fn(uint32_t a, uint32_t b) { return a ^ b; }
 
 static const uint32_t edge_f[] = {
 	0x00000000, 0x80000000, 0x7f800000, 0xff800000, 0x7fc00000, 0x7f800001, 0xffc00000, 0xff800001,
@@ -111,9 +97,9 @@ static struct {
 	struct ex ex[3];
 } st;
 
-static void check(int op, const struct mode *m, uint32_t a, uint32_t b, int cls)
+static void check(const struct op *o, uint32_t a, uint32_t b, int cls)
 {
-	uint32_t ref = soft_fn[op](a, b), got = m->fn[op](a, b);
+	uint32_t ref = o->soft(a, b), got = o->lean(a, b);
 
 	st.n++;
 	if (ref == got) {
@@ -131,51 +117,73 @@ static void check(int op, const struct mode *m, uint32_t a, uint32_t b, int cls)
 	}
 }
 
-static void run_mode(const struct shell *sh, int op, const struct mode *m, uint32_t n)
+/* Integer source with a random magnitude: 0..31 bits */
+static uint32_t rnd_int(void) { return xs() >> (xs() & 31U); }
+
+static void gen_normal(const struct op *o, uint32_t i, uint32_t *a, uint32_t *b)
+{
+	if (o->kind == K_F2) {
+		uint32_t ea = 97U + xs() % 61U, eb = 97U + xs() % 61U;
+
+		*a = (xs() & 0x80000000U) | (ea << 23) | (xs() & 0x7fffffU);
+		*b = (xs() & 0x80000000U) | (eb << 23) | (xs() & 0x7fffffU);
+		if (!(i & 7U)) {
+			*b = *a ^ 0x80000000U;   /* x + (-x), x - x */
+		}
+	} else if (o->kind == K_I1) {
+		*a = rnd_int();
+		*b = 0;
+	} else {
+		uint32_t lo = rnd_int(), hi = rnd_int();
+
+		*a = lo;
+		*b = (xs() & 1U) ? hi : (hi >> 8) >> (xs() & 7U);   /* 64-bit magnitudes, many above 2^53 */
+	}
+}
+
+static void run_op(const struct shell *sh, const struct op *o, uint32_t n)
 {
 	uint32_t exp0 = a2k_fpu_lean_expiries;
-	bool one = (op == 4);
 
 	memset(&st, 0, sizeof(st));
-	s_rng = 0x2545F491U + (uint32_t)op;   /* same inputs for every mode of an op */
+	s_rng = 0x2545F491U + (uint32_t)(o - ops);   /* the same inputs on every run of an op */
 	for (uint32_t i = 0; i < n; i++) {
-		check(op, m, xs(), one ? 0 : xs(), 0);
+		uint32_t a = xs(), b = o->kind == K_F2 || o->kind == K_I64 ? xs() : 0;
+
+		if (o->kind == K_I64) {
+			b = (xs() & 1U) ? b : 0;   /* include 32-bit-range 64-bit values */
+		}
+		check(o, a, b, 0);
 	}
 	for (uint32_t i = 0; i < n; i++) {
 		uint32_t a, b;
 
-		if (one) {
-			a = xs() >> (xs() & 31U);
-			b = 0;
-		} else {
-			uint32_t ea = 97U + xs() % 61U, eb = 97U + xs() % 61U;
-
-			a = (xs() & 0x80000000U) | (ea << 23) | (xs() & 0x7fffffU);
-			b = (xs() & 0x80000000U) | (eb << 23) | (xs() & 0x7fffffU);
-			if (!(i & 7U)) {
-				b = a ^ 0x80000000U;   /* x + (-x), x - x */
-			}
-		}
-		check(op, m, a, b, 1);
+		gen_normal(o, i, &a, &b);
+		check(o, a, b, 1);
 	}
-	if (one) {
-		for (size_t i = 0; i < ARRAY_SIZE(edge_i); i++) {
-			check(op, m, edge_i[i], 0, 2);
-			check(op, m, -edge_i[i], 0, 2);
-		}
-	} else {
+	if (o->kind == K_F2) {
 		for (size_t i = 0; i < ARRAY_SIZE(edge_f); i++) {
 			for (size_t j = 0; j < ARRAY_SIZE(edge_f); j++) {
-				check(op, m, edge_f[i], edge_f[j], 2);
+				check(o, edge_f[i], edge_f[j], 2);
+			}
+		}
+	} else if (o->kind == K_I1) {
+		for (size_t i = 0; i < ARRAY_SIZE(edge_i); i++) {
+			check(o, edge_i[i], 0, 2);
+			check(o, -edge_i[i], 0, 2);
+		}
+	} else {
+		for (size_t i = 0; i < ARRAY_SIZE(edge_i); i++) {
+			for (size_t j = 0; j < ARRAY_SIZE(edge_i); j++) {
+				check(o, edge_i[i], edge_i[j], 2);   /* every low/high word pairing */
 			}
 		}
 	}
-	shell_print(sh, "%-5s %-5s n=%u mismatch=%u [%s %u, %s %u, %s %u, %s %u, %s %u, %s %u] by input %s %u %s %u %s %u; "
-		    "both-NaN with different payload/sign (counted equal) %u; poll expiries %u",
-		    op_name[op], m->name, st.n, st.mism, cat_name[0], st.cat[0], cat_name[1], st.cat[1], cat_name[2],
-		    st.cat[2], cat_name[3], st.cat[3], cat_name[4], st.cat[4], cat_name[5], st.cat[5], cls_name[0],
-		    st.by_cls[0], cls_name[1], st.by_cls[1], cls_name[2], st.by_cls[2], st.nan_pay,
-		    a2k_fpu_lean_expiries - exp0);
+	shell_print(sh, "%-5s n=%u mismatch=%u [%s %u, %s %u, %s %u, %s %u, %s %u, %s %u] by input %s %u %s %u %s %u; "
+		    "both-NaN with different payload/sign (counted equal) %u; spin expiries %u",
+		    o->name, st.n, st.mism, cat_name[0], st.cat[0], cat_name[1], st.cat[1], cat_name[2], st.cat[2],
+		    cat_name[3], st.cat[3], cat_name[4], st.cat[4], cat_name[5], st.cat[5], cls_name[0], st.by_cls[0],
+		    cls_name[1], st.by_cls[1], cls_name[2], st.by_cls[2], st.nan_pay, a2k_fpu_lean_expiries - exp0);
 	for (uint32_t k = 0; k < st.nex; k++) {
 		shell_print(sh, "    e%u [%s] a=%08x b=%08x soft=%08x lean=%08x", k, cls_name[st.ex[k].cls], st.ex[k].a,
 			    st.ex[k].b, st.ex[k].ref, st.ex[k].got);
@@ -199,30 +207,26 @@ static uint32_t time_fn(fn2 f)
 	return (c1 - c0) / NTIME;
 }
 
+/* Same harness for both: an indirect call per op, empty-call baseline subtracted. */
 static void run_cycles(const struct shell *sh)
 {
 	shell_print(sh, "cycles per op (DWT, avg of %d normal-range inputs, indirect call included, empty-call baseline subtracted)",
 		    NTIME);
-	for (int op = 0; op < NOPS_; op++) {
-		char line[160];
-		int len;
+	for (int k = 0; k < NOPS_; k++) {
+		const struct op *o = &ops[k];
 
-		s_rng = 0x9E3779B9U + (uint32_t)op;
+		s_rng = 0x9E3779B9U + (uint32_t)k;
 		for (int i = 0; i < NTIME; i++) {
-			s_ta[i] = ((xs() & 0x80000000U) | ((97U + xs() % 61U) << 23) | (xs() & 0x7fffffU));
-			s_tb[i] = op == 4 ? 0 : ((xs() & 0x80000000U) | ((97U + xs() % 61U) << 23) | (xs() & 0x7fffffU));
-			if (op == 4) {
-				s_ta[i] = xs() >> (xs() & 31U);
-			}
+			uint32_t a, b;
+
+			gen_normal(o, (uint32_t)i, &a, &b);
+			s_ta[i] = a;
+			s_tb[i] = b;
 		}
 		uint32_t base = time_fn(nop_fn);
+		uint32_t soft = time_fn(o->soft) - base, lean = time_fn(o->lean) - base;
 
-		len = snprintf(line, sizeof(line), "%-5s soft %u", op_name[op], time_fn(soft_fn[op]) - base);
-		for (int m = 0; m < NMODE; m++) {
-			len += snprintf(line + len, sizeof(line) - len, "  %s %u", modes[m].name,
-					time_fn(modes[m].fn[op]) - base);
-		}
-		shell_print(sh, "%s", line);
+		shell_print(sh, "%-5s soft %u  lean %u", o->name, soft, lean);
 	}
 }
 
@@ -258,21 +262,24 @@ static void ieee_thread(void *a, void *b, void *c)
 		return;
 	}
 	fp2i_check(sh);
-	if (IS_ENABLED(CONFIG_AW2_FPU_AEABI)) {
-		shell_error(sh, "AW2_FPU_AEABI=y: soft reference would be the lean path; build with it off for `fpu ieee`");
-		return;
-	}
-	shell_print(sh, "fpu ieee: %u full + %u normal-range random + edge set per op and mode, lean vs libgcc", s_job.n,
-		    s_job.n);
-	for (int op = 0; op < NOPS_; op++) {
-		for (int m = 0; m < NMODE; m++) {
-			run_mode(sh, op, &modes[m], s_job.n);
-		}
+#ifdef CONFIG_AW2_FPU_AEABI
+	extern uint32_t __aeabi_fadd(uint32_t, uint32_t), __aeabi_fdiv(uint32_t, uint32_t);
+
+	shell_print(sh, "override bound: __aeabi_fadd %s a2k_fpu_aeabi_fadd, __aeabi_fdiv %s a2k_fpu_aeabi_fdiv",
+		    (void *)__aeabi_fadd == (void *)a2k_fpu_aeabi_fadd ? "==" : "!=",
+		    (void *)__aeabi_fdiv == (void *)a2k_fpu_aeabi_fdiv ? "==" : "!=");
+#else
+	shell_print(sh, "AW2_FPU_AEABI off: lean = the a2k_fpu_aeabi_* leaves, not bound to __aeabi_*");
+#endif
+	shell_print(sh, "fpu ieee: %u full + %u normal-range random + edge set per op, a2k_fpu_aeabi_* vs libgcc copies",
+		    s_job.n, s_job.n);
+	for (int k = 0; k < NOPS_; k++) {
+		run_op(sh, &ops[k], s_job.n);
 	}
 	run_cycles(sh);
 	a2k_fpu_info(&inf);
-	shell_print(sh, "done; total lean poll expiries %u (limit %u iterations)", inf.lean_expiries,
-		    A2K_FPU_LEAN_POLL_ITERS);
+	shell_print(sh, "done; total lean spin expiries %u (limit %u iterations)", inf.lean_expiries,
+		    A2K_FPU_LEAN_SPIN_ITERS);
 }
 
 K_THREAD_STACK_DEFINE(s_ieee_stack, 2048);
@@ -291,6 +298,7 @@ int a2k_fpu_ieee_cmd(const struct shell *sh, size_t argc, char **argv)
 	k_thread_create(&s_ieee_thr, s_ieee_stack, K_THREAD_STACK_SIZEOF(s_ieee_stack), ieee_thread, NULL, NULL, NULL,
 			K_PRIO_PREEMPT(10), 0, K_NO_WAIT);
 	k_thread_name_set(&s_ieee_thr, "fpu_ieee");
-	/* Per input: 5 ops x 6 modes x (soft + lean) <= ~10 us each = 300 us; x1.25; plus 5 s of UART print time. */
-	return k_thread_join(&s_ieee_thr, K_MSEC(5000 + (uint64_t)(2 * n + 1500) * 375 / 1000));
+	/* Per input: 9 ops x (soft + lean) <= 2 us each = 36 us; x1.25 = 45 us; (2n + 2000) inputs incl. edge sets;
+	 * plus 5 s of UART print time. Expiry: k_thread_join returns -EAGAIN. */
+	return k_thread_join(&s_ieee_thr, K_MSEC(5000 + (uint64_t)(2 * n + 2000) * 45 / 1000));
 }
