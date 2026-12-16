@@ -3,7 +3,7 @@
 
 #include <stdint.h>
 
-enum buzzer_tone { BZ_PROMPT, BZ_YES, BZ_NO, BZ_DONE, BZ_ERROR };
+enum buzzer_tone { BZ_PROMPT, BZ_YES, BZ_NO, BZ_DONE, BZ_ERROR, BZ_KEY };
 
 #if defined(CONFIG_AW2_BUZZER)
 /* Non-blocking (work queue). 3030 Hz on TIM8_CH2 / PC7 = stock frequency. */

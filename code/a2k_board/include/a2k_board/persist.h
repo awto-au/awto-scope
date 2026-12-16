@@ -13,7 +13,7 @@
 #define PERSIST_VER_SCOPE  1
 #define PERSIST_VER_AWG    1
 #define PERSIST_VER_DMM    1
-#define PERSIST_VER_SET    2
+#define PERSIST_VER_SET    3
 
 #define PERSIST_STEPS   10   /* V/div steps per channel, as the stock cal */
 #define PERSIST_DMM_FN  11   /* DMM_FN_COUNT, asserted in persist.c */
@@ -35,6 +35,27 @@ struct persist_cal_dmm {
 	struct { int32_t offset_u; int32_t gain_ppm; } fn[PERSIST_DMM_FN];   /* offset in 1e-6 base units */
 } __packed;
 
+/* System menu settings. Zero bytes are the defaults, so an empty blob is valid. */
+struct persist_sys {
+	uint8_t backlight;       /* 1..10; 0 = 10 */
+	uint8_t dim;             /* 0 = never, 1..4 = 30/60/90/120 s */
+	uint8_t auto_off;        /* 0 = never, 1..4 = 5/10/20/30 min */
+	uint8_t key_sound_off;   /* 1 = key click off */
+} __packed;
+#define PERSIST_BACKLIGHT_MAX 10
+
+/* Last scope setup, written by the scope screen through persist_scope_set(). */
+struct persist_scope_settings {
+	uint8_t valid;           /* 0 = never saved: keep the caller's defaults */
+	uint8_t tb;              /* a2k_tb_ns index */
+	uint8_t trig_level;      /* ADC code */
+	uint8_t trig_edge;       /* FPGA_EDGE_* */
+	uint8_t trig_mode;       /* caller-defined (auto / normal / single) */
+	uint8_t trig_src;        /* caller-defined */
+	int16_t hpos;            /* caller-defined horizontal position */
+	uint8_t spare[4];
+} __packed;
+
 /* mv_per_div == 0: channel not set. */
 struct persist_settings {
 	uint8_t  ver;
@@ -44,6 +65,8 @@ struct persist_settings {
 	uint32_t awg_hz;
 	uint8_t  boot_to;                      /* PERSIST_BOOT_*; 0 = default */
 	uint8_t  last_mode;                    /* PERSIST_MODE_*: screen in use at the last change */
+	struct persist_sys sys;
+	struct persist_scope_settings scope;
 } __packed;
 
 /* boot_to: which screen follows the splash (awto-2000#255). Zero is the default. */
@@ -72,6 +95,33 @@ void persist_arm(void);
 
 /* Setting changed: save ~5 s after the last call. Ignored until armed. */
 void persist_settings_touch(void);
+
+/* System settings: the live copy (read often, do not cache); set saves ~5 s later. */
+const struct persist_sys *persist_sys_get(void);
+void persist_sys_set(const struct persist_sys *s);
+/* Backlight level 1..10 with the zero default applied. */
+static inline uint8_t persist_sys_backlight(const struct persist_sys *s)
+{
+	return s->backlight ? s->backlight : PERSIST_BACKLIGHT_MAX;
+}
+/* Seconds for the dim / auto-off index; 0 = never. */
+static inline uint32_t persist_sys_dim_s(const struct persist_sys *s)
+{
+	return s->dim ? 30u * s->dim : 0;
+}
+static inline uint32_t persist_sys_off_s(const struct persist_sys *s)
+{
+	static const uint8_t min[] = { 0, 5, 10, 20, 30 };
+
+	return s->auto_off < sizeof(min) ? 60u * min[s->auto_off] : 0;
+}
+
+/* Scope setup (timebase, trigger): false = nothing saved yet. set() marks it valid, saved ~5 s later. */
+bool persist_scope_get(struct persist_scope_settings *out);
+void persist_scope_set(const struct persist_scope_settings *in);
+
+/* Stock DMM mA factor (UFM 0x2e4): DC or AC; 1.0 when absent or not enabled. */
+float persist_dmm_ma_factor(bool ac);
 
 #if defined(CONFIG_AW2_UFM)
 uint8_t persist_boot_get(void);

@@ -43,6 +43,7 @@ target_sources(app PRIVATE
     src/screens/screen_auto_apply.c
     src/auto_presets.c
     src/screens/screen_cal.c
+    src/screens/ui_overlay.c
     src/remote/scpi_port.c
     src/remote/scpi_cmds.c
     src/remote/scpi_dmm.c
@@ -56,6 +57,15 @@ target_sources_ifdef(CONFIG_AW2_FONT_565 app PRIVATE src/screens/screen_fonts.c 
 if(CONFIG_AW2_KEY_TEST AND CONFIG_AW2_STOCK_FPGA)
     target_sources(app PRIVATE src/screens/screen_relaytest.c)
 endif()
+
+# Firmware id shown in System info: short commit + build date
+execute_process(COMMAND git -C ${CMAKE_CURRENT_SOURCE_DIR} describe --always --dirty
+    OUTPUT_VARIABLE AW2_GIT OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+string(TIMESTAMP AW2_BUILD_DATE "%Y-%m-%d" UTC)
+if(NOT AW2_GIT)
+  set(AW2_GIT "nogit")
+endif()
+target_compile_definitions(app PRIVATE AW2_FW_STR="${AW2_GIT} ${AW2_BUILD_DATE}")
 
 # SCPI parser, vendored (third_party/scpi-parser/README.md). USE_FULL_ERROR_LIST: SYST:ERR? text.
 set(SCPI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/scpi-parser/libscpi)

@@ -14,6 +14,7 @@
 #include "screens/screen_combined.h"
 #include "a2k_board/persist.h"
 #include "screens/screen_menu.h"
+#include "screens/ui_overlay.h"
 #if defined(CONFIG_AW2_KEY_TEST) && defined(CONFIG_AW2_STOCK_FPGA)
 #include "screens/screen_relaytest.h"
 #endif
@@ -35,8 +36,8 @@ static void go(const a2k_screen_ops_t *ops)
 
 /* App-wide keys, before the top screen sees them. Only one screen's objects live at a time.
  * Mode keys (Head/Scope/DMM/AWG/Menu) work in every build. Diag builds add, on the Menu screen:
- * F1 key-test grid, F2 register page, F3 relay test, F4 bench log (home). Those pages get every
- * key and return to the menu/home by themselves; bench commands post DIAG_KEY_SHOW for the log. */
+ * F2 key-test grid, F3 register page, F4 relay test; the bench log is System info (F1 stays Vehicle diagnosis). Those pages get every
+ * key and return by themselves; bench commands post DIAG_KEY_SHOW for the log. */
 static bool app_key(uint8_t key)
 {
 #if defined(CONFIG_AW2_KEY_TEST)
@@ -55,10 +56,9 @@ static bool app_key(uint8_t key)
 	}
 	if (top == &screen_menu_ops || top == &screen_home_ops) {
 		switch (key) {
-		case KEY_F1: go(&screen_boot_ops); return true;
-		case KEY_F2: go(&screen_diagpage_ops); return true;
-		case KEY_F3: go(&screen_relaytest_ops); return true;
-		case KEY_F4: go(&screen_home_ops); return true;
+		case KEY_F2: go(&screen_boot_ops); return true;
+		case KEY_F3: go(&screen_diagpage_ops); return true;
+		case KEY_F4: go(&screen_relaytest_ops); return true;
 		default: break;
 		}
 	}
@@ -96,6 +96,7 @@ int main(void)
 #endif
 	a2k_lvgl_task_init();
 	a2k_screen_mgr_init();
+	ui_overlay_init();
 	a2k_screen_set_key_filter(app_key);
 	a2k_screen_push(&screen_splash_ops, NULL);
 	LOG_INF("init complete — entering supervisor");

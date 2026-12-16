@@ -8,6 +8,7 @@
 #include "a2k_board/fpga.h"
 #include "a2k_board/dmm.h"
 #include "a2k_board/awg.h"
+#include "a2k_board/backlight.h"
 #include "a2k/dsp/cal.h"
 
 LOG_MODULE_REGISTER(a2k_persist, LOG_LEVEL_INF);
@@ -18,6 +19,7 @@ LOG_MODULE_REGISTER(a2k_persist, LOG_LEVEL_INF);
 BUILD_ASSERT(PERSIST_DMM_FN == DMM_FN_COUNT);
 BUILD_ASSERT(sizeof(struct persist_cal_scope) <= UFM_MAX_BLOB);
 BUILD_ASSERT(sizeof(struct persist_cal_dmm) <= UFM_MAX_BLOB);
+BUILD_ASSERT(sizeof(struct persist_settings) <= UFM_MAX_BLOB);
 
 static struct persist_cal_scope s_scope;
 static struct persist_cal_awg   s_awg;
@@ -29,6 +31,9 @@ static uint8_t  s_have;                    /* bit per ufm_id: a record exists */
 static bool     s_armed, s_pending;
 static int64_t  s_deadline;
 static uint8_t  s_boot_to, s_last_mode;   /* live copies of the settings fields */
+static struct persist_sys s_sys;
+static struct persist_scope_settings s_scope_set;
+static float s_ma_factor[2] = { 1.0f, 1.0f };   /* stock DC, AC mA */
 
 static int load_blob(uint8_t id, uint8_t ver, void *dst, size_t len)
 {
@@ -55,7 +60,9 @@ static void collect(struct persist_settings *s)
 	s->dmm_func = dmm_func_get();
 	s->boot_to = s_boot_to;
 	s->last_mode = s_last_mode;
-	#ifdef CONFIG_AW2_AWG
+	s->sys = s_sys;
+	s->scope = s_scope_set;
+#ifdef CONFIG_AW2_AWG
 	s->awg_hz = awg_freq_get();
 #endif
 	for (unsigned int ch = 0; ch < 2; ch++) {
@@ -126,6 +133,38 @@ bool persist_stock_awg_cal(float *cal, float *trim)
 	return true;
 }
 
+/* Stock DMM current block: UFM 0x2e4 {u32 dcma_en, f32 dcma, u32 acma_en, f32 acma}, valid flag 0x2f6. */
+#define STOCK_DMM_OFS  0x2E4
+#define STOCK_DMM_FLAG 0x2F6
+#define MA_FACTOR_MIN  0.5f
+#define MA_FACTOR_MAX  2.0f
+
+static void stock_dmm_load(void)
+{
+	uint8_t pg[2 * UFM_PAGE_BYTES];
+
+	if (ufm_read(STOCK_DMM_OFS / UFM_PAGE_BYTES, 2, pg)) {
+		return;
+	}
+	const uint8_t *b = &pg[STOCK_DMM_OFS % UFM_PAGE_BYTES];
+
+	if (pg[STOCK_DMM_FLAG - STOCK_DMM_OFS / UFM_PAGE_BYTES * UFM_PAGE_BYTES] != 1) {
+		return;
+	}
+	for (int i = 0; i < 2; i++) {
+		uint32_t en;
+		float f;
+
+		memcpy(&en, b + 8 * i, 4);
+		memcpy(&f, b + 8 * i + 4, 4);
+		if (en == 1 && f >= MA_FACTOR_MIN && f <= MA_FACTOR_MAX) {   /* also rejects NaN */
+			s_ma_factor[i] = f;
+		}
+	}
+}
+
+float persist_dmm_ma_factor(bool ac) { return s_ma_factor[ac ? 1 : 0]; }
+
 const struct a2k_cal *persist_stock_cal(void)
 {
 	return s_stock_ok ? &s_stock : NULL;
@@ -148,6 +187,7 @@ int persist_init(void)
 	load_blob(UFM_ID_CAL_DMM, PERSIST_VER_DMM, &s_dmm, sizeof(s_dmm));
 	load_blob(UFM_ID_SETTINGS, PERSIST_VER_SET, &s_saved, sizeof(s_saved));
 	s_stock_ok = stock_cal_load();
+	stock_dmm_load();
 	LOG_INF("persist: %u records, free page %u, have 0x%02x, stock cal %s", st.records,
 		st.free_page, s_have, s_stock_ok ? "ok" : "absent");
 	return 0;
@@ -160,6 +200,9 @@ void persist_apply_settings(void)
 	}
 	s_boot_to = s_saved.boot_to;
 	s_last_mode = s_saved.last_mode;
+	s_sys = s_saved.sys;
+	s_scope_set = s_saved.scope;
+	backlight_set_level(persist_sys_backlight(&s_sys));
 	for (unsigned int ch = 0; ch < 2; ch++) {
 		struct fpga_afe a = {
 			.mv_per_div = s_saved.afe_mv[ch],
@@ -193,6 +236,33 @@ void persist_settings_touch(void)
 	if (s_armed) {
 		s_deadline = k_uptime_get() + SAVE_DELAY_MS;
 		s_pending = true;
+	}
+}
+
+const struct persist_sys *persist_sys_get(void) { return &s_sys; }
+
+void persist_sys_set(const struct persist_sys *s)
+{
+	if (memcmp(s, &s_sys, sizeof(s_sys))) {
+		s_sys = *s;
+		persist_settings_touch();
+	}
+}
+
+bool persist_scope_get(struct persist_scope_settings *out)
+{
+	*out = s_scope_set;
+	return s_scope_set.valid == 1;
+}
+
+void persist_scope_set(const struct persist_scope_settings *in)
+{
+	struct persist_scope_settings n = *in;
+
+	n.valid = 1;
+	if (memcmp(&n, &s_scope_set, sizeof(n))) {
+		s_scope_set = n;
+		persist_settings_touch();
 	}
 }
 

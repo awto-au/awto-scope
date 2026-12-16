@@ -1,9 +1,10 @@
-/* Home: one-page summary of every input/output. Diag builds add pin/FPGA annunciators
- * (GPIOx_IDR, valid in any pin mode but analog; roles per awto-2000#238) and the bench log.
- * "--" = source not wired up yet (awto-2000#239). */
+/* System info (Menu > System info): one page of identity and live state. Diag builds add
+ * pin/FPGA annunciators (GPIOx_IDR, valid in any pin mode but analog; roles per awto-2000#238)
+ * and the bench log. "--" = no data. */
 #include "screens/screen_home.h"
 #include "a2k/ui/screen_mgr.h"
 #include "a2k_board/battery.h"
+#include "a2k_board/power.h"
 #include "a2k_board/dmm.h"
 #include "a2k_board/fpga.h"
 #include "a2k_board/unit_id.h"
@@ -23,10 +24,13 @@
 
 #define REFRESH_MS 500   /* readable update rate; values change slower than this */
 
-enum { R_DMM, R_CH, R_AWG, R_PWR, R_FPGA, R_FW, R_CAL, R_MCU, N_ROWS };
+enum { R_MODEL, R_SN, R_UID, R_FW, R_FPGA, R_DMM, R_CH, R_AWG, R_PWR, R_MCU, N_ROWS };
 static const char *const s_row_name[N_ROWS] = {
-	"DMM", "CH1/CH2", "AWG", "Battery", "FPGA", "Firmware", "Cal/SN", "MCU",
+	"Model", "Serial", "MCU UID", "Firmware", "FPGA", "DMM", "CH1/CH2", "AWG", "Battery", "MCU",
 };
+#ifndef AW2_FW_STR
+#define AW2_FW_STR "unknown"
+#endif
 static uint8_t s_ident[8];
 static int s_ident_rc = -ENODATA;
 #define VAL_LEN 40
@@ -171,28 +175,62 @@ static void diag_refresh(void)
 }
 #endif /* CONFIG_AW2_KEY_TEST */
 
+static void fmt_mv(char *b, size_t n, unsigned int mv)
+{
+	if (mv >= 1000) {
+		snprintf(b, n, "%uV", mv / 1000);
+	} else {
+		snprintf(b, n, "%umV", mv);
+	}
+}
+
+static void fill_channels(char *out, size_t n)
+{
+	char part[2][14] = { "--", "--" };
+
+	for (unsigned int ch = 0; ch < 2; ch++) {
+		struct fpga_afe a;
+
+		if (fpga_afe_get(ch, &a) == 0 && a.mv_per_div) {
+			char v[8];
+
+			fmt_mv(v, sizeof(v), a.mv_per_div);
+			snprintf(part[ch], sizeof(part[ch]), "%s %s", v, a.dc ? "DC" : "AC");
+		}
+	}
+	snprintf(out, n, "%s / %s", part[0], part[1]);
+}
+
 static void fill_values(void)
 {
 	struct dmm_reading r;
 	uint32_t seq;
 	char dmm[24];
 
+	snprintf(s_val[R_MODEL], VAL_LEN, "%s", unit_id_model());
+	snprintf(s_val[R_SN], VAL_LEN, "%.30s", unit_id_serial_valid() ? unit_id_hantek_serial() : "--");
+	const uint8_t *u = unit_id_uid();
+
+	snprintf(s_val[R_UID], VAL_LEN, "%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x", u[0], u[1],
+		 u[2], u[3], u[4], u[5], u[6], u[7], u[8], u[9], u[10], u[11]);
 	if (dmm_reading_get(&r, &seq) == 0) {
 		dmm_reading_text(&r, dmm, sizeof(dmm));
 		snprintf(s_val[R_DMM], VAL_LEN, "%s", dmm);
 	} else {
 		snprintf(s_val[R_DMM], VAL_LEN, "-- (no meter frames)");
 	}
-	snprintf(s_val[R_CH], VAL_LEN, "-- / --");
-	snprintf(s_val[R_AWG], VAL_LEN, "--");
+	fill_channels(s_val[R_CH], VAL_LEN);
+	snprintf(s_val[R_AWG], VAL_LEN, "%s", unit_id_awg_present() > 0 ? "fitted" : "--");
 	struct battery_info bi = { 0 };
 	int brc = -ENOTSUP;
 #if defined(CONFIG_AW2_BATTERY)
 	brc = battery_sample(&bi);
 #endif
-	char usb[16];
+	const struct power_state *ps = power_state();
+	char usb[24];
 
-	snprintf(usb, sizeof(usb), "%s", bi.charging ? "USB chg" : bi.vbus ? "USB" : "bat");
+	snprintf(usb, sizeof(usb), "%s %u/%d", bi.charging ? "USB chg" : bi.vbus ? "USB full" : "bat",
+		 ps->level, POWER_LEVELS);
 	if (brc == 0) {
 		snprintf(s_val[R_PWR], VAL_LEN, "%d.%02d V  %s", bi.bat_mv / 1000, bi.bat_mv % 1000 / 10, usb);
 	} else {
@@ -200,12 +238,10 @@ static void fill_values(void)
 	}
 	if (s_ident_rc == 0 && s_ident[6]) {
 		snprintf(s_val[R_FPGA], VAL_LEN, "Hantek V%02u (stock)", s_ident[6]);
-	} else
-	{
+	} else {
 		snprintf(s_val[R_FPGA], VAL_LEN, "%s", fpga_status()->ok ? "aw2_gateware" : "no aw2_gateware");
 	}
-	snprintf(s_val[R_FW], VAL_LEN, "aw2 %s", __DATE__);
-	snprintf(s_val[R_CAL], VAL_LEN, "--");
+	snprintf(s_val[R_FW], VAL_LEN, "aw2 %s", AW2_FW_STR);
 	uint32_t s = k_uptime_seconds();
 
 	if (brc == 0) {

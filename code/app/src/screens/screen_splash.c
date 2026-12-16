@@ -41,7 +41,7 @@ static lv_obj_t *mark_part(lv_obj_t *parent, int x, int y, int w, int h, int bor
 #define HOLD_MS    1200   /* logo on screen; a look, not a wait for hardware */
 #define FADE_MS     400
 #define FADE_STEP    20   /* backlight step period: 50 Hz looks smooth */
-#define BL_ON_PCT   100   /* backlight_init default */
+#define BL_ON_PCT   backlight_level_pct()   /* user level from the Menu */
 
 static lv_obj_t *s_scr;
 

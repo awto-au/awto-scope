@@ -16,6 +16,7 @@ static const uint16_t s_pat[][6] = {
 	[BZ_NO]     = { 300 },
 	[BZ_DONE]   = { 80, 60, 80, 60, 250 },
 	[BZ_ERROR]  = { 150, 80, 150, 80, 150 },
+	[BZ_KEY]    = { 20 },   /* key click: audible, 60 cycles at 3030 Hz */
 };
 static uint16_t s_buf[2 * MAX_BEEPS];
 static const uint16_t *s_p;

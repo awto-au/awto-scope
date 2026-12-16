@@ -7,11 +7,15 @@
 #include <zephyr/logging/log.h>
 #include <stdlib.h>
 #include "a2k_board/drv.h"
+#include "a2k_board/backlight.h"
 
 LOG_MODULE_REGISTER(a2k_backlight, LOG_LEVEL_INF);
 
 static const struct pwm_dt_spec s_bl = PWM_DT_SPEC_GET(DT_ALIAS(backlight));
 static a2k_drv_t s_status = { .name = "backlight" };
+
+static uint8_t s_level_pct = 100;
+static bool s_dimmed;
 
 void backlight_set_percent(uint8_t pct)
 {
@@ -19,6 +23,26 @@ void backlight_set_percent(uint8_t pct)
 	uint32_t pulse  = (pct == 0) ? 0 : (period / 100 * pct);
 	pwm_set_dt(&s_bl, period, pulse);
 }
+
+void backlight_set_level(uint8_t level)
+{
+	s_level_pct = 100 / BACKLIGHT_LEVEL_MAX * CLAMP(level, 1, BACKLIGHT_LEVEL_MAX);
+	if (s_status.ok && !s_dimmed) {
+		backlight_set_percent(s_level_pct);
+	}
+}
+
+uint8_t backlight_level_pct(void) { return s_level_pct; }
+
+void backlight_dim(bool dim)
+{
+	if (dim != s_dimmed) {
+		s_dimmed = dim;
+		backlight_set_percent(dim ? MIN(BACKLIGHT_DIM_PCT, s_level_pct) : s_level_pct);
+	}
+}
+
+void backlight_off(void) { backlight_set_percent(0); }
 
 int backlight_init(void)
 {

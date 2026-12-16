@@ -16,9 +16,9 @@
 #include "a2k_board/awg.h"
 #include "a2k_board/keypad.h"
 #include "a2k_board/diag_log.h"
-#if defined(CONFIG_AW2_UFM)
+#include "a2k_board/power.h"
+#include "a2k_board/buzzer.h"
 #include "a2k_board/persist.h"
-#endif
 #if defined(CONFIG_AW2_LCD)
 #include "a2k/zephyr/lvgl_task.h"
 #include "a2k/ui/screen_mgr.h"
@@ -193,6 +193,12 @@ void supervisor_run(void)
                 } else {
                     LOG_INF("key %2u", msg.arg);
                 }
+                if (msg.arg < DIAG_KEY_SHOW) {
+                    power_activity();
+                    if (!persist_sys_get()->key_sound_off) {
+                        buzzer_play(BZ_KEY);
+                    }
+                }
 #if defined(CONFIG_AW2_LCD)
                 a2k_screen_key((uint8_t)msg.arg);
 #endif
@@ -201,7 +207,8 @@ void supervisor_run(void)
                 LOG_DBG("supervisor: capture done");
                 break;
             case MSG_BATTERY_LOW:
-                LOG_WRN("supervisor: battery low");
+                LOG_WRN("supervisor: battery low %u mV", msg.arg);
+                power_shutdown_begin(POWER_WHY_LOW);
 #if defined(CONFIG_AW2_USB_DIAG)
                 usb_diag_printf("supervisor", "WRN", "battery low");
 #endif
@@ -223,6 +230,7 @@ void supervisor_run(void)
 #if defined(CONFIG_AW2_UFM)
         persist_poll();   /* <= 10 ms cadence from the msgq timeout above */
 #endif
+        power_poll();
 #if defined(CONFIG_AW2_LCD)
         a2k_lvgl_tick(10);
         a2k_lvgl_run();
