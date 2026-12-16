@@ -31,6 +31,44 @@ config AW2_FPU_TIMEOUT_CYCLES
       Waits for FPU_ISTS.DONE; on expiry the op returns -ETIMEDOUT and logs op, limit, elapsed.
       1.25 x the worst `fpu bench` poll at FPUPSC /1 (awto-2000#284); re-bench if FPUPSC /2.
 
+config AW2_FPU_AEABI
+    bool "Route float add/sub/mul/div and int->float through the FPU accelerator (strong __aeabi_* overrides)"
+    depends on AW2_FPU
+    help
+      Float to int (__aeabi_f2iz) stays soft: the accelerator rounds to nearest (awto-2000#284).
+      Enable only after `fpu ieee` shows bit-exact agreement in the chosen read mode.
+
+if AW2_FPU_AEABI
+
+choice AW2_FPU_AEABI_READ
+    prompt "FPO read timing for the overrides"
+    default AW2_FPU_AEABI_READ_POLL
+
+config AW2_FPU_AEABI_READ_POLL
+    bool "Poll ISTS.DONE (bounded)"
+
+config AW2_FPU_AEABI_READ_NOP
+    bool "Fixed NOP count, no poll"
+
+config AW2_FPU_AEABI_READ_IMM
+    bool "Read FPO immediately"
+
+endchoice
+
+config AW2_FPU_AEABI_NOPS
+    int "NOPs before reading FPO (READ_NOP mode)"
+    default 3
+    range 0 8
+
+config AW2_FPU_AEABI_DIV_POLL
+    bool "Division always polls DONE, whatever the read mode"
+    default y
+
+config AW2_FPU_AEABI_MULDIV_ONLY
+    bool "Override only mul and div; add/sub/int->float stay libgcc"
+
+endif # AW2_FPU_AEABI
+
 config AW2_LEDS
     bool "Front-panel LEDs: power green, Run/Pause green/red"
     depends on GPIO

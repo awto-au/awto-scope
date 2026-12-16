@@ -1,12 +1,14 @@
 /* Driver for the APM32F103xDxE FPU accelerator at 0x40024000 (UM ch.30, p.449-455). awto-2000#284 */
 #include <zephyr/kernel.h>
 #include <zephyr/irq.h>
+#include <zephyr/init.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/drivers/clock_control.h>
 #include <zephyr/drivers/clock_control/stm32_clock_control.h>
 #include <soc.h>
 #include <errno.h>
 #include "a2k_board/fpu.h"
+#include "a2k_board/fpu_lean.h"
 
 LOG_MODULE_REGISTER(a2k_fpu, LOG_LEVEL_INF);
 
@@ -29,7 +31,11 @@ struct fpu_regs {
 
 static const struct stm32_pclken fpu_pclken = STM32_CLOCK_INFO(0, FPU_NODE);
 
-static bool s_ready, s_dwt;
+bool a2k_fpu_ready;
+uint32_t a2k_fpu_lean_expiries;
+uint8_t a2k_fpu_rmode = A2K_FPU_RM_POLL, a2k_fpu_nops = 3;
+static bool s_dwt;
+#define s_ready a2k_fpu_ready
 static int s_nlen_adj, s_clear_mode;
 static uint32_t s_timeouts;
 
@@ -71,6 +77,26 @@ static int fpu_init(void)
 	s_ready = true;
 	return 0;
 }
+
+void a2k_fpu_lean_enable(void)
+{
+	SET_BIT(RCC->AHBENR, 1U << 3);   /* FPUEN, as a2k_fpu_info reads it */
+	if (IS_ENABLED(CONFIG_AW2_FPU_CLK_DIV2)) {
+		SET_BIT(RCC->CFGR, RCM_CFG_FPUPSC);
+	} else {
+		CLEAR_BIT(RCC->CFGR, RCM_CFG_FPUPSC);
+	}
+}
+
+#ifdef CONFIG_AW2_FPU_AEABI
+/* After the RCC driver (CLOCK_CONTROL_INIT_PRIORITY); earlier float ops enable the clock themselves. */
+static int fpu_sysinit(void)
+{
+	return fpu_init();
+}
+SYS_INIT(fpu_sysinit, PRE_KERNEL_1, 40);
+BUILD_ASSERT(CONFIG_CLOCK_CONTROL_INIT_PRIORITY < 40, "FPU init must follow the clock driver");
+#endif
 
 /* The manual does not say how DONE and the flags clear: try write-0, then write-1. */
 static int clear_ists(void)
@@ -221,5 +247,6 @@ int a2k_fpu_info(struct a2k_fpu_info *i)
 	i->nlen_adj = s_nlen_adj;
 	i->timeout_cyc = CONFIG_AW2_FPU_TIMEOUT_CYCLES;
 	i->timeouts = s_timeouts;
+	i->lean_expiries = a2k_fpu_lean_expiries;
 	return 0;
 }

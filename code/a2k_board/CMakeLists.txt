@@ -1,7 +1,21 @@
 zephyr_library()
 zephyr_library_sources_ifdef(CONFIG_AW2_BACKLIGHT  src/backlight.c)
 zephyr_library_sources_ifdef(CONFIG_AW2_BUZZER     src/buzzer.c)
-zephyr_library_sources_ifdef(CONFIG_AW2_FPU       src/a2k_fpu.c src/fpu_shell.c)
+zephyr_library_sources_ifdef(CONFIG_AW2_FPU       src/a2k_fpu.c src/fpu_shell.c src/fpu_ieee.c)
+if(CONFIG_AW2_FPU_AEABI)
+  zephyr_library_sources(src/a2k_fpu_aeabi.c)
+  # libcalls emitted at LTO codegen are invisible to the plugin: keep the definitions in a plain object
+  set_source_files_properties(src/a2k_fpu_aeabi.c PROPERTIES COMPILE_OPTIONS -fno-lto)
+  set(_aeabi_syms __aeabi_fmul __aeabi_fdiv __mulsf3 __divsf3)
+  if(NOT CONFIG_AW2_FPU_AEABI_MULDIV_ONLY)
+    list(APPEND _aeabi_syms __aeabi_fadd __aeabi_fsub __aeabi_frsub __aeabi_i2f __aeabi_ui2f __aeabi_l2f
+         __aeabi_ul2f __addsf3 __subsf3 __floatsisf __floatunsisf __floatdisf __floatundisf)
+  endif()
+  # -u pulls our archive member before libgcc even when no IR object references the symbol
+  foreach(_s ${_aeabi_syms})
+    zephyr_ld_options(-Wl,-u,${_s})
+  endforeach()
+endif()
 zephyr_library_sources_ifdef(CONFIG_AW2_LEDS       src/leds.c)
 zephyr_library_sources_ifdef(CONFIG_AW2_LCD        src/lcd_panel.c src/lcd_xfer.c src/lcd_shell.c)
 zephyr_library_sources_ifdef(CONFIG_AW2_FPGA       src/fpga.c src/fpga_frame.c src/fpga_afe.c src/fpga_shell.c src/spi1_shell.c)

@@ -480,6 +480,7 @@ static int cmd_info(const struct shell *sh, size_t argc, char **argv)
 	}
 	shell_print(sh, "FPUEN %u, FPUPSC %s, timer %s, timeout %u cy (expiries %u)", i.clk_on, i.psc_div2 ? "/2" : "/1",
 		    i.dwt ? "DWT" : "kernel", i.timeout_cyc, i.timeouts);
+	shell_print(sh, "lean poll expiries %u", i.lean_expiries);
 	shell_print(sh, "ISTS clear mode %d (0 untried, 1 write-0, 2 write-1, -1 stuck), nLEN adj %d", i.ists_clear_mode,
 		    i.nlen_adj);
 	return 0;
@@ -492,6 +493,8 @@ static int cmd_nlen(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+int a2k_fpu_ieee_cmd(const struct shell *sh, size_t argc, char **argv);
+
 SHELL_STATIC_SUBCMD_SET_CREATE(sub_fpu,
 	SHELL_CMD_ARG(info, NULL, "clock, timer, flag-clear mode", cmd_info, 1, 0),
 	SHELL_CMD_ARG(nlen, NULL, "<adj>: vector nLEN = n - 1 + adj (default 0)", cmd_nlen, 2, 0),
@@ -499,5 +502,7 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sub_fpu,
 		"<sin|cos|tan|asin|acos|atan|invsqrt|div|atan2|cmp|mac|i2fp|fp2i|sum|sumsq|sub|prdct|dot> <args>",
 		cmd_op, 3, 30),
 	SHELL_CMD_ARG(bench, NULL, "[op-prefix]: accelerator vs soft-float cycles and error", cmd_bench, 1, 1),
+	SHELL_CMD_ARG(ieee, NULL, "[n]: lean add/sub/mul/div/i2f vs libgcc, bit-exact check + cycles (AW2_FPU_AEABI off)",
+		      a2k_fpu_ieee_cmd, 1, 1),
 	SHELL_SUBCMD_SET_END);
 SHELL_CMD_REGISTER(fpu, &sub_fpu, "APM32 FPU accelerator", NULL);

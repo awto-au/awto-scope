@@ -60,6 +60,7 @@ struct a2k_fpu_info {
 	int nlen_adj;
 	uint32_t timeout_cyc;
 	uint32_t timeouts;     /* expiries since boot */
+	uint32_t lean_expiries; /* lean-path DONE poll expiries, fpu_lean.h */
 };
 int a2k_fpu_info(struct a2k_fpu_info *i);
 
