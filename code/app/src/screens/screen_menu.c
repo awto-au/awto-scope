@@ -2,6 +2,7 @@
  * Keys: ENTER/LEFT/RIGHT/UP/DOWN toggle the value; mode keys and HEAD leave (app_key). */
 #include "screens/screen_menu.h"
 #include "screens/keys.h"
+#include "screens/screen_auto.h"
 #include "a2k/ui/screen_mgr.h"
 #include "a2k_board/persist.h"
 #include <lvgl.h>
@@ -39,7 +40,7 @@ void screen_menu_enter(void *ctx)
 
 	lv_obj_t *h = lv_label_create(s_scr);
 
-	lv_label_set_text(h, "ENTER: change");
+	lv_label_set_text(h, "ENTER: change   F1: Vehicle diagnosis");
 	lv_obj_set_style_text_color(h, lv_color_make(0x60, 0x60, 0x60), LV_PART_MAIN);
 	lv_obj_align(h, LV_ALIGN_BOTTOM_MID, 0, -6);
 	lv_screen_load(s_scr);
@@ -58,6 +59,9 @@ void screen_menu_key(void *ctx, uint8_t key)
 {
 	ARG_UNUSED(ctx);
 	switch (key) {
+	case KEY_F1:
+		a2k_screen_set_root(&screen_auto_ops, NULL);
+		break;
 	case KEY_ENTER:
 	case KEY_LEFT:
 	case KEY_RIGHT:

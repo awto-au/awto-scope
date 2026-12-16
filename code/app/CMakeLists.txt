@@ -39,6 +39,9 @@ target_sources(app PRIVATE
     src/screens/grid_cell.c
     src/screens/screen_awg.c
     src/screens/screen_menu.c
+    src/screens/screen_auto.c
+    src/screens/screen_auto_apply.c
+    src/auto_presets.c
     src/screens/screen_cal.c
     src/remote/scpi_port.c
     src/remote/scpi_cmds.c

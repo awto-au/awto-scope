@@ -1,0 +1,170 @@
+/* Vehicle diagnosis: apply a preset through the public scope_acq / fpga API, plus bench shell `auto`.
+ * Gaps vs stock are recorded in adapt_pending(); WS-S setters replace them. */
+#include "screens/screen_auto.h"
+#include "scope_acq.h"
+#include "a2k/dsp/scale.h"
+#include "a2k_board/fpga.h"
+#include <zephyr/kernel.h>
+#include <zephyr/logging/log.h>
+#include <zephyr/shell/shell.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+LOG_MODULE_REGISTER(aw2_auto, LOG_LEVEL_INF);
+
+#define MAX_TB_NS 2000000u   /* a2k_tb_ns[] last step; 500 s/div needs WS-S */
+
+/* TODO(WS-S): probe scale (display V/div = input / probe), invert, hpos, auto sweep. None have
+ * setters yet; the front end still gets the probe-reduced range, so traces are right but labelled /probe. */
+static void adapt_pending(const struct auto_preset *p)
+{
+	if (p->probe1 != 1 || (p->c2_mv && p->probe2 != 1)) {
+		LOG_DBG("TODO WS-S probe %ux/%ux", p->probe1, p->probe2);
+	}
+	if (p->hpos_pct != 50) {
+		LOG_DBG("TODO WS-S hpos %u%%", p->hpos_pct);
+	}
+	if (p->flags & AUTO_F_AUTO) {
+		LOG_DBG("TODO WS-S auto sweep");
+	}
+}
+
+static uint16_t afe_mv(uint32_t shown_mv, uint8_t probe, bool *clipped)
+{
+	uint16_t mv = fpga_afe_vdiv_ceil(shown_mv / probe);
+
+	if (!mv) {
+		*clipped = true;
+		return 10000;   /* largest OEM range */
+	}
+	return mv;
+}
+
+int screen_auto_apply(uint16_t id, struct auto_result *r)
+{
+	struct auto_result local;
+
+	if (!r) {
+		r = &local;
+	}
+	*r = (struct auto_result){ 0 };
+	if (id >= auto_preset_count) {
+		return -EINVAL;
+	}
+	const struct auto_preset *p = &auto_presets[id];
+	struct fpga_afe a1 = { .mv_per_div = afe_mv(p->c1_mv, p->probe1, &r->range_clipped),
+			       .dc = !(p->flags & AUTO_F_AC1) };
+	int rc = fpga_afe_apply(0, &a1);
+
+	if (rc && !r->rc) {
+		r->rc = rc;
+	}
+	if (p->c2_mv) {
+		struct fpga_afe a2 = { .mv_per_div = afe_mv(p->c2_mv, p->probe2, &r->range_clipped),
+				       .dc = !(p->flags & AUTO_F_AC2) };
+
+		rc = fpga_afe_apply(1, &a2);
+		if (rc && !r->rc) {
+			r->rc = rc;
+		}
+	}
+
+	int tb = a2k_tb_ceil((double)p->tb_ns);
+
+	if (tb < 0) {
+		tb = a2k_tb_count - 1;
+		r->tb_clamped = true;
+	}
+	scope_acq_set_timebase((uint8_t)tb);
+	r->tb_ns = a2k_tb_ns[tb];
+
+	int32_t code = 128 + (int32_t)((int64_t)(p->trig_mv / p->probe1) * A2K_CODES_PER_DIV / a1.mv_per_div);
+
+	scope_acq_set_trigger((uint8_t)CLAMP(code, SCOPE_ACQ_LEVEL_MIN, SCOPE_ACQ_LEVEL_MAX),
+			      (p->flags & AUTO_F_FALL) ? FPGA_EDGE_FALLING : FPGA_EDGE_RISING);
+	adapt_pending(p);
+	LOG_INF("auto %u '%s': %u mV/div, tb %u ns, trig code %d rc %d", id, p->name, a1.mv_per_div,
+		r->tb_ns, (int)code, r->rc);
+	return r->rc;
+}
+
+void screen_auto_hint_text(uint16_t id, const struct auto_result *r, char *buf, size_t n)
+{
+	if (r && r->tb_clamped) {
+		snprintf(buf, n, "Slower timebase wanted; limit reached");
+	} else if (r && r->rc) {
+		snprintf(buf, n, "Front end error %d", r->rc);
+	} else {
+		snprintf(buf, n, "%s", auto_presets[id].hint);
+	}
+}
+
+#if defined(CONFIG_SHELL)
+static int cmd_list(const struct shell *sh, size_t argc, char **argv)
+{
+	ARG_UNUSED(argc);
+	ARG_UNUSED(argv);
+	for (unsigned int g = 0; g < auto_group_count; g++) {
+		shell_print(sh, "%s", auto_groups[g].name);
+		for (unsigned int i = 0; i < auto_groups[g].count; i++) {
+			shell_print(sh, "  %2u %s", auto_groups[g].first + i,
+				    auto_presets[auto_groups[g].first + i].name);
+		}
+	}
+	return 0;
+}
+
+static int parse_id(const struct shell *sh, char *s, unsigned long *id)
+{
+	char *end;
+
+	*id = strtoul(s, &end, 10);
+	if (*end || *id >= auto_preset_count) {
+		shell_error(sh, "id 0..%u", auto_preset_count - 1);
+		return -EINVAL;
+	}
+	return 0;
+}
+
+static int cmd_info(const struct shell *sh, size_t argc, char **argv)
+{
+	unsigned long id;
+
+	ARG_UNUSED(argc);
+	if (parse_id(sh, argv[1], &id)) {
+		return -EINVAL;
+	}
+	const struct auto_preset *p = &auto_presets[id];
+
+	shell_print(sh, "%s | %s", p->name, p->hint);
+	shell_print(sh, "CH1 %u mV/div %u:1, CH2 %u mV/div %u:1, %u ns/div, trig %d mV flags 0x%x hpos %u%%",
+		    p->c1_mv, p->probe1, p->c2_mv, p->probe2, p->tb_ns, (int)p->trig_mv, p->flags,
+		    p->hpos_pct);
+	return 0;
+}
+
+static int cmd_apply(const struct shell *sh, size_t argc, char **argv)
+{
+	unsigned long id;
+	struct auto_result r;
+
+	ARG_UNUSED(argc);
+	if (parse_id(sh, argv[1], &id)) {
+		return -EINVAL;
+	}
+	int rc = screen_auto_apply((uint16_t)id, &r);
+
+	shell_print(sh, "applied %lu '%s': tb %u ns%s%s rc %d (press SCOPE to view)", id,
+		    auto_presets[id].name, r.tb_ns, r.tb_clamped ? " CLAMPED" : "",
+		    r.range_clipped ? " RANGE-CLIPPED" : "", rc);
+	return rc;
+}
+
+SHELL_STATIC_SUBCMD_SET_CREATE(sub_auto,
+	SHELL_CMD(list, NULL, "list presets by group", cmd_list),
+	SHELL_CMD_ARG(info, NULL, "info <id>: preset values", cmd_info, 2, 0),
+	SHELL_CMD_ARG(apply, NULL, "apply <id>: set front end, timebase, trigger (no screen change)",
+		      cmd_apply, 2, 0),
+	SHELL_SUBCMD_SET_END);
+SHELL_CMD_REGISTER(auto, &sub_auto, "Vehicle diagnosis presets", NULL);
+#endif
