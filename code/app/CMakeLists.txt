@@ -53,7 +53,9 @@ target_sources_ifdef(CONFIG_AW2_STOCK_FPGA app PRIVATE src/scope_acq_stock.c)
 target_sources_ifdef(CONFIG_AW2_KEY_TEST app PRIVATE src/screens/screen_boot.c src/screens/screen_diagpage.c)
 target_sources_ifdef(CONFIG_AW2_FONT_565 app PRIVATE src/screens/screen_fonts.c src/fonts/aw_rfont.c
     src/fonts/aw_fonts_gen.c src/fonts/aw_u28_565.c src/fonts/aw_b16_565.c)
-target_sources_ifdef(CONFIG_AW2_STOCK_FPGA app PRIVATE src/screens/screen_relaytest.c)
+if(CONFIG_AW2_KEY_TEST AND CONFIG_AW2_STOCK_FPGA)
+    target_sources(app PRIVATE src/screens/screen_relaytest.c)
+endif()
 
 # SCPI parser, vendored (third_party/scpi-parser/README.md). USE_FULL_ERROR_LIST: SYST:ERR? text.
 set(SCPI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/scpi-parser/libscpi)

@@ -14,7 +14,7 @@
 #include "screens/screen_combined.h"
 #include "a2k_board/persist.h"
 #include "screens/screen_menu.h"
-#if defined(CONFIG_AW2_STOCK_FPGA)
+#if defined(CONFIG_AW2_KEY_TEST) && defined(CONFIG_AW2_STOCK_FPGA)
 #include "screens/screen_relaytest.h"
 #endif
 #include "a2k_board/diag_log.h"
@@ -34,30 +34,36 @@ static void go(const a2k_screen_ops_t *ops)
 }
 
 /* App-wide keys, before the top screen sees them. Only one screen's objects live at a time.
- * Head = combined screen (diag: home), Scope/DMM/AWG/Menu = modes. Diag adds: home F1 -> key-test grid, home F2 -> register text page, home F3 / Menu / `relaytest` -> relay click test (F1/F2 there pick stock/aw2), which gets
- * every key (it is testing them) and returns home by itself; bench commands post
- * DIAG_KEY_SHOW to bring home (with its log) up on the UI thread. */
+ * Mode keys (Head/Scope/DMM/AWG/Menu) work in every build. Diag builds add, on the Menu screen:
+ * F1 key-test grid, F2 register page, F3 relay test, F4 bench log (home). Those pages get every
+ * key and return to the menu/home by themselves; bench commands post DIAG_KEY_SHOW for the log. */
 static bool app_key(uint8_t key)
 {
 #if defined(CONFIG_AW2_KEY_TEST)
+	const a2k_screen_ops_t *top = a2k_screen_top();
+
 	if (key == DIAG_KEY_SHOW) {
 		go(&screen_home_ops);
 		return true;
 	}
-	if (a2k_screen_top() == &screen_boot_ops) {
+	if (top == &screen_boot_ops
+#if defined(CONFIG_AW2_STOCK_FPGA)
+	    || top == &screen_relaytest_ops
+#endif
+	    ) {
 		return false;
 	}
-	if (a2k_screen_top() == &screen_home_ops && key == KEY_F1) {
-		go(&screen_boot_ops);
-		return true;
-	}
-	if (a2k_screen_top() == &screen_home_ops && key == KEY_F2) {
-		go(&screen_diagpage_ops);
-		return true;
+	if (top == &screen_menu_ops || top == &screen_home_ops) {
+		switch (key) {
+		case KEY_F1: go(&screen_boot_ops); return true;
+		case KEY_F2: go(&screen_diagpage_ops); return true;
+		case KEY_F3: go(&screen_relaytest_ops); return true;
+		case KEY_F4: go(&screen_home_ops); return true;
+		default: break;
+		}
 	}
 #if defined(CONFIG_AW2_STOCK_FPGA)
-	if (key == DIAG_KEY_RELAYTEST ||
-	    (a2k_screen_top() == &screen_home_ops && (key == KEY_F3 || key == KEY_MENU))) {
+	if (key == DIAG_KEY_RELAYTEST) {
 		go(&screen_relaytest_ops);
 		return true;
 	}
@@ -65,9 +71,6 @@ static bool app_key(uint8_t key)
 #endif
 	switch (key) {
 	case KEY_DMM:   go(&screen_dmm_ops); persist_last_mode_set(PERSIST_MODE_DMM); return true;
-#if defined(CONFIG_AW2_KEY_TEST)
-	case KEY_HEAD:  go(&screen_home_ops); return true;
-#else   /* scope/AWG need aw2_gateware; diag runs on the stock FPGA and has no combined screen */
 	case KEY_HEAD:  go(&screen_combined_ops); persist_last_mode_set(PERSIST_MODE_COMBINED); return true;
 	case KEY_SCOPE: go(&screen_waveform_ops); persist_last_mode_set(PERSIST_MODE_SCOPE); return true;
 	case KEY_AWG:   /* no AWG board: key inert (-1 = unknown, allowed) */
@@ -78,7 +81,6 @@ static bool app_key(uint8_t key)
 		persist_last_mode_set(PERSIST_MODE_AWG);
 		return true;
 	case KEY_MENU:  go(&screen_menu_ops); return true;
-#endif
 	default:        return false;
 	}
 }

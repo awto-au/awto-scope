@@ -45,12 +45,9 @@ static lv_obj_t *mark_part(lv_obj_t *parent, int x, int y, int w, int h, int bor
 
 static lv_obj_t *s_scr;
 
-/* Combined screen, or the last mode used (menu setting). Diag builds have only home. */
+/* Combined screen, or the last mode used (menu setting). */
 static const a2k_screen_ops_t *boot_screen(void)
 {
-#if defined(CONFIG_AW2_KEY_TEST)
-	return &screen_home_ops;
-#else
 	if (persist_boot_get() == PERSIST_BOOT_LAST) {
 		switch (persist_last_mode_get()) {
 		case PERSIST_MODE_SCOPE: return &screen_waveform_ops;
@@ -65,7 +62,6 @@ static const a2k_screen_ops_t *boot_screen(void)
 		}
 	}
 	return &screen_combined_ops;
-#endif
 }
 
 /* Renode builds have no backlight PWM: the fade is a no-op there. */

@@ -14,8 +14,10 @@
 #include <zephyr/kernel.h>
 #include <zephyr/sys/util.h>
 #include <lvgl.h>
-#if defined(CONFIG_AW2_STOCK_FPGA)
+#if defined(CONFIG_AW2_KEY_TEST)
 #include "a2k_board/diag_log.h"
+#endif
+#if defined(CONFIG_AW2_STOCK_FPGA)
 #include "a2k_board/stock_fpga.h"
 #endif
 
@@ -25,13 +27,15 @@ enum { R_DMM, R_CH, R_AWG, R_PWR, R_FPGA, R_FW, R_CAL, R_MCU, N_ROWS };
 static const char *const s_row_name[N_ROWS] = {
 	"DMM", "CH1/CH2", "AWG", "Battery", "FPGA", "Firmware", "Cal/SN", "MCU",
 };
+static uint8_t s_ident[8];
+static int s_ident_rc = -ENODATA;
 #define VAL_LEN 40
 static char (*s_val)[VAL_LEN];   /* heap-allocated while the screen is open */
 static lv_obj_t *s_scr, *s_vlbl[N_ROWS];
 static int64_t s_next;
 
 /* Diag: aw_s12 rows and log; negative line_space packs its line to 13 px */
-#if defined(CONFIG_AW2_STOCK_FPGA)
+#if defined(CONFIG_AW2_KEY_TEST)
 #define ROW_FONT (&aw_s12)
 #define VAL_X    64
 #define ROW_H    13
@@ -42,7 +46,7 @@ static int64_t s_next;
 #define ROW_H    17
 #endif
 
-#if defined(CONFIG_AW2_STOCK_FPGA)
+#if defined(CONFIG_AW2_KEY_TEST)
 #define GPIO_IDR(port) (*(volatile uint32_t *)(0x40010808u + 0x400u * (port)))
 enum { PA, PB, PC, PD, PE };
 static const struct {
@@ -70,8 +74,6 @@ static char s_fpga_tag[12];
 static char *s_text;   /* heap-allocated while the screen is open */
 static uint32_t s_seq;
 static int s_log_lines;   /* lines that fit under the summary */
-static uint8_t s_ident[8];
-static int s_ident_rc = -ENODATA;
 
 static void styles_init(void)
 {
@@ -120,7 +122,6 @@ static int diag_build(lv_obj_t *scr)
 					 : i < N_PINS + N_FBITS ? s_fbits[i - N_PINS].name : s_fpga_tag);
 		s_tag[i] = t;
 	}
-	s_ident_rc = stock_fpga_ident(s_ident);
 	return ((N_TAGS + PER_ROW - 1) / PER_ROW) * (TAG_H + 1) + 2;
 }
 
@@ -168,7 +169,7 @@ static void diag_refresh(void)
 		lv_label_set_text_static(s_log, tail);
 	}
 }
-#endif /* CONFIG_AW2_STOCK_FPGA */
+#endif /* CONFIG_AW2_KEY_TEST */
 
 static void fill_values(void)
 {
@@ -197,11 +198,9 @@ static void fill_values(void)
 	} else {
 		snprintf(s_val[R_PWR], VAL_LEN, "--  %s", usb);
 	}
-#if defined(CONFIG_AW2_STOCK_FPGA)
 	if (s_ident_rc == 0 && s_ident[6]) {
 		snprintf(s_val[R_FPGA], VAL_LEN, "Hantek V%02u (stock)", s_ident[6]);
 	} else
-#endif
 	{
 		snprintf(s_val[R_FPGA], VAL_LEN, "%s", fpga_status()->ok ? "aw2_gateware" : "no aw2_gateware");
 	}
@@ -225,13 +224,16 @@ static void home_enter(void *ctx)
 	int y = 2;
 
 	ARG_UNUSED(ctx);
-	s_val = lv_malloc_zeroed(N_ROWS * VAL_LEN);
 #if defined(CONFIG_AW2_STOCK_FPGA)
+	s_ident_rc = stock_fpga_ident(s_ident);
+#endif
+	s_val = lv_malloc_zeroed(N_ROWS * VAL_LEN);
+#if defined(CONFIG_AW2_KEY_TEST)
 	s_text = lv_malloc_zeroed(S_TEXT_LEN);
 #endif
 	s_scr = lv_obj_create(NULL);
 	lv_obj_set_style_bg_color(s_scr, lv_color_black(), LV_PART_MAIN);
-#if defined(CONFIG_AW2_STOCK_FPGA)
+#if defined(CONFIG_AW2_KEY_TEST)
 	y = diag_build(s_scr);
 #endif
 	for (int i = 0; i < N_ROWS; i++) {
@@ -254,7 +256,7 @@ static void home_enter(void *ctx)
 		}
 		y += ROW_H;
 	}
-#if defined(CONFIG_AW2_STOCK_FPGA)
+#if defined(CONFIG_AW2_KEY_TEST)
 	diag_log_build(s_scr, y + 2);
 #endif
 	s_next = 0;
@@ -269,7 +271,7 @@ static void home_exit(void *ctx)
 		s_scr = NULL;
 		lv_free(s_val);
 		s_val = NULL;
-#if defined(CONFIG_AW2_STOCK_FPGA)
+#if defined(CONFIG_AW2_KEY_TEST)
 		lv_free(s_text);
 		s_text = NULL;
 #endif
@@ -284,7 +286,7 @@ static void home_render(void *ctx)
 	}
 	s_next = k_uptime_get() + REFRESH_MS;
 	fill_values();
-#if defined(CONFIG_AW2_STOCK_FPGA)
+#if defined(CONFIG_AW2_KEY_TEST)
 	diag_refresh();
 #endif
 }

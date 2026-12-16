@@ -27,7 +27,7 @@ config AW2_LCD_DEBUG
     depends on AW2_LCD
 
 config AW2_KEY_TEST
-    bool "Boot screen is a key test: keys light their cell, no navigation"
+    bool "Diag pages: key test, register page, relay test, bench log (reached from the Menu screen)"
 
 config AW2_FONT_565
     bool "RGB565 bench fonts on the diag Fonts page (+23 KB flash)"
@@ -92,7 +92,7 @@ config AW2_UFM_SHELL
     depends on AW2_UFM && SHELL
 
 config AW2_STOCK_FPGA
-    bool "Shell for the Hantek V07 FPGA design (stock SPI protocol); diag builds"
+    bool "Hantek V07 FPGA design driver (stock SPI protocol): scope capture backend; `stock` shell only with AW2_KEY_TEST"
     depends on SPI && SHELL
 
 config AW2_AWG
