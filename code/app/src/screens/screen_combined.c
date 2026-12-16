@@ -14,6 +14,8 @@
 #include "a2k_board/fpga.h"
 #include "a2k_board/unit_id.h"
 #include "scope_acq.h"
+#include "scope_cfg.h"
+#include "a2k/dsp/meas_all.h"
 #if defined(CONFIG_AW2_AWG)
 #include "a2k_board/awg.h"
 #endif
@@ -71,9 +73,9 @@ extern const uint8_t font_dmm_band_strips;
 static lv_obj_t *s_scr, *s_band, *s_grat, *s_ch[VAL_CH];
 static lv_obj_t *s_tag1, *s_tag2, *s_tag3, *s_unit;
 static lv_obj_t *s_vdiv1, *s_vdiv2, *s_tb, *s_tinfo, *s_run;
-static lv_obj_t *s_trace1, *s_trace_awg, *s_trig, *s_mk1, *s_mkA;
+static lv_obj_t *s_trace1, *s_trace2, *s_trace_awg, *s_trig, *s_mk1, *s_mk2, *s_mkA;
 static lv_obj_t *s_meas[3];
-static lv_point_precise_t *s_pts, *s_apts;   /* heap while the screen is open */
+static lv_point_precise_t *s_pts, *s_pts2, *s_apts;   /* heap while the screen is open */
 static struct scope_frame *s_frame;
 static uint32_t s_seen, s_dmm_seen;
 static int s_cur = -1;   /* band drawn as current mode: -1 = not yet */
@@ -134,11 +136,16 @@ static void set_text(lv_obj_t *l, const char *t)   /* LVGL redraws even an uncha
 }
 
 /* ADC code -> y inside the graticule, shared scale: 8 div over GH */
-static lv_value_precise_t code_to_y(uint8_t code)
+static lv_value_precise_t code_to_y_pos(int code, int vpos)
 {
-	int y = GH / 2 - ((int)code - A2K_ZERO_CODE) * GH / (A2K_VDIV * A2K_CODES_PER_DIV);
+	int y = GH / 2 - (code - A2K_ZERO_CODE + vpos) * GH / (A2K_VDIV * A2K_CODES_PER_DIV);
 
 	return (lv_value_precise_t)CLAMP(y, 0, GH - 1);
+}
+
+static lv_value_precise_t code_to_y(uint8_t code)
+{
+	return code_to_y_pos(code, 0);
 }
 
 static uint16_t ch1_mv(void)
@@ -220,7 +227,7 @@ static void update_scale_ui(void)
 	char t[16], v[12], b[24];
 	struct fpga_afe a;
 
-	a2k_fmt_si(t, sizeof(t), a2k_tb_ns[scope_acq_get_timebase()] * 1e-9f, "s");
+	a2k_fmt_si(t, sizeof(t), (float)a2k_tb_ns[scope_acq_get_timebase()] * 1e-9f, "s");
 	snprintf(b, sizeof(b), "%s/div", t);
 	set_text(s_tb, b);
 	fmt_vdiv(v, sizeof(v), ch1_mv());
@@ -248,7 +255,7 @@ static void awg_trace(void)
 #if defined(CONFIG_AW2_AWG)
 	float pxdiv = (float)GW / A2K_HDIV;
 	float pxdivy = (float)GH / A2K_VDIV;
-	float t_div = a2k_tb_ns[scope_acq_get_timebase()] * 1e-9f;
+	float t_div = (float)a2k_tb_ns[scope_acq_get_timebase()] * 1e-9f;
 	float cyc_px = pxdiv * (1.0f / awg_freq_get()) / t_div;   /* px per AWG period */
 	float cy = GH / 2 - AWG_OFF_DIV * pxdivy;
 
@@ -306,8 +313,8 @@ void screen_combined_enter(void *ctx)
 	s_vdiv1 = label(s_scr, &aw_s12, C_CH1, 4, 1);
 	s_vdiv2 = label(s_scr, &aw_s12, C_CH2, 68, 1);
 	s_tb = label(s_scr, &aw_s12, lv_color_white(), 112, 1);
-	s_tinfo = label(s_scr, &aw_s12, C_TRIG, 202, 1);
-	s_run = label(s_scr, &aw_s12, C_CH2, 258, 1);
+	s_tinfo = label(s_scr, &aw_s12, C_TRIG, 190, 1);
+	s_run = label(s_scr, &aw_s12, C_CH2, 244, 1);
 
 	/* DMM band */
 	s_band = rect(s_scr, 0, BAND_Y, SCR_W, BAND_H, C_BG);
@@ -340,6 +347,7 @@ void screen_combined_enter(void *ctx)
 		s_pts[i].y = code_to_y(A2K_ZERO_CODE);
 	}
 	s_trace1 = line(s_grat, s_pts, FPGA_CAPTURE_DEPTH, C_CH1);
+	s_trace2 = NULL;   /* made on the first frame that carries CH2 */
 	s_trace_awg = NULL;
 #if defined(CONFIG_AW2_AWG)
 	for (int i = 0; i < AWG_PTS; i++) {
@@ -352,6 +360,7 @@ void screen_combined_enter(void *ctx)
 	s_trig = label(s_grat, &aw_s12, C_TRIG, 2, 0);
 	lv_label_set_text_static(s_trig, "T");
 	s_mk1 = marker("1", C_CH1);
+	s_mk2 = marker("2", C_CH2);
 	s_mkA = marker("A", C_AWG);
 	place_marker(s_mk1, GH / 2);
 
@@ -389,7 +398,10 @@ void screen_combined_exit(void *ctx)
 		lv_obj_delete(s_scr);
 		s_scr = NULL;
 		lv_free(s_pts);
+		lv_free(s_pts2);
 		lv_free(s_frame);
+		s_pts2 = NULL;
+		s_trace2 = NULL;
 		s_pts = NULL;
 		s_frame = NULL;
 		if (s_apts) {
@@ -539,24 +551,53 @@ static void render_dmm(void)
 	set_text(s_tag3, t);
 }
 
-static void show_meas(void)
+/* CH2 on the CH1 time axis (V07 backend carries it; aw2 gateware frames have none) */
+static void show_ch2(const struct scope_cfg *c, int i0, int n)
 {
-	a2k_measure_t m;
-	float vpc = a2k_volts_per_code(s_frame->mv_per_div);
-	float ts = a2k_sample_s(s_frame->decim);
-	char pp[12], f[12] = "---", b[56];
+	if (!s_frame->mv_per_div2 || !c->ch[1].on) {
+		if (s_trace2) {
+			lv_obj_set_hidden(s_trace2, true);
+		}
+		lv_obj_set_hidden(s_mk2, true);
+		return;
+	}
+	if (!s_pts2) {
+		s_pts2 = lv_malloc(FPGA_CAPTURE_DEPTH * sizeof(*s_pts2));
+		if (!s_pts2) {
+			return;
+		}
+		s_trace2 = line(s_grat, s_pts2, 2, C_CH2);
+	}
+	for (int i = 0; i < n; i++) {
+		s_pts2[i].x = s_pts[i].x;
+		s_pts2[i].y = code_to_y_pos(s_frame->s2[i0 + i], c->ch[1].vpos);
+	}
+	lv_line_set_points(s_trace2, s_pts2, n);
+	lv_obj_set_hidden(s_trace2, false);
+	place_marker(s_mk2, code_to_y_pos(A2K_ZERO_CODE, c->ch[1].vpos));
+}
 
-	a2k_measure(s_frame->s, FPGA_CAPTURE_DEPTH, &m);
-	a2k_fmt_si(pp, sizeof(pp), m.pp * vpc, "V");
-	if (m.period_valid) {
-		a2k_fmt_si(f, sizeof(f), 1.0f / (m.period_samples * ts), "Hz");
+/* "CHn pp <V>\nf <Hz>" for one channel of the frame; n samples from i0 are on screen */
+static void show_meas_ch(unsigned int ch, const struct scope_cfg *c, int i0, int n)
+{
+	struct a2k_meas_all m;
+	char pp[12] = "---", f[12] = "---", b[56];
+	const char *unit;
+	uint16_t mv = ch ? s_frame->mv_per_div2 : s_frame->mv_per_div;
+
+	if (!mv) {
+		set_text(s_meas[ch], ch ? "CH2 --" : "CH1 --");
+		return;
 	}
-	if (m.level_valid) {
-		snprintf(b, sizeof(b), "CH1 pp %s\nf %s", pp, f);
-	} else {
-		snprintf(b, sizeof(b), "CH1 pp %s\nflat", pp);
+	float vpc = a2k_volts_per_code(mv) * (float)scope_probe_x(c->ch[ch].probe);
+
+	a2k_meas_all((ch ? s_frame->s2 : s_frame->s) + i0, (uint16_t)n, &m);
+	a2k_fmt_si(pp, sizeof(pp), a2k_meas_scaled(A2K_M_PKPK, m.v[A2K_M_PKPK], vpc, s_frame->ts, &unit), "V");
+	if (m.ok[A2K_M_FREQ]) {
+		a2k_fmt_si(f, sizeof(f), a2k_meas_scaled(A2K_M_FREQ, m.v[A2K_M_FREQ], vpc, s_frame->ts, &unit), "Hz");
 	}
-	set_text(s_meas[0], b);
+	snprintf(b, sizeof(b), m.ok[A2K_M_FREQ] ? "CH%u pp %s\nf %s" : "CH%u pp %s\nflat", ch + 1, pp, f);
+	set_text(s_meas[ch], b);
 }
 
 void screen_combined_render(void *ctx)
@@ -569,7 +610,10 @@ void screen_combined_render(void *ctx)
 	if (!scope_acq_latest(s_frame, &s_seen)) {
 		return;
 	}
-	float w = (float)A2K_HDIV * a2k_tb_ns[s_frame->tb] * 1e-9f / a2k_sample_s(s_frame->decim);
+	struct scope_cfg c;
+
+	scope_cfg_get(&c);
+	float w = (float)A2K_HDIV * (float)a2k_tb_ns[s_frame->tb] * 1e-9f / s_frame->ts;
 	float first = SCOPE_ACQ_TRIG_INDEX - w / 2.0f;
 	int i0 = MAX(0, (int)ceilf(first));
 	int i1 = MIN(FPGA_CAPTURE_DEPTH - 1, (int)floorf(first + w));
@@ -577,10 +621,15 @@ void screen_combined_render(void *ctx)
 
 	for (int i = i0; i <= i1; i++, n++) {
 		s_pts[n].x = (lv_value_precise_t)((i - first) * (GW - 1) / w);
-		s_pts[n].y = code_to_y(s_frame->s[i]);
+		s_pts[n].y = code_to_y_pos(s_frame->s[i], c.ch[0].vpos);
 	}
 	lv_line_set_points(s_trace1, s_pts, n);   /* re-set to invalidate */
-	show_meas();
+	lv_obj_set_hidden(s_trace1, !c.ch[0].on);
+	place_marker(s_mk1, code_to_y_pos(A2K_ZERO_CODE, c.ch[0].vpos));
+	lv_obj_set_hidden(s_mk1, !c.ch[0].on);
+	show_ch2(&c, i0, n);
+	show_meas_ch(0, &c, i0, n);
+	show_meas_ch(1, &c, i0, n);
 	update_trig_ui();
 	update_scale_ui();
 }
