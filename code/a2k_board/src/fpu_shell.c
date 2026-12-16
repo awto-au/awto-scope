@@ -391,7 +391,7 @@ static int cmd_op(const struct shell *sh, size_t argc, char **argv)
 	SIMPLE1("acos", A2K_FPU_ACOS, a2k_f2u(acosf(t.a)))
 	SIMPLE1("atan", A2K_FPU_ATAN, a2k_f2u(atanf(t.a)))
 	if (!strcmp(nm, "invsqrt")) {
-		rc = a2k_fpu_op1(A2K_FPU_INVSQRT, a2k_f2u(t.a), nv > 1 ? (uint8_t)t.b : 0, &r);
+		rc = a2k_fpu_op1(A2K_FPU_INVSQRT, a2k_f2u(t.a), nv > 1 ? (uint8_t)t.b : 2, &r);   /* ITERTION 2: 1 ulp, no extra cycles (#284) */
 		soft = a2k_f2u(1.0f / sqrtf(t.a));
 		have_soft = true;
 		goto done;
@@ -488,13 +488,13 @@ static int cmd_info(const struct shell *sh, size_t argc, char **argv)
 static int cmd_nlen(const struct shell *sh, size_t argc, char **argv)
 {
 	a2k_fpu_set_nlen_adj((int)strtol(argv[1], NULL, 0));
-	shell_print(sh, "nLEN = n + %d", (int)strtol(argv[1], NULL, 0));
+	shell_print(sh, "nLEN = n - 1 + %d", (int)strtol(argv[1], NULL, 0));
 	return 0;
 }
 
 SHELL_STATIC_SUBCMD_SET_CREATE(sub_fpu,
 	SHELL_CMD_ARG(info, NULL, "clock, timer, flag-clear mode", cmd_info, 1, 0),
-	SHELL_CMD_ARG(nlen, NULL, "<adj>: vector nLEN = n + adj (default 0)", cmd_nlen, 2, 0),
+	SHELL_CMD_ARG(nlen, NULL, "<adj>: vector nLEN = n - 1 + adj (default 0)", cmd_nlen, 2, 0),
 	SHELL_CMD_ARG(op, NULL,
 		"<sin|cos|tan|asin|acos|atan|invsqrt|div|atan2|cmp|mac|i2fp|fp2i|sum|sumsq|sub|prdct|dot> <args>",
 		cmd_op, 3, 30),

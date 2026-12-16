@@ -25,12 +25,11 @@ config AW2_FPU_CLK_DIV2
 config AW2_FPU_TIMEOUT_CYCLES
     int "DONE poll limit in CPU cycles after the last operand write"
     depends on AW2_FPU
-    default 2000
-    range 100 1000000
+    default 108
+    range 50 100000
     help
       Waits for FPU_ISTS.DONE; on expiry the op returns -ETIMEDOUT and logs op, limit, elapsed.
-      UM ch.30 gives no cycle counts, so 2000 cycles is an interim bound.
-      Replace with 1.25 x the worst poll cycles reported by `fpu bench` (awto-2000#284).
+      1.25 x the worst `fpu bench` poll at FPUPSC /1 (awto-2000#284); re-bench if FPUPSC /2.
 
 config AW2_LEDS
     bool "Front-panel LEDs: power green, Run/Pause green/red"

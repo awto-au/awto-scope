@@ -150,6 +150,12 @@ int a2k_fpu_op2(enum a2k_fpu_op op, uint32_t a, uint32_t b, struct a2k_fpu_res *
 	if (rc) {
 		return rc;
 	}
+	if (op == A2K_FPU_ATAN2) {   /* ATAN2(y,x) takes x in FPI1, y in FPI2 (bench, awto-2000#284) */
+		uint32_t t = a;
+
+		a = b;
+		b = t;
+	}
 	FPU->fpi1 = a;
 	FPU->fpi2 = b;
 	return finish(op, r);
@@ -170,7 +176,7 @@ int a2k_fpu_mac(float p, float q, float s, struct a2k_fpu_res *r)
 
 int a2k_fpu_vec(enum a2k_fpu_op op, const float *p, const float *q, uint8_t n, struct a2k_fpu_res *r)
 {
-	int nlen = n + s_nlen_adj;
+	int nlen = n - 1 + s_nlen_adj;   /* nLEN = n-1: n stalls BUSY awaiting one more operand (awto-2000#284) */
 	int rc;
 
 	if (n < 1 || n > A2K_FPU_VEC_MAX || nlen < 0 || nlen > 15) {

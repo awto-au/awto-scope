@@ -46,7 +46,7 @@ int a2k_fpu_mac(float p, float q, float s, struct a2k_fpu_res *r);
 /* SUM/SUMSQ/SUB/PRDCT use p only; DOT uses p and q. n = 1..A2K_FPU_VEC_MAX. */
 int a2k_fpu_vec(enum a2k_fpu_op op, const float *p, const float *q, uint8_t n, struct a2k_fpu_res *r);
 
-/* nLEN = n + adj; the manual does not say whether nLEN is n or n-1 (UM p.451-452 vs p.449). Default 0. */
+/* nLEN = n - 1 + adj; n - 1 benched correct (awto-2000#284). Default adj 0. */
 void a2k_fpu_set_nlen_adj(int adj);
 
 /* CPU cycle counter: DWT CYCCNT, or the kernel cycle counter if CYCCNT does not run. */
