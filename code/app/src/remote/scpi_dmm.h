@@ -12,5 +12,6 @@ scpi_result_t scpi_dmm_func_q(scpi_t *ctx);
 scpi_result_t scpi_dmm_meas_q(scpi_t *ctx);
 scpi_result_t scpi_dmm_hold(scpi_t *ctx);
 scpi_result_t scpi_dmm_hold_q(scpi_t *ctx);
+scpi_result_t scpi_opc_q(scpi_t *ctx);
 
 #endif

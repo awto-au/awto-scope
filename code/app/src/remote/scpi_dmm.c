@@ -46,6 +46,15 @@ scpi_result_t scpi_dmm_func_q(scpi_t *ctx)
 	return SCPI_RES_OK;
 }
 
+/* *OPC?: 1 once pending operations end; a DMM function switch (with its guard) is one. -200 on expiry. */
+scpi_result_t scpi_opc_q(scpi_t *ctx)
+{
+	if (dmm_switch_wait()) {
+		SCPI_ErrorPush(ctx, SCPI_ERROR_EXECUTION_ERROR);
+	}
+	return SCPI_CoreOpcQ(ctx);
+}
+
 /* DMM:MEASure?: latest reading in base units (V, A, Ohm, F, Hz); 9.9e37 if none or OL (-230 only if none). */
 scpi_result_t scpi_dmm_meas_q(scpi_t *ctx)
 {

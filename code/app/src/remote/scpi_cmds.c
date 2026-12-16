@@ -341,7 +341,7 @@ const scpi_command_t scpi_cmds[] = {
 	{ .pattern = "*ESR?", .callback = SCPI_CoreEsrQ },
 	{ .pattern = "*IDN?", .callback = SCPI_CoreIdnQ },
 	{ .pattern = "*OPC", .callback = SCPI_CoreOpc },
-	{ .pattern = "*OPC?", .callback = SCPI_CoreOpcQ },
+	{ .pattern = "*OPC?", .callback = scpi_opc_q },
 	{ .pattern = "*RST", .callback = core_rst },
 	{ .pattern = "*SRE", .callback = SCPI_CoreSre },
 	{ .pattern = "*SRE?", .callback = SCPI_CoreSreQ },
