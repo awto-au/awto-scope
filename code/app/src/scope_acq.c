@@ -228,6 +228,10 @@ bool scope_acq_latest(struct scope_frame *out, uint32_t *seen)
 	return fresh;
 }
 
+/* Offset-DAC (RC) settle after a front-end change, waited once after the discarded record.
+ * Value from the vdiv_settle runs (awto-2000#280): 1.25 x the last bad-to-good time. */
+#define OFFSET_SETTLE_MS 100
+
 static uint32_t s_afe_applied = UINT32_MAX;   /* scope_cfg_gen() last pushed to the relays */
 static uint32_t s_cap_gen = UINT32_MAX;       /* s_afe_applied / timebase of the last good capture */
 static uint8_t s_cap_tb = UINT8_MAX;
@@ -240,7 +244,7 @@ static bool change_pending(const struct acq_backend *be)
 
 /* Wait for a capture begun after the call: the in-flight one finishes, then a new one
  * (a2k_acq_limit_ms: 2 x (worst_ms + pending relay switching) x 1.25, + 1.25 x worst_ms for a
- * discarded capture). False if none came: a stale frame is never returned as fresh. */
+ * discarded capture + OFFSET_SETTLE_MS). False if none came: a stale frame is never returned as fresh. */
 bool scope_acq_fresh(struct scope_frame *out)
 {
 	uint32_t seen = 0;
@@ -262,7 +266,8 @@ bool scope_acq_fresh(struct scope_frame *out)
 	}
 	uint32_t worst = be->worst_ms(scope_acq_get_timebase());
 	uint32_t afe_ms = scope_cfg_gen() != s_afe_applied ? SCOPE_CHANNELS * be->afe_ms : 0;
-	int64_t limit_ms = a2k_acq_limit_ms(worst + afe_ms) + (change_pending(be) ? (worst * 5 + 3) / 4 : 0);
+	int64_t limit_ms = a2k_acq_limit_ms(worst + afe_ms) +
+			   (change_pending(be) ? (worst * 5 + 3) / 4 + OFFSET_SETTLE_MS * 5 / 4 : 0);
 
 	while (scope_acq_running() && !(any && out->start > after)) {
 		if (k_uptime_get() - t0 > limit_ms) {
@@ -458,6 +463,9 @@ static void acq_thread(void *a, void *b, void *c)
 		int64_t c0 = k_uptime_get();
 		int rc = discard ? be->capture(&s_work, gen) : 0;
 
+		if (discard && !rc && scope_cfg_gen() != s_cap_gen) {
+			k_sleep(K_MSEC(OFFSET_SETTLE_MS));
+		}
 		int64_t c1 = k_uptime_get();
 
 		rc = rc ?: be->capture(&s_work, gen);
