@@ -21,6 +21,7 @@ TESTS = {
     "test_fs9721.c": ["src/dsp/fs9721.c"],
     "test_hexarg.c": ["src/util/hexarg.c"],
     "test_fmt_real.c": ["src/util/fmt_real.c"],
+    "test_awg_wave.c": ["src/dsp/awg_wave.c"],
 }
 CFLAGS = ["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-D_DEFAULT_SOURCE"]
 # Compile + run of one test: well under 1 s each; 3x a cold gcc run as the backstop.

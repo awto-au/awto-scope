@@ -3,11 +3,11 @@
  * Wire protocol per the stock decompile (awto-2000#237): one CS (PA4) per transaction,
  * multi-byte values little-endian, reads clock a dummy byte (stock 0xFF). */
 #include <errno.h>
-#include <math.h>
 #include <string.h>
 #include <zephyr/drivers/spi.h>
 #include <a2k_board/spi1.h>
 #include <zephyr/kernel.h>
+#include "a2k/dsp/awg_wave.h"
 #include "a2k_board/diag_log.h"
 #include "a2k_board/stock_fpga.h"
 #include "stock_fpga_priv.h"
@@ -363,39 +363,60 @@ int stock_fpga_cap_read(uint16_t start, uint8_t *ch1, uint8_t *ch2, size_t pairs
 	return rc;
 }
 
-/* Stock fw_awg_mode_enable order: REG1c amp, REG1e offset, REG18 DDS word, sine table, REG02 bit6.
- * hz 0 = output off: REG1c 0 and REG02 bit6 cleared. */
-#define AWG_DDS_HZ 250000000ULL
-
-int stock_fpga_awg(uint16_t amp, uint16_t off, uint32_t hz)
+/* Stock fw_awg_mode_enable order: REG1c amp, REG1e offset, REG18 DDS word, table, REG02 bit6.
+ * Off: REG1c 0 and REG02 bit6 cleared. A table change mutes REG1c while the table loads. */
+int stock_fpga_awg_set(const struct stock_awg *a)
 {
 	static uint8_t buf[2 + 2 * AWG_PTS];
-	const uint32_t word = (uint32_t)((((uint64_t)hz << 32) + AWG_DDS_HZ / 2) / AWG_DDS_HZ);
-	const uint8_t amp_le[2] = { hz ? amp : 0, hz ? amp >> 8 : 0 };
-	const uint8_t off_le[2] = { off, off >> 8 };
+	const uint16_t amp = a->on ? a->amp : 0;
+	const uint8_t amp_le[2] = { amp, amp >> 8 };
+	const uint8_t mute[2] = { 0, 0 };
+	const uint8_t off_le[2] = { a->off, a->off >> 8 };
+	const uint32_t word = a2k_awg_dds_word(a->hz);
 	const uint8_t freq_le[4] = { word, word >> 8, word >> 16, word >> 24 };
+	const bool table = a->on && a->load_table && a->sample;
 	uint32_t r02 = 0;
 
 	stock_fpga_shadow(0x02, &r02);
-	const uint8_t en = hz ? (r02 | 0x40) : (r02 & ~0x40u);
+	const uint8_t en = a->on ? (r02 | 0x40) : (r02 & ~0x40u);
 
 	k_mutex_lock(&sfpga_lock, K_FOREVER);
-	int rc = sfpga_write(0x1c, amp_le, 2);
+	int rc = sfpga_write(0x1c, table ? mute : amp_le, 2);
 
 	rc = rc ?: sfpga_write(0x1e, off_le, 2);
-	if (hz) {
+	if (a->on) {
+		rc = rc ?: sfpga_write(0x18, freq_le, 4);
+	}
+	if (table) {
 		buf[0] = ST_AWG;
 		buf[1] = 0x00;
-		for (int i = 0; i < AWG_PTS; i++) {
-			int16_t v = -(int16_t)(32767.0f * sinf(2.0f * 3.14159265f * i / AWG_PTS));
+		for (unsigned i = 0; i < AWG_PTS; i++) {
+			const int16_t v = -a->sample(a->ctx, i);
 
 			buf[2 + 2 * i] = (uint16_t)v >> 8;
 			buf[3 + 2 * i] = v & 0xff;
 		}
-		rc = rc ?: sfpga_write(0x18, freq_le, 4);
 		rc = rc ?: sfpga_xfer(buf, sizeof(buf), 0);
+		rc = rc ?: sfpga_write(0x1c, amp_le, 2);
 	}
 	rc = rc ?: sfpga_write(0x02, &en, 1);
 	k_mutex_unlock(&sfpga_lock);
 	return rc;
+}
+
+static int16_t sine_sample(void *ctx, unsigned i)
+{
+	return a2k_awg_sample(ctx, i);
+}
+
+/* Raw-word sine for the shell: hz 0 = output off. */
+int stock_fpga_awg(uint16_t amp, uint16_t off, uint32_t hz)
+{
+	static const struct a2k_awg_shape sine = { .type = A2K_AWG_SINE };
+	const struct stock_awg a = {
+		.amp = amp, .off = off, .hz = hz, .on = hz != 0, .load_table = true,
+		.sample = sine_sample, .ctx = (void *)&sine,
+	};
+
+	return stock_fpga_awg_set(&a);
 }

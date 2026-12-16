@@ -4,12 +4,45 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "a2k_board/drv.h"
+#include "a2k/dsp/awg_wave.h"
+
+/* One AWG API over two backends: stock V07 design (primary, all types) and aw2 gateware
+ * (sine/square/ramp/triangle only; others -ENOTSUP). Setters validate (-ERANGE, state unchanged),
+ * store, and write hardware only while the output is on. Thread-safe. */
+struct awg_cfg {
+	uint8_t  type;       /* enum a2k_awg_type */
+	bool     on;
+	uint32_t freq_hz;
+	int32_t  peak_mv;    /* zero-to-peak; Vpp = 2 x peak */
+	int32_t  off_mv;     /* peak + |offset| <= A2K_AWG_PEAK_MAX_MV */
+	uint8_t  sq_duty, ramp_sym, trap_rise, trap_high, trap_fall;   /* percent */
+};
 
 int              awg_init(void);
 const a2k_drv_t *awg_status(void);
-uint32_t         awg_freq_word(uint32_t freq_hz);
-void             awg_set_freq(uint32_t freq_hz);
-uint32_t         awg_freq_get(void);   /* last set, 0 = none since boot */
-void             awg_enable(bool on);
+/* Live copy; read-only. Output state is cfg->on. */
+const struct awg_cfg *awg_cfg(void);
+
+int  awg_set_type(unsigned type);                 /* clamps freq to the type's maximum */
+int  awg_set_freq(uint32_t hz);                   /* 1 Hz .. per-type max */
+int  awg_set_peak_mv(int32_t mv);
+int  awg_set_offset_mv(int32_t mv);
+int  awg_set_square_duty(unsigned pct);           /* 1..99 */
+int  awg_set_ramp_sym(unsigned pct);              /* 1..99 */
+int  awg_set_trap(unsigned rise, unsigned high, unsigned fall);   /* each >= 1, sum <= 100 */
+int  awg_enable(bool on);
+int  awg_defaults(void);                          /* sine 1 kHz, 1 V peak, 0 V, duty 50 / 25-25-25; output unchanged */
+
+uint32_t awg_freq_word(uint32_t freq_hz);
+/* Running frequency: configured frequency while the output is on, else 0. */
+uint32_t awg_freq_get(void);
+/* Logical sample 0..511 of the current shape (+ = positive; arb: stored slot, 0 if empty), for previews. */
+int16_t  awg_sample(unsigned idx);
+
+/* Arb slots 0..3 in MCU flash (arb_partition, one 2 KB page each). samples = 512 logical int16.
+ * Store erases + writes the slot (CPU stalls for the page erase) and reloads the table if it is live. */
+int  awg_arb_store(unsigned slot, const int16_t samples[A2K_AWG_PTS]);
+bool awg_arb_valid(unsigned slot);
+int  awg_arb_read(unsigned slot, int16_t samples[A2K_AWG_PTS]);
 
 #endif /* A2K_BOARD_AWG_H */

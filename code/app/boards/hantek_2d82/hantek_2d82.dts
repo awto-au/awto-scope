@@ -335,7 +335,11 @@ zephyr_udc0: &usb {                    /* [V] USB FS device -- DFU + the Hantek 
 		};
 		slot0_partition: partition@5000 {
 			label = "image-0";                /* your firmware goes here */
-			reg = <0x00005000 0x0007A000>;    /* ~488 KB — 4KB carved off end for NVS */
+			reg = <0x00005000 0x00078000>;    /* 480 KB: 4 KB NVS and 8 KB arb slots carved off the end */
+		};
+		arb_partition: partition@7d000 {
+			label = "arb";                    /* AWG arbitrary waveforms: 4 slots x one 2 KB page */
+			reg = <0x0007D000 0x00002000>;
 		};
 		nvs_partition: partition@7f000 {
 			label = "nvs";

@@ -1,71 +1,106 @@
-/* SCPI AWG subsystem (Rigol DG naming): SOURce:VOLTage, :OFFSet, OUTPut (docs/hantek/scpi.md). */
+/* SCPI AWG subsystem (Rigol DG naming): SOURce:FUNCtion, :FREQuency, :VOLTage, :OFFSet, duty, OUTPut
+ * (docs/hantek/scpi.md). All state lives in the board AWG driver (a2k_board/awg.h). */
 #include "remote/scpi_awg.h"
 
-#include "a2k_board/fpga.h"
-#if defined(CONFIG_AW2_STOCK_FPGA)
-#include "a2k_board/stock_fpga.h"
+#include <errno.h>
+#include <math.h>
+
+#if defined(CONFIG_AW2_AWG)
+#include "a2k_board/awg.h"
+
+#ifndef SCPI_ERROR_SETTINGS_CONFLICT
+#define SCPI_ERROR_SETTINGS_CONFLICT (-221)
 #endif
 
-#define AWG_HZ       1000u  /* fixed sine frequency */
-#define AWG_MAX_PEAK 10.0f  /* V; the cal formula saturates the 16-bit word beyond this */
+static const scpi_choice_def_t s_funcs[] = {
+	{ "SQUare", A2K_AWG_SQUARE }, { "RAMP", A2K_AWG_RAMP }, { "SINusoid", A2K_AWG_SINE },
+	{ "TRAPezoid", A2K_AWG_TRAP }, { "ARB1", A2K_AWG_ARB1 }, { "ARB2", A2K_AWG_ARB2 },
+	{ "ARB3", A2K_AWG_ARB3 }, { "ARB4", A2K_AWG_ARB4 }, SCPI_CHOICE_LIST_END
+};
+static const char *const s_short[A2K_AWG_TYPES] = { "SQU", "RAMP", "SIN", "TRAP", "ARB1", "ARB2", "ARB3", "ARB4" };
 
-static struct {
-	int32_t  peak_mv;
-	int32_t  off_mv;
-	bool     on;
-} s_awg;
-
-/* Sine out through whichever FPGA design answers; amp/off words come from fpga_awg_volts (stored cal). */
-static int awg_apply(void)
+static scpi_result_t res(scpi_t *ctx, int rc)
 {
-	uint16_t amp, off;
-	bool cal_ok;
-	const uint32_t hz = s_awg.on ? AWG_HZ : 0;
-
-	fpga_awg_volts(s_awg.peak_mv, s_awg.off_mv, &amp, &off, &cal_ok);
-#if defined(CONFIG_AW2_STOCK_FPGA)
-	if (!fpga_status()->ok && stock_fpga_v07()) {
-		return stock_fpga_awg(amp, off, hz);
+	if (rc == 0) {
+		return SCPI_RES_OK;
 	}
-#endif
-	return fpga_awg_set(0, hz, amp, off, true, 0);
+	SCPI_ErrorPush(ctx, rc == -ERANGE ? SCPI_ERROR_DATA_OUT_OF_RANGE :
+			    rc == -ENOTSUP ? SCPI_ERROR_SETTINGS_CONFLICT : SCPI_ERROR_HARDWARE_ERROR);
+	return SCPI_RES_ERR;
 }
 
-static scpi_result_t awg_set(scpi_t *ctx, void (*store)(float v), float lo, float hi)
+static scpi_result_t num_set(scpi_t *ctx, int (*set)(float v))
 {
 	float v;
 
-	if (!SCPI_ParamFloat(ctx, &v, TRUE)) {
-		return SCPI_RES_ERR;
-	}
-	if (!(v >= lo && v <= hi)) {
-		SCPI_ErrorPush(ctx, SCPI_ERROR_DATA_OUT_OF_RANGE);
-		return SCPI_RES_ERR;
-	}
-	store(v);
-	if (awg_apply()) {
-		SCPI_ErrorPush(ctx, SCPI_ERROR_HARDWARE_ERROR);
-		return SCPI_RES_ERR;
-	}
+	return SCPI_ParamFloat(ctx, &v, TRUE) ? res(ctx, set(v)) : SCPI_RES_ERR;
+}
+
+static scpi_result_t num_q(scpi_t *ctx, float v)
+{
+	SCPI_ResultFloat(ctx, v);
 	return SCPI_RES_OK;
 }
 
-static void st_peak(float v) { s_awg.peak_mv = (int32_t)(v * 500.0f + 0.5f); }   /* Vpp -> peak mV */
-static void st_off(float v) { s_awg.off_mv = (int32_t)(v * 1000.0f + (v < 0 ? -0.5f : 0.5f)); }
+/* NaN and values outside [lo, hi] are out of range. */
+static bool in_range(float v, float lo, float hi) { return v >= lo && v <= hi; }
 
-/* SOURce:VOLTage <Vpp>: Rigol DG amplitude is peak-to-peak. */
-scpi_result_t scpi_awg_volt(scpi_t *ctx) { return awg_set(ctx, st_peak, 0.0f, 2 * AWG_MAX_PEAK); }
-scpi_result_t scpi_awg_offs(scpi_t *ctx) { return awg_set(ctx, st_off, -AWG_MAX_PEAK, AWG_MAX_PEAK); }
+static int set_peak(float vpp) { return in_range(vpp, 0, 100) ? awg_set_peak_mv((int32_t)(vpp * 500.0f + 0.5f)) : -ERANGE; }
 
-scpi_result_t scpi_awg_volt_q(scpi_t *ctx)
+static int set_off(float v)
 {
-	SCPI_ResultFloat(ctx, s_awg.peak_mv / 500.0f);
-	return SCPI_RES_OK;
+	return in_range(v, -100, 100) ? awg_set_offset_mv((int32_t)(v * 1000.0f + (v < 0 ? -0.5f : 0.5f))) : -ERANGE;
 }
 
-scpi_result_t scpi_awg_offs_q(scpi_t *ctx)
+static int set_freq(float hz) { return in_range(hz, 0, 4e9f) ? awg_set_freq((uint32_t)(hz + 0.5f)) : -ERANGE; }
+static int set_sq(float p) { return in_range(p, 0, 100) ? awg_set_square_duty((unsigned)(p + 0.5f)) : -ERANGE; }
+static int set_ramp(float p) { return in_range(p, 0, 100) ? awg_set_ramp_sym((unsigned)(p + 0.5f)) : -ERANGE; }
+
+static int set_trap_field(float p, int which)
 {
-	SCPI_ResultFloat(ctx, s_awg.off_mv / 1000.0f);
+	const struct awg_cfg *c = awg_cfg();
+	unsigned f[3] = { c->trap_rise, c->trap_high, c->trap_fall };
+
+	if (!in_range(p, 0, 100)) {
+		return -ERANGE;
+	}
+	f[which] = (unsigned)(p + 0.5f);
+	return awg_set_trap(f[0], f[1], f[2]);
+}
+
+static int set_rise(float p) { return set_trap_field(p, 0); }
+static int set_high(float p) { return set_trap_field(p, 1); }
+static int set_fall(float p) { return set_trap_field(p, 2); }
+
+/* SOURce:VOLTage <Vpp>: Rigol DG amplitude is peak-to-peak; peak + |offset| <= 2.5 V. */
+scpi_result_t scpi_awg_volt(scpi_t *ctx) { return num_set(ctx, set_peak); }
+scpi_result_t scpi_awg_offs(scpi_t *ctx) { return num_set(ctx, set_off); }
+scpi_result_t scpi_awg_volt_q(scpi_t *ctx) { return num_q(ctx, (float)awg_cfg()->peak_mv / 500.0f); }
+scpi_result_t scpi_awg_offs_q(scpi_t *ctx) { return num_q(ctx, (float)awg_cfg()->off_mv / 1000.0f); }
+
+scpi_result_t scpi_awg_freq(scpi_t *ctx) { return num_set(ctx, set_freq); }
+scpi_result_t scpi_awg_freq_q(scpi_t *ctx) { return num_q(ctx, (float)awg_cfg()->freq_hz); }
+scpi_result_t scpi_awg_dcycle(scpi_t *ctx) { return num_set(ctx, set_sq); }
+scpi_result_t scpi_awg_dcycle_q(scpi_t *ctx) { return num_q(ctx, (float)awg_cfg()->sq_duty); }
+scpi_result_t scpi_awg_symm(scpi_t *ctx) { return num_set(ctx, set_ramp); }
+scpi_result_t scpi_awg_symm_q(scpi_t *ctx) { return num_q(ctx, (float)awg_cfg()->ramp_sym); }
+scpi_result_t scpi_awg_trap_rise(scpi_t *ctx) { return num_set(ctx, set_rise); }
+scpi_result_t scpi_awg_trap_rise_q(scpi_t *ctx) { return num_q(ctx, (float)awg_cfg()->trap_rise); }
+scpi_result_t scpi_awg_trap_high(scpi_t *ctx) { return num_set(ctx, set_high); }
+scpi_result_t scpi_awg_trap_high_q(scpi_t *ctx) { return num_q(ctx, (float)awg_cfg()->trap_high); }
+scpi_result_t scpi_awg_trap_fall(scpi_t *ctx) { return num_set(ctx, set_fall); }
+scpi_result_t scpi_awg_trap_fall_q(scpi_t *ctx) { return num_q(ctx, (float)awg_cfg()->trap_fall); }
+
+scpi_result_t scpi_awg_func(scpi_t *ctx)
+{
+	int32_t t;
+
+	return SCPI_ParamChoice(ctx, s_funcs, &t, TRUE) ? res(ctx, awg_set_type(t)) : SCPI_RES_ERR;
+}
+
+scpi_result_t scpi_awg_func_q(scpi_t *ctx)
+{
+	SCPI_ResultMnemonic(ctx, s_short[awg_cfg()->type]);
 	return SCPI_RES_OK;
 }
 
@@ -73,19 +108,22 @@ scpi_result_t scpi_awg_output(scpi_t *ctx)
 {
 	scpi_bool_t on;
 
-	if (!SCPI_ParamBool(ctx, &on, TRUE)) {
-		return SCPI_RES_ERR;
-	}
-	s_awg.on = on;
-	if (awg_apply()) {
-		SCPI_ErrorPush(ctx, SCPI_ERROR_HARDWARE_ERROR);
-		return SCPI_RES_ERR;
-	}
-	return SCPI_RES_OK;
+	return SCPI_ParamBool(ctx, &on, TRUE) ? res(ctx, awg_enable(on)) : SCPI_RES_ERR;
 }
 
 scpi_result_t scpi_awg_output_q(scpi_t *ctx)
 {
-	SCPI_ResultBool(ctx, s_awg.on);
+	SCPI_ResultBool(ctx, awg_cfg()->on);
 	return SCPI_RES_OK;
 }
+
+#else   /* no AWG driver: every command is a hardware error */
+
+#define NOAWG(name) scpi_result_t name(scpi_t *ctx) { SCPI_ErrorPush(ctx, SCPI_ERROR_HARDWARE_ERROR); return SCPI_RES_ERR; }
+NOAWG(scpi_awg_volt) NOAWG(scpi_awg_volt_q) NOAWG(scpi_awg_offs) NOAWG(scpi_awg_offs_q)
+NOAWG(scpi_awg_output) NOAWG(scpi_awg_output_q) NOAWG(scpi_awg_freq) NOAWG(scpi_awg_freq_q)
+NOAWG(scpi_awg_dcycle) NOAWG(scpi_awg_dcycle_q) NOAWG(scpi_awg_symm) NOAWG(scpi_awg_symm_q)
+NOAWG(scpi_awg_trap_rise) NOAWG(scpi_awg_trap_rise_q) NOAWG(scpi_awg_trap_high) NOAWG(scpi_awg_trap_high_q)
+NOAWG(scpi_awg_trap_fall) NOAWG(scpi_awg_trap_fall_q) NOAWG(scpi_awg_func) NOAWG(scpi_awg_func_q)
+
+#endif

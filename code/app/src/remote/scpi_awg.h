@@ -16,5 +16,19 @@ scpi_result_t scpi_awg_offs(scpi_t *ctx);
 scpi_result_t scpi_awg_offs_q(scpi_t *ctx);
 scpi_result_t scpi_awg_output(scpi_t *ctx);
 scpi_result_t scpi_awg_output_q(scpi_t *ctx);
+scpi_result_t scpi_awg_freq(scpi_t *ctx);
+scpi_result_t scpi_awg_freq_q(scpi_t *ctx);
+scpi_result_t scpi_awg_dcycle(scpi_t *ctx);
+scpi_result_t scpi_awg_dcycle_q(scpi_t *ctx);
+scpi_result_t scpi_awg_symm(scpi_t *ctx);
+scpi_result_t scpi_awg_symm_q(scpi_t *ctx);
+scpi_result_t scpi_awg_trap_rise(scpi_t *ctx);
+scpi_result_t scpi_awg_trap_rise_q(scpi_t *ctx);
+scpi_result_t scpi_awg_trap_high(scpi_t *ctx);
+scpi_result_t scpi_awg_trap_high_q(scpi_t *ctx);
+scpi_result_t scpi_awg_trap_fall(scpi_t *ctx);
+scpi_result_t scpi_awg_trap_fall_q(scpi_t *ctx);
+scpi_result_t scpi_awg_func(scpi_t *ctx);
+scpi_result_t scpi_awg_func_q(scpi_t *ctx);
 
 #endif

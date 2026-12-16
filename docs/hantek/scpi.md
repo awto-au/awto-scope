@@ -62,16 +62,21 @@ The aw2 firmware speaks SCPI text. The commands are IEEE 488.2 common commands p
 | `:WAVeform:DATA?` | IEEE 488.2 block `#3256` + 256 codes, oldest first, trigger at sample 128. The record can span more than the 12 screen divisions. |
 | `:MEASure:ITEM? <item>[,CHAN1\|CHAN2]` | `VMAX VMIN VPP VTOP VBASe VAMP VMID VAVG VRMS` (V, probe included), `PERiod RTIMe FTIMe PWIDth NWIDth` (s), `FREQuency` (Hz), `OVERshoot PREShoot PDUTy NDUTy` (fractions), over the whole 256-sample record. VRMS is about zero. `9.9E37` if not computable. |
 | `:MEASure:ITEM? VDC\|VACRMS\|VTRMS\|MFREQuency[,CHAN1\|CHAN2[,<frames>]]` | Meter readings over `<frames>` fresh captures (1..128, default 32; one if stopped): DC mean, AC RMS, AC+DC RMS (V), frequency (Hz). Windowed to whole periods. See meter.md. |
-| `:SOURce:VOLTage[:AMPLitude] <Vpp>` `[?]` | AWG sine amplitude, peak-to-peak (Rigol DG), 0..20. Peak = Vpp/2. Words from the unit's stored cal (MachXO2 UFM 0x29C..0x2A4: REG1c = peak x cal / 2.5 x 32767), 1.0 / 0 if none. Applied to whichever FPGA design answers (aw2 or stock V07). |
-| `:SOURce:VOLTage:OFFSet <V>` `[?]` | AWG offset, -10..10. REG1e = 32767 - (off + trim) x cal / 2.5 x 32767. |
-| `:OUTPut ON\|OFF` `[?]` | Output on applies amplitude and offset as a 1 kHz sine; off writes amplitude 0 (stock: clears REG02 bit6). Starts off. |
+| `:SOURce:FUNCtion[:SHAPe] SQUare\|RAMP\|SINusoid\|TRAPezoid\|ARB1..ARB4` `[?]` | AWG waveform (query: `SQU RAMP SIN TRAP ARB1..4`). Frequency is clamped to the type's maximum. aw2 gateware: SIN/SQU/RAMP only, others -221. ARBn needs a stored slot. |
+| `:SOURce:FREQuency[:FIXed] <Hz>` `[?]` | 1 Hz up to square 10 MHz, ramp 1 MHz, sine 25 MHz, trapezoid 5 MHz, arb 25 MHz; above that -222. V07: DDS word = Hz x 2^32 / 250 MHz. |
+| `:SOURce:VOLTage[:AMPLitude] <Vpp>` `[?]` | AWG peak-to-peak (Rigol DG). Peak = Vpp/2; peak + \|offset\| <= 2.5 V (stock clamp), else -222. Words from the unit's stored cal (MachXO2 UFM 0x29C..0x2A4: REG1c = peak x cal / 2.5 x 32767), 1.0 / 0 if none. Applied to whichever FPGA design answers (aw2 or stock V07). |
+| `:SOURce:VOLTage:OFFSet <V>` `[?]` | AWG offset. REG1e = 32767 - (off + trim) x cal / 2.5 x 32767. Same 2.5 V clamp. |
+| `:SOURce:FUNCtion:SQUare:DCYCle <pct>` `[?]` | Square duty, 1..99 |
+| `:SOURce:FUNCtion:RAMP:SYMMetry <pct>` `[?]` | Ramp symmetry (rising share of the period), 1..99 |
+| `:SOURce:FUNCtion:TRAPezoid:RISE\|HIGH\|FALL <pct>` `[?]` | Trapezoid segment shares, each >= 1, sum <= 100 (the rest is the low level); defaults 25/25/25. Lower another field first to make room. |
+| `:OUTPut ON\|OFF` `[?]` | Output on writes shape, frequency, amplitude and offset (V07: table, REG18, REG1c/1e, REG02 bit6); off writes amplitude 0 and clears REG02 bit6. Starts off. Defaults: sine 1 kHz, 1 V peak, 0 V. |
 
 Channel queries before any setting since boot queue -230 "Data corrupt or stale" and reply `9.9E37`. The relays latch, so their power-up state is unknown. A setting made with the shell command `fpga afe` counts as known.
 
 ## Not yet
 
 - Calibrated volts (per-range offset and gain), 1-2-5 sample rates on the aw2 gateware (decimation is powers of two only).
-- DMM (Agilent 34401) dialect, AWG waveforms other than sine.
+- DMM (Agilent 34401) dialect; AWG arb upload over SCPI (arb slots load through the driver API).
 - USBTMC: Zephyr's class is device_next only (awto-2000#226).
 
 ## Testing

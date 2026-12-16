@@ -58,6 +58,17 @@ int stock_fpga_cap_poll(uint16_t *trig, uint16_t *end);
 /* 'pairs' CH1/CH2 samples from even ring byte 'start', wrapping at STOCK_RING. */
 int stock_fpga_cap_read(uint16_t start, uint8_t *ch1, uint8_t *ch2, size_t pairs);
 
+/* Output: REG1c amp / REG1e offset words, hz, enable (REG02 bit6). load_table: send sample(ctx, 0..511)
+ * (logical, + = positive output; negated here) before enabling; needed after boot and on a shape change. */
+struct stock_awg {
+	uint16_t amp, off;
+	uint32_t hz;
+	bool     on, load_table;
+	int16_t  (*sample)(void *ctx, unsigned idx);
+	void     *ctx;
+};
+int stock_fpga_awg_set(const struct stock_awg *a);
+
 /* Sine out: REG1c amp word, REG1e offset word, hz (0 = output off). */
 int stock_fpga_awg(uint16_t amp, uint16_t off, uint32_t hz);
 

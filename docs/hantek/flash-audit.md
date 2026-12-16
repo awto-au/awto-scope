@@ -23,10 +23,11 @@ DTS partitions (`hantek_2d82.dts`):
 | Partition | Offset | Size | Note |
 |---|---|---|---|
 | boot_partition | 0x00000 | 20 KB (0x5000) | vendor DFU bootloader, read-only, must stay (F1+Power DFU entry) |
-| slot0_partition | 0x05000 | 488 KB (0x7A000) | app |
+| slot0_partition | 0x05000 | 480 KB (0x78000) | app |
+| arb_partition | 0x7D000 | 8 KB | AWG arb waveforms, 4 slots x one 2 KB page (`awg.c`) |
 | nvs_partition | 0x7F000 | 4 KB | stock UFM backup (`calibration.c`); 2 x 2 KB sectors = NVS minimum |
 
-- 20 + 488 + 4 = 512 KB: nothing unassigned.
+- 20 + 480 + 8 + 4 = 512 KB: nothing unassigned.
 - App headroom at 1785972: 499,712 - 372,040 = 127,672 B (25.6 % of slot0) in the diag build.
 - Finding: the linker FLASH region is `flash0 - FLASH_LOAD_OFFSET` = 503,808 B (492 KB), not slot0 (499,712 B).
   - It includes the NVS sector. Build summary % is against 503,808, so 100 % is 4,096 B past slot0.

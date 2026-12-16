@@ -63,7 +63,7 @@ static void collect(struct persist_settings *s)
 	s->sys = s_sys;
 	s->scope = s_scope_set;
 #ifdef CONFIG_AW2_AWG
-	s->awg_hz = awg_freq_get();
+	s->awg_hz = awg_cfg()->freq_hz;
 #endif
 	for (unsigned int ch = 0; ch < 2; ch++) {
 		struct fpga_afe a;
