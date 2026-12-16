@@ -50,26 +50,22 @@ static int arb_read(unsigned slot, unsigned off, void *buf, size_t n)
 	return flash_read(ARB_DEV, ARB_BASE + slot * ARB_PAGE + off, buf, n);
 }
 
-bool awg_arb_valid(unsigned slot)
+/* Uploads live in RAM and play from there; flash is written only by awg_arb_save() (awto-2000#307). */
+static int16_t s_arb_ram[A2K_AWG_SLOTS][A2K_AWG_PTS];
+static bool s_arb_ok[A2K_AWG_SLOTS];
+
+/* Saved slot in flash: header {crc32, magic} then the samples. Read-only except awg_arb_save(). */
+static bool flash_slot_load(unsigned slot, int16_t out[A2K_AWG_PTS])
 {
 	uint32_t h[2];
-	bool ok = false;
 
-	if (slot >= A2K_AWG_SLOTS) {
-		return false;
-	}
-	if (!arb_read(slot, 0, h, sizeof(h)) && h[1] == ARB_MAGIC) {
-		uint32_t crc = 0;
-		int16_t buf[ARB_CHUNK];
+	return !arb_read(slot, 0, h, sizeof(h)) && h[1] == ARB_MAGIC &&
+	       !arb_read(slot, ARB_HDR, out, ARB_BYTES) && crc32_ieee((const uint8_t *)out, ARB_BYTES) == h[0];
+}
 
-		ok = true;
-		for (unsigned i = 0; ok && i < A2K_AWG_PTS; i += ARB_CHUNK) {
-			ok = !arb_read(slot, ARB_HDR + 2 * i, buf, sizeof(buf));
-			crc = crc32_ieee_update(crc, (uint8_t *)buf, sizeof(buf));
-		}
-		ok = ok && crc == h[0];
-	}
-	return ok;
+bool awg_arb_valid(unsigned slot)
+{
+	return slot < A2K_AWG_SLOTS && s_arb_ok[slot];
 }
 
 int awg_arb_read(unsigned slot, int16_t samples[A2K_AWG_PTS])
@@ -77,37 +73,27 @@ int awg_arb_read(unsigned slot, int16_t samples[A2K_AWG_PTS])
 	if (slot >= A2K_AWG_SLOTS) {
 		return -EINVAL;
 	}
-	if (!awg_arb_valid(slot)) {
+	if (!s_arb_ok[slot]) {
 		return -ENOENT;
 	}
-	return arb_read(slot, ARB_HDR, samples, ARB_BYTES);
+	k_mutex_lock(&s_lock, K_FOREVER);
+	memcpy(samples, s_arb_ram[slot], ARB_BYTES);
+	k_mutex_unlock(&s_lock);
+	return 0;
 }
-
-/* Arb sample source: flash read in ARB_CHUNK blocks (the table loop walks 0..511 in order). */
-static int16_t s_arb_chunk[ARB_CHUNK];
-static int s_arb_base = -1, s_arb_slot = -1;
 
 static int awg_apply(bool table);
 
 int awg_arb_store(unsigned slot, const int16_t samples[A2K_AWG_PTS])
 {
-	uint32_t h[2] = { crc32_ieee((const uint8_t *)samples, ARB_BYTES), ARB_MAGIC };
-	int rc;
+	int rc = 0;
 
 	if (slot >= A2K_AWG_SLOTS) {
 		return -EINVAL;
 	}
-	const off_t base = ARB_BASE + slot * ARB_PAGE;
-
-	rc = flash_erase(ARB_DEV, base, ARB_PAGE);
-	rc = rc ?: flash_write(ARB_DEV, base + ARB_HDR, samples, ARB_BYTES);
-	rc = rc ?: flash_write(ARB_DEV, base, h, sizeof(h));
-	if (rc) {
-		LOG_ERR("awg: arb%u store rc=%d", slot + 1, rc);
-		return rc;
-	}
 	k_mutex_lock(&s_lock, K_FOREVER);
-	s_arb_base = -1;
+	memcpy(s_arb_ram[slot], samples, ARB_BYTES);
+	s_arb_ok[slot] = true;
 	if (A2K_AWG_IS_ARB(s_cfg.type) && s_cfg.type - A2K_AWG_ARB1 == slot) {
 		s_table_ok = false;
 		rc = s_cfg.on ? awg_apply(true) : 0;
@@ -117,18 +103,40 @@ int awg_arb_store(unsigned slot, const int16_t samples[A2K_AWG_PTS])
 	return rc;
 }
 
+int awg_arb_save(unsigned slot)
+{
+	static int16_t buf[A2K_AWG_PTS];   /* off the caller's stack; s_save_lock serialises */
+	static K_MUTEX_DEFINE(s_save_lock);
+	int rc;
+
+	if (slot >= A2K_AWG_SLOTS) {
+		return -EINVAL;
+	}
+	k_mutex_lock(&s_save_lock, K_FOREVER);
+	rc = awg_arb_read(slot, buf);
+	if (rc) {
+		k_mutex_unlock(&s_save_lock);
+		return rc;
+	}
+	uint32_t h[2] = { crc32_ieee((const uint8_t *)buf, ARB_BYTES), ARB_MAGIC };
+	const off_t base = ARB_BASE + slot * ARB_PAGE;
+
+	rc = flash_erase(ARB_DEV, base, ARB_PAGE);
+	rc = rc ?: flash_write(ARB_DEV, base + ARB_HDR, buf, ARB_BYTES);
+	rc = rc ?: flash_write(ARB_DEV, base, h, sizeof(h));   /* header last: a torn save reads as empty */
+	k_mutex_unlock(&s_save_lock);
+	if (rc) {
+		LOG_ERR("awg: arb%u save rc=%d", slot + 1, rc);
+	} else {
+		LOG_INF("awg: arb%u saved to flash", slot + 1);
+	}
+	return rc;
+}
+
+/* Caller holds s_lock. */
 static int16_t arb_sample(unsigned slot, unsigned i)
 {
-	const unsigned base = i - i % ARB_CHUNK;
-
-	if (s_arb_slot != (int)slot || s_arb_base != (int)base) {
-		if (arb_read(slot, ARB_HDR + 2 * base, s_arb_chunk, sizeof(s_arb_chunk))) {
-			return 0;
-		}
-		s_arb_slot = slot;
-		s_arb_base = base;
-	}
-	return s_arb_chunk[i - base];
+	return s_arb_ok[slot] ? s_arb_ram[slot][i] : 0;
 }
 
 static struct a2k_awg_shape shape_of(const struct awg_cfg *c)
@@ -371,9 +379,15 @@ const a2k_drv_t *awg_status(void) { return &s_status; }
 
 int awg_init(void)
 {
+	unsigned saved = 0;
+
+	for (unsigned i = 0; i < A2K_AWG_SLOTS; i++) {   /* saved slots -> RAM; flash is only read here */
+		s_arb_ok[i] = flash_slot_load(i, s_arb_ram[i]);
+		saved += s_arb_ok[i];
+	}
 	s_status.enabled = true;
 	s_status.ok = true;
-	LOG_INF("awg: V07 + aw2 backends, %u arb slots", A2K_AWG_SLOTS);
+	LOG_INF("awg: V07 + aw2 backends, %u arb slots (%u saved)", A2K_AWG_SLOTS, saved);
 	return 0;
 }
 

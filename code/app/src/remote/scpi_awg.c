@@ -23,13 +23,18 @@ static const scpi_choice_def_t s_funcs[] = {
 };
 static const char *const s_short[A2K_AWG_TYPES] = { "SQU", "RAMP", "SIN", "TRAP", "ARB1", "ARB2", "ARB3", "ARB4" };
 
+#ifndef SCPI_ERROR_DATA_CORRUPT
+#define SCPI_ERROR_DATA_CORRUPT (-230)   /* not in the reduced error list */
+#endif
+
 static scpi_result_t res(scpi_t *ctx, int rc)
 {
 	if (rc == 0) {
 		return SCPI_RES_OK;
 	}
 	SCPI_ErrorPush(ctx, rc == -ERANGE ? SCPI_ERROR_DATA_OUT_OF_RANGE :
-			    rc == -ENOTSUP ? SCPI_ERROR_SETTINGS_CONFLICT : SCPI_ERROR_HARDWARE_ERROR);
+			    rc == -ENOTSUP ? SCPI_ERROR_SETTINGS_CONFLICT :
+			    rc == -ENOENT ? SCPI_ERROR_DATA_CORRUPT : SCPI_ERROR_HARDWARE_ERROR);
 	return SCPI_RES_ERR;
 }
 
@@ -108,7 +113,21 @@ scpi_result_t scpi_awg_func_q(scpi_t *ctx)
 	return SCPI_RES_OK;
 }
 
-/* SOURce:ARB<n>:DATA <#nLLL block of int16 LE>: 1..A2K_AWG_PTS points, held to the table length. */
+/* SOURce:ARB<n>:SAVE: write slot n (RAM) to flash. The only arb flash write (awto-2000#307, #310). */
+scpi_result_t scpi_awg_arb_save(scpi_t *ctx)
+{
+	int32_t slot;
+
+	SCPI_CommandNumbers(ctx, &slot, 1, 1);
+	if (slot < 1 || slot > A2K_AWG_SLOTS) {
+		SCPI_ErrorPush(ctx, SCPI_ERROR_HEADER_SUFFIX_OUTOFRANGE);
+		return SCPI_RES_ERR;
+	}
+	return res(ctx, awg_arb_save(slot - 1));
+}
+
+/* SOURce:ARB<n>:DATA <#nLLL block of int16 LE>: 1..A2K_AWG_PTS points, held to the table length.
+ * RAM only; :SAVE stores it. */
 scpi_result_t scpi_awg_arb_data(scpi_t *ctx)
 {
 	static int16_t s_arb[A2K_AWG_PTS];   /* SCPI thread only */
@@ -156,6 +175,6 @@ NOAWG(scpi_awg_volt) NOAWG(scpi_awg_volt_q) NOAWG(scpi_awg_offs) NOAWG(scpi_awg_
 NOAWG(scpi_awg_output) NOAWG(scpi_awg_output_q) NOAWG(scpi_awg_freq) NOAWG(scpi_awg_freq_q)
 NOAWG(scpi_awg_dcycle) NOAWG(scpi_awg_dcycle_q) NOAWG(scpi_awg_symm) NOAWG(scpi_awg_symm_q)
 NOAWG(scpi_awg_trap_rise) NOAWG(scpi_awg_trap_rise_q) NOAWG(scpi_awg_trap_high) NOAWG(scpi_awg_trap_high_q)
-NOAWG(scpi_awg_trap_fall) NOAWG(scpi_awg_trap_fall_q) NOAWG(scpi_awg_arb_data) NOAWG(scpi_awg_func) NOAWG(scpi_awg_func_q)
+NOAWG(scpi_awg_trap_fall) NOAWG(scpi_awg_trap_fall_q) NOAWG(scpi_awg_arb_data) NOAWG(scpi_awg_arb_save) NOAWG(scpi_awg_func) NOAWG(scpi_awg_func_q)
 
 #endif
