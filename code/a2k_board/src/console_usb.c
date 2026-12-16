@@ -127,6 +127,10 @@ int console_usb_init(void)
 		LOG_ERR("console_usb: usbd enable failed (%d)", rc);
 		return rc;
 	}
+	if (a2k_usbd_hantek_mode()) {
+		LOG_INF("console_usb: Hantek USB mode has no console port");
+		return -ENODEV;
+	}
 	struct shell_transport *t = (struct shell_transport *)sh->iface;
 	struct shell_uart_common *common = t->ctx;
 

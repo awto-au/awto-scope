@@ -1,22 +1,23 @@
 /* USB device (device_next): one device, both CDC ACM instances, serial from unit identity. */
 #include "a2k_board/usbd_dev.h"
 #include "a2k_board/unit_id.h"
+#include "a2k_board/calibration.h"
 
 #include <errno.h>
+#include <string.h>
 #include <zephyr/device.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
+#include <zephyr/shell/shell.h>
+#include <zephyr/sys/reboot.h>
 #include <zephyr/usb/usbd.h>
 
 LOG_MODULE_REGISTER(a2k_usbd, LOG_LEVEL_INF);
 
-#if defined(CONFIG_AW2_USB_HANTEK)
-#define A2K_USB_VID 0x0483   /* stock Hantek 2D42 ids: the PC app and hanteker match on them */
-#define A2K_USB_PID 0x2D42
-#else
 #define A2K_USB_VID 0x2FE3   /* unchanged from the legacy stack so host rules keep matching */
 #define A2K_USB_PID 0x0100
-#endif
+#define HANTEK_VID  0x0483   /* stock Hantek 2D42 ids: the PC app and hanteker match on them */
+#define HANTEK_PID  0x2D42
 #define A2K_USB_MAX_POWER 50 /* 2 mA units, as the legacy CONFIG_USB_MAX_POWER */
 
 USBD_DEVICE_DEFINE(s_usbd, DEVICE_DT_GET(DT_NODELABEL(zephyr_udc0)), A2K_USB_VID, A2K_USB_PID);
@@ -35,6 +36,16 @@ static struct usbd_desc_node s_sn = {
 };
 
 static bool s_ready;
+static bool s_hantek;
+
+/* Class instance names (USBD_DEFINE_CLASS): left out of the personality that does not use them. */
+static const char *const s_bl_default[] = { "a2k_hantek", NULL };
+static const char *const s_bl_hantek[] = { "cdc_acm_1", NULL };   /* console port: no packet memory left */
+
+bool a2k_usbd_hantek_mode(void)
+{
+	return s_hantek;
+}
 
 static int usbd_setup(void)
 {
@@ -54,7 +65,9 @@ static int usbd_setup(void)
 		err = usbd_add_configuration(&s_usbd, USBD_SPEED_FS, &s_fs_config);
 	}
 	if (!err) {
-		err = usbd_register_all_classes(&s_usbd, USBD_SPEED_FS, 1, NULL);
+		err = usbd_register_all_classes(&s_usbd, USBD_SPEED_FS, 1,
+						IS_ENABLED(CONFIG_AW2_USB_HANTEK) ?
+						(s_hantek ? s_bl_hantek : s_bl_default) : NULL);
 	}
 	if (err) {
 		return err;
@@ -62,7 +75,14 @@ static int usbd_setup(void)
 	/* Interface Association Descriptors: composite device class triple */
 	usbd_device_set_code_triple(&s_usbd, USBD_SPEED_FS, USB_BCC_MISCELLANEOUS, 0x02, 0x01);
 	usbd_self_powered(&s_usbd, true);
-	return usbd_init(&s_usbd);
+	err = usbd_init(&s_usbd);
+	if (!err && s_hantek) {
+		err = usbd_device_set_vid(&s_usbd, HANTEK_VID);
+		if (!err) {
+			err = usbd_device_set_pid(&s_usbd, HANTEK_PID);
+		}
+	}
+	return err;
 }
 
 int a2k_usbd_enable(void)
@@ -71,6 +91,11 @@ int a2k_usbd_enable(void)
 
 	if (s_ready) {
 		return 0;
+	}
+	if (IS_ENABLED(CONFIG_AW2_USB_HANTEK)) {
+		uint8_t m = 0;
+
+		s_hantek = calibration_kv_get(CALIBRATION_KV_USB_MODE, &m, 1) == 0 && m == 1;
 	}
 	err = usbd_setup();
 	if (err) {
@@ -85,3 +110,35 @@ int a2k_usbd_enable(void)
 	s_ready = true;
 	return 0;
 }
+
+#if defined(CONFIG_AW2_USB_HANTEK) && defined(CONFIG_SHELL)
+/* Saved, applied at the next boot: the descriptor set is fixed once the host has enumerated. */
+static int cmd_usbmode(const struct shell *sh, size_t argc, char **argv)
+{
+	uint8_t m;
+
+	if (argc < 2) {
+		shell_print(sh, "usb mode: %s (usbmode hantek|default saves and reboots)",
+			    s_hantek ? "hantek" : "default");
+		return 0;
+	}
+	if (strcmp(argv[1], "hantek") == 0) {
+		m = 1;
+	} else if (strcmp(argv[1], "default") == 0) {
+		m = 0;
+	} else {
+		shell_error(sh, "usage: usbmode [hantek|default]");
+		return -EINVAL;
+	}
+	if (calibration_kv_set(CALIBRATION_KV_USB_MODE, &m, 1)) {
+		shell_error(sh, "save failed (no NVS)");
+		return -EIO;
+	}
+	shell_print(sh, "saved, rebooting");
+	k_msleep(100);   /* shell TX ring drains at 115200 baud: 40 B = 3.5 ms, 100 ms is ample */
+	sys_reboot(SYS_REBOOT_COLD);
+	return 0;
+}
+
+SHELL_CMD_ARG_REGISTER(usbmode, NULL, "usbmode [hantek|default]: USB personality, saved, reboots", cmd_usbmode, 1, 1);
+#endif

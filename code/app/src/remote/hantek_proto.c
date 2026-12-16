@@ -22,7 +22,7 @@ LOG_MODULE_REGISTER(hantek, LOG_LEVEL_INF);
 #define SERIAL_LEN  35        /* stock sends 0x27 = 4 + 32 + 3 */
 #define VERSION_LEN 20
 #define WAVE_MAX    6144u     /* stock capture buffer; a longer window overruns it there */
-#define KEY_Q       16
+#define KEY_Q       8
 #define AWG_MAX_MV  10000     /* the cal formula saturates its 16-bit word beyond this */
 #define LEVEL_BIAS  28        /* stock level + 100 -> ADC code: 128 + level = value + 28 */
 
@@ -38,7 +38,7 @@ static uint16_t s_cursor;
 static bool s_rearm;
 static struct scope_frame s_frame;
 static struct {
-	uint32_t cmds, ignored, refused, waves;
+	uint16_t cmds, ignored, refused, waves;
 } s_st;
 
 __weak void hantek_hook_scope(uint8_t cmd, const struct ht_scope *s)

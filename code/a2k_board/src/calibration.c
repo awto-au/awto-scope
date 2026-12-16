@@ -126,6 +126,22 @@ int calibration_init(void)
 	return 0;
 }
 
+int calibration_kv_get(uint16_t id, void *buf, size_t len)
+{
+	if (!s_status.ok) {
+		return -ENODEV;
+	}
+	return nvs_read(&s_nvs, id, buf, len) == (ssize_t)len ? 0 : -ENOENT;
+}
+
+int calibration_kv_set(uint16_t id, const void *buf, size_t len)
+{
+	if (!s_status.ok) {
+		return -ENODEV;
+	}
+	return nvs_write(&s_nvs, id, buf, len) < 0 ? -EIO : 0;
+}
+
 const a2k_drv_t *calibration_status(void) { return &s_status; }
 
 #endif /* CONFIG_AW2_CALIBRATION */

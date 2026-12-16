@@ -16,14 +16,15 @@ interoperability and RE reference). For the **NEW clean-room Zephyr firmware's**
 
 ---
 
-## aw2 firmware implementation (CONFIG_AW2_USB_HANTEK)
+## aw2 firmware implementation (USB personality `hantek`)
 
 Code: `code/a2k_board/src/usb_scope.c` (transport), `code/app/src/remote/hantek_proto.c` (dispatch), `code/lib/src/proto/hantek.c` (parse/pack, host-tested).
 
 **Transport**
-- Build: `EXTRA_CONF_FILE` += `hantek_usb.conf`, `DTC_OVERLAY_FILE` += `boards/hantek_usb.overlay`. Default builds are unchanged (VID `0x2FE3` PID `0x0100`, two CDC ports).
-- Device `0x0483:0x2D42`. Interface 0 = vendor class (`0xFF`), bulk OUT `0x02`, bulk IN `0x81`, MPS 64. A spare bulk OUT `0x01` is declared first so first-free assignment lands the real OUT on `0x02`.
-- SCPI CDC ACM moves to interfaces 1-2 (by-id `-if01`). Console CDC port is dropped: USB packet memory is 512 B (btable 64 + EP0 128 + 144 per CDC port + 128 for a bulk pair), a third interface does not fit. Shell and logs stay on USART1.
+- One image, two USB personalities, chosen at boot from a setting saved in NVS (key `0x10`). Shell: `usbmode` shows it, `usbmode hantek|default` saves and reboots.
+- `default`: `0x2FE3:0x0100`, SCPI CDC if00, console CDC if02. By-id names unchanged.
+- `hantek`: `0x0483:0x2D42`. Interface 0 = vendor class (`0xFF`), bulk OUT `0x02`, bulk IN `0x81`, MPS 64. A spare 8 B bulk OUT `0x01` is declared first so first-free assignment lands the real OUT on `0x02`. SCPI CDC ACM is interface 1-2 (by-id `-if01`). The console CDC port is not registered; shell and logs stay on USART1.
+- Packet memory (udc_stm32, 512 B): btable 64 + EP0 128 = 192. default: 2 CDC ports x 144 (INT 16, OUT 64, IN 64) = 480. hantek: spare 8 + OUT 64 + IN 64 = 136, one CDC 144, total 472. A 64 B spare OUT would make 528 and fail SET_CONFIGURATION.
 - One command in flight: the OUT endpoint is re-armed after the reply. Handler runs on the system workqueue. A reply packet the host does not take within 100 ms is dropped and logged.
 - Host tools claim the first interface that opens (hanteker), so the vendor interface is first. The stock Windows driver binds by device VID/PID and may not bind a composite device.
 

@@ -139,13 +139,14 @@ config AW2_USB
     depends on USB_DEVICE_STACK_NEXT
 
 config AW2_USB_HANTEK
-    bool "Stock Hantek PC protocol: vendor bulk interface 0, VID 0483 PID 2D42"
+    bool "Stock Hantek PC protocol on a vendor bulk interface (runtime USB personality)"
     depends on AW2_USB
+    default y
     help
-      Lets the stock PC app and hanteker-style tools talk to aw2 (docs/hantek/usb-protocol.md).
-      The 512 B USB packet memory has no room for a third bulk interface: build it with
-      app/hantek_usb.conf + app/boards/hantek_usb.overlay, which drop the console CDC port.
-      The SCPI CDC port moves from interface 0 to 1 (its by-id name ends -if01).
+      Both USB personalities are in the image; `usbmode hantek|default` picks one at the next boot.
+      Hantek: VID 0483 PID 2D42, vendor bulk interface 0, SCPI CDC if01, no console CDC port
+      (512 B of USB packet memory has no room for a third). Default: 2FE3:0100, SCPI if00, console.
+      docs/hantek/usb-protocol.md
 
 config AW2_SHELL_UART_RING
     bool "Shell on USART1 via one circular RX DMA ring (replaces SHELL_BACKEND_SERIAL)"

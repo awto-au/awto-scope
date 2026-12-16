@@ -45,11 +45,11 @@ struct ht_desc {
 	struct usb_desc_header nil;
 };
 
-#define EP_DESC(addr)                                                                            \
+#define EP_DESC(addr, mps)                                                                       \
 	{                                                                                        \
 		.bLength = sizeof(struct usb_ep_descriptor),                                     \
 		.bDescriptorType = USB_DESC_ENDPOINT, .bEndpointAddress = (addr),                \
-		.bmAttributes = USB_EP_TYPE_BULK, .wMaxPacketSize = sys_cpu_to_le16(EP_MPS),     \
+		.bmAttributes = USB_EP_TYPE_BULK, .wMaxPacketSize = sys_cpu_to_le16(mps),        \
 	}
 
 static struct ht_desc s_desc = {
@@ -59,9 +59,9 @@ static struct ht_desc s_desc = {
 		.bNumEndpoints = 3,
 		.bInterfaceClass = USB_BCC_VENDOR,
 	},
-	.spare_out = EP_DESC(0x01),
-	.out = EP_DESC(0x02),
-	.in = EP_DESC(0x81),
+	.spare_out = EP_DESC(0x01, 8),   /* 8 B of packet memory: 64 B does not fit beside the CDC port */
+	.out = EP_DESC(0x02, EP_MPS),
+	.in = EP_DESC(0x81, EP_MPS),
 };
 
 static const struct usb_desc_header *const s_fs_desc[] = {
@@ -76,8 +76,7 @@ static struct usbd_class_data *s_cd;
 static usb_scope_rx_fn s_handler;
 static struct usb_scope_stats s_st;
 static volatile bool s_ready;
-static uint8_t s_rx[EP_MPS];
-static size_t s_rx_len;
+static struct net_buf *s_rx_buf;   /* held until the handler is done: no copy */
 static struct k_work s_work;
 static K_SEM_DEFINE(s_tx_done, 0, 1);
 
@@ -105,8 +104,10 @@ static void rx_work(struct k_work *w)
 {
 	ARG_UNUSED(w);
 	if (s_handler != NULL) {
-		s_handler(s_rx, s_rx_len);
+		s_handler(s_rx_buf->data, s_rx_buf->len);
 	}
+	usbd_ep_buf_free(usbd_class_get_ctx(s_cd), s_rx_buf);
+	s_rx_buf = NULL;
 	if (s_ready) {
 		arm_out();
 	}
@@ -169,10 +170,10 @@ static int ht_request(struct usbd_class_data *const c_data, struct net_buf *buf,
 
 	if (bi->ep == s_desc.out.bEndpointAddress) {
 		if (err == 0 && buf->len > 0) {
-			s_rx_len = MIN(buf->len, sizeof(s_rx));
-			memcpy(s_rx, buf->data, s_rx_len);
+			s_rx_buf = buf;
 			s_st.rx++;
 			k_work_submit(&s_work);   /* re-armed when the handler is done: one command in flight */
+			return 0;
 		} else if (err == 0) {
 			arm_out();   /* zero length packet */
 		} else if (err != -ECONNABORTED) {
@@ -219,7 +220,7 @@ static const void *ht_get_desc(struct usbd_class_data *const c_data, const enum 
 {
 	ARG_UNUSED(c_data);
 	ARG_UNUSED(speed);
-	return s_fs_desc;
+	return (const void *)s_fs_desc;
 }
 
 static const struct usbd_class_api s_api = {

@@ -8,7 +8,7 @@
 #include "a2k/proto/hantek.h"
 
 /* Remote keys: while the host has remote control on, the keypad hands each stock key code here
- * instead of the UI. True = consumed, queued for bank 3 read 6 (16 deep, newest dropped). */
+ * instead of the UI. True = consumed, queued for bank 3 read 6 (8 deep, newest dropped). */
 bool hantek_proto_key(uint8_t code);
 
 /* Weak hooks, default no-op. The owner of the setting overrides them.
