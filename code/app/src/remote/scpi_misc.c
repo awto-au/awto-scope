@@ -172,14 +172,13 @@ scpi_result_t scpi_auto_preset(scpi_t *ctx)
 
 /* ── :CALibrate:STARt / :STATus? ─────────────────────────────────────── */
 
-/* No offset-measure routine exists yet: STARt takes a fresh capture with the current front end and
- * reports DONE if it arrived. It applies no correction. */
+/* Offset self-cal is not implemented: STARt refuses (-200) rather than report a cal it did not do. */
 static const char *s_cal_state = "IDLE";
 
 scpi_result_t scpi_cal_start(scpi_t *ctx)
 {
-	s_cal_state = scpi_frame(ctx) ? "DONE" : "FAIL";
-	return SCPI_RES_OK;
+	SCPI_ErrorPush(ctx, SCPI_ERROR_EXECUTION_ERROR);
+	return SCPI_RES_ERR;
 }
 
 scpi_result_t scpi_cal_status_q(scpi_t *ctx)
