@@ -244,7 +244,8 @@ static bool change_pending(const struct acq_backend *be)
 
 /* Wait for a capture begun after the call: the in-flight one finishes, then a new one
  * (a2k_acq_limit_ms: 2 x (worst_ms + pending relay switching) x 1.25, + 1.25 x worst_ms for a
- * discarded capture + OFFSET_SETTLE_MS). False if none came: a stale frame is never returned as fresh. */
+ * discarded capture + OFFSET_SETTLE_MS). False if none came: a stale frame is never returned as fresh.
+ * Normal sweep waiting for a trigger: the forced frame counts, no other capture is coming. */
 bool scope_acq_fresh(struct scope_frame *out)
 {
 	uint32_t seen = 0;
@@ -269,7 +270,8 @@ bool scope_acq_fresh(struct scope_frame *out)
 	int64_t limit_ms = a2k_acq_limit_ms(worst + afe_ms) +
 			   (change_pending(be) ? (worst * 5 + 3) / 4 + OFFSET_SETTLE_MS * 5 / 4 : 0);
 
-	while (scope_acq_running() && !(any && out->start > after)) {
+	while (scope_acq_running() && !(any && (out->start > after || (out->force && !change_pending(be) &&
+								       atomic_get(&s_state) == SCOPE_ST_WAIT)))) {
 		if (k_uptime_get() - t0 > limit_ms) {
 			LOG_WRN("scope_acq: no fresh capture in %lld ms (limit %lld ms)",
 				k_uptime_get() - t0, limit_ms);
