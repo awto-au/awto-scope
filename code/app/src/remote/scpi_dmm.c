@@ -2,6 +2,7 @@
 #include "remote/scpi_dmm.h"
 
 #if defined(CONFIG_AW2_DMM)
+#include <errno.h>
 #include <math.h>
 #include "a2k_board/dmm.h"
 #include "a2k/dsp/scale.h"
@@ -55,13 +56,17 @@ scpi_result_t scpi_dmm_meas_q(scpi_t *ctx)
 	if (!screen_dmm_hold()) {
 		s_held_ok = false;
 	} else if (!s_held_ok) {
-		s_held_ok = dmm_reading_get(&s_held, NULL) == 0;
+		int hrc = dmm_reading_get(&s_held, NULL);
+
+		s_held_ok = hrc == 0 || hrc == -EOVERFLOW;   /* OL decodes as -EOVERFLOW */
 	}
 	if (s_held_ok) {
 		r = s_held;
 		ok = true;
 	} else {
-		ok = dmm_reading_get(&r, NULL) == 0;
+		int rc = dmm_reading_get(&r, NULL);
+
+		ok = rc == 0 || rc == -EOVERFLOW;
 	}
 	if (ok && r.status == DMM_OK) {
 		v = (float)r.count * a2k_pow10f(r.exp10);
@@ -83,7 +88,9 @@ scpi_result_t scpi_dmm_hold(scpi_t *ctx)
 	s_held_ok = false;
 	screen_dmm_hold_set(on);
 	if (on) {
-		s_held_ok = dmm_reading_get(&s_held, NULL) == 0;
+		int hrc = dmm_reading_get(&s_held, NULL);
+
+		s_held_ok = hrc == 0 || hrc == -EOVERFLOW;   /* OL decodes as -EOVERFLOW */
 	}
 	return SCPI_RES_OK;
 }
