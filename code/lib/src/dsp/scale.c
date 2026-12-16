@@ -22,14 +22,24 @@ int a2k_tb_decim(uint32_t tb_ns, uint16_t depth)
 	return -1;
 }
 
-int a2k_tb_ceil(double ns)
+int a2k_tb_ceil(float ns)
 {
 	for (int i = 0; i < a2k_tb_count; i++) {
-		if (a2k_tb_ns[i] >= ns * (1.0 - 1e-9)) {
+		if ((float)a2k_tb_ns[i] >= ns * (1.0f - 1e-6f)) {
 			return i;
 		}
 	}
 	return -1;
+}
+
+float a2k_pow10f(int e)
+{
+	float v = 1.0f;
+
+	for (int n = e < 0 ? -e : e; n > 0; n--) {
+		v *= 10.0f;
+	}
+	return e < 0 ? 1.0f / v : v;
 }
 
 float a2k_sample_s(uint8_t decim)

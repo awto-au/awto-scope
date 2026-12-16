@@ -21,7 +21,9 @@ extern const uint8_t  a2k_tb_count;
 /* Smallest log2 decimation whose depth-sample record spans A2K_HDIV * tb_ns; -1 if none. */
 int   a2k_tb_decim(uint32_t tb_ns, uint16_t depth);
 /* Index of the smallest step >= ns, or -1 if ns is above the largest. */
-int   a2k_tb_ceil(double ns);
+int   a2k_tb_ceil(float ns);
+/* 10^e by repeated multiply (powf() pulls in double math). */
+float a2k_pow10f(int e);
 /* Seconds per sample at log2 decimation d. */
 float a2k_sample_s(uint8_t decim);
 /* Volts per ADC code at mv_per_div. */
