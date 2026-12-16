@@ -1,5 +1,6 @@
 #include "scope_acq.h"
 #include "scope_acq_priv.h"
+#include "scope_cfg.h"
 
 #include <errno.h>
 #include <math.h>
@@ -42,6 +43,8 @@ static atomic_t s_started;       /* captures begun */
  * requests the next. Frames the screen never draws would be wasted SPI traffic. */
 static atomic_t s_running;
 static atomic_t s_trig_gen;      /* bumped by set_trigger: re-arm with the new settings */
+static atomic_t s_force;         /* forced trigger pending */
+static atomic_t s_state;         /* enum scope_status while running */
 static K_SEM_DEFINE(s_go, 0, 1);
 static K_MUTEX_DEFINE(s_lock);   /* guards s_trig and s_latest */
 static struct scope_frame s_latest;
@@ -69,6 +72,57 @@ void scope_acq_stop(void)
 bool scope_acq_running(void)
 {
 	return atomic_get(&s_running) != 0;
+}
+
+void scope_acq_kick(void)
+{
+	atomic_inc(&s_trig_gen);
+}
+
+void scope_acq_force(void)
+{
+	atomic_set(&s_force, 1);
+	atomic_inc(&s_trig_gen);
+}
+
+enum scope_status scope_acq_status(void)
+{
+	return atomic_get(&s_running) ? (enum scope_status)atomic_get(&s_state) : SCOPE_ST_STOP;
+}
+
+const char *scope_status_name(enum scope_status st)
+{
+	static const char * const n[] = { "STOP", "AUTO", "WAIT", "TRIG'D", "ROLL" };
+
+	return n[st];
+}
+
+bool scope_acq_trigger_50(void)
+{
+	uint8_t level = 0, edge, old;
+	bool ok = false;
+
+	k_mutex_lock(&s_lock, K_FOREVER);
+	if (s_latest.seq) {
+		const uint8_t *d = s_latest.src ? s_latest.s2 : s_latest.s;
+		unsigned int mn = 255, mx = 0;
+
+		for (size_t i = 0; i < sizeof(s_latest.s); i++) {
+			mn = MIN(mn, d[i]);
+			mx = MAX(mx, d[i]);
+		}
+		uint16_t gain = s_latest.src ? s_latest.gain2 : s_latest.gain;
+
+		level = (uint8_t)CLAMP(a2k_cal_inv(gain ? gain : A2K_CAL_UNITY, (int)(mn + mx) / 2),
+				       SCOPE_ACQ_LEVEL_MIN, SCOPE_ACQ_LEVEL_MAX);
+		ok = true;
+	}
+	k_mutex_unlock(&s_lock);
+	if (ok) {
+		scope_acq_get_trigger(&old, &edge);
+		scope_acq_set_trigger(level, edge);
+	}
+	return ok;
 }
 
 void scope_acq_set_trigger(uint8_t level, uint8_t edge)
@@ -281,6 +335,49 @@ static const struct acq_backend *pick(void)
 	return NULL;
 }
 
+static uint32_t s_afe_applied = UINT32_MAX;
+
+/* Push the scope_cfg front end to the relays when the configuration changed; CH2 only on V07. */
+static void afe_sync(bool dual)
+{
+	uint32_t g = scope_cfg_gen();
+
+	if (g == s_afe_applied) {
+		return;
+	}
+	for (unsigned int ch = 0; ch < (dual ? 2u : 1u); ch++) {
+		struct fpga_afe want, have;
+
+		scope_cfg_afe(ch, &want);
+		if (fpga_afe_get(ch, &have) || have.mv_per_div != want.mv_per_div || have.dc != want.dc ||
+		    have.bw_limit != want.bw_limit || have.gnd != want.gnd) {
+			if (fpga_afe_apply(ch, &want)) {
+				LOG_WRN("scope_acq: CH%u front end not applied", ch + 1);
+			}
+		}
+	}
+	s_afe_applied = g;
+}
+
+/* Trigger sample index for the horizontal position; roll and aw2 gateware stay centred. */
+static uint8_t trig_index(const struct acq_backend *be, uint8_t tb, int hpos)
+{
+	if (be != &acq_stock || tb >= A2K_TB_ROLL_FIRST) {
+		return SCOPE_ACQ_TRIG_INDEX;
+	}
+	float spd = (float)a2k_tb_ns[tb] * 1e-9f / be->sample_s(tb);   /* samples per division */
+	float idx = SCOPE_ACQ_TRIG_INDEX - (float)hpos / SCOPE_HPOS_UNIT * spd;
+
+	return (uint8_t)CLAMP((int)idx, SCOPE_ACQ_TRIG_MIN, SCOPE_ACQ_TRIG_MAX);
+}
+
+static void invert(uint8_t *s, size_t n)
+{
+	for (size_t i = 0; i < n; i++) {
+		s[i] = (uint8_t)MIN(256 - s[i], 255);
+	}
+}
+
 static void acq_thread(void *a, void *b, void *c)
 {
 	ARG_UNUSED(a); ARG_UNUSED(b); ARG_UNUSED(c);
@@ -294,16 +391,26 @@ static void acq_thread(void *a, void *b, void *c)
 		}
 		s_be = be;
 		struct fpga_trigger trig;
+		struct scope_cfg cfg;
 		atomic_val_t gen = atomic_get(&s_trig_gen);
 
+		afe_sync(be == &acq_stock);
+		scope_cfg_get(&cfg);
 		k_mutex_lock(&s_lock, K_FOREVER);
 		trig = s_trig;
-		s_work.tb = s_tb;
+		s_work.tb = be == &acq_stock ? s_tb : MIN(s_tb, A2K_TB_AW2_COUNT - 1);
 		k_mutex_unlock(&s_lock);
 		s_work.level = trig.level;
 		s_work.edge = trig.edge;
-		s_work.decim = (uint8_t)a2k_tb_decim(a2k_tb_ns[s_work.tb], FPGA_CAPTURE_DEPTH);
+		s_work.sweep = be == &acq_stock ? cfg.sweep : SCOPE_SWEEP_AUTO;
+		s_work.src = cfg.trig_src;
+		s_work.force = atomic_get(&s_force) != 0;
+		s_work.roll = be == &acq_stock && s_work.tb >= A2K_TB_ROLL_FIRST;
+		s_work.trig_idx = trig_index(be, s_work.tb, cfg.hpos);
+		s_work.decim = (uint8_t)MAX(a2k_tb_decim(a2k_tb_ns[s_work.tb], FPGA_CAPTURE_DEPTH), 0);
 		s_work.start = (uint32_t)atomic_inc(&s_started) + 1u;
+		atomic_set(&s_state, s_work.roll ? SCOPE_ST_ROLL :
+			   s_work.sweep == SCOPE_SWEEP_AUTO ? SCOPE_ST_AUTO : SCOPE_ST_WAIT);
 
 		int rc = be->capture(&s_work, gen);
 
@@ -315,10 +422,25 @@ static void acq_thread(void *a, void *b, void *c)
 			k_sem_give(&s_go);        /* re-arm: new settings, or retry after an error */
 			continue;
 		}
+		if (s_work.force) {
+			atomic_set(&s_force, 0);
+		}
 		k_mutex_lock(&s_lock, K_FOREVER);
 		s_work.seq = s_latest.seq + 1;
 		s_latest = s_work;
+		for (unsigned int ch = 0; ch < SCOPE_CHANNELS; ch++) {   /* the copy only: roll keeps raw history */
+			if (cfg.ch[ch].invert) {
+				invert(ch ? s_latest.s2 : s_latest.s, FPGA_CAPTURE_DEPTH);
+			}
+		}
 		k_mutex_unlock(&s_lock);
+		if (!s_work.roll && s_work.sweep != SCOPE_SWEEP_AUTO) {
+			atomic_set(&s_state, SCOPE_ST_TRIGD);
+		}
+		if (s_work.sweep == SCOPE_SWEEP_SINGLE && !s_work.roll) {
+			scope_acq_stop();
+			continue;
+		}
 	}
 }
 

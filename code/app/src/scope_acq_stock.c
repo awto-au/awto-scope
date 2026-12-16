@@ -15,14 +15,16 @@
 #include "a2k_board/ufm.h"
 #endif
 #include "scope_acq_priv.h"
+#include "scope_cfg.h"
 
 LOG_MODULE_DECLARE(scope_acq);
 
 #define PAIRS    FPGA_CAPTURE_DEPTH   /* samples per channel in a frame */
 #define BEFORE   (2 * SCOPE_ACQ_TRIG_INDEX)   /* ring bytes ahead of the trigger */
-/* REG 06/08 post-trigger count: covers the 2 x (PAIRS - TRIG_INDEX) bytes read after the trigger
+/* REG 06/08 post-trigger count: covers the 2 x (PAIRS - trig_idx) bytes read after the trigger
  * whether it counts bytes or pairs (open in dual mode, #245); checked on every capture. */
-#define POST     0x120
+#define POST_FOR(idx) (2 * (PAIRS - (idx)) + 32)
+#define POST_MAX      POST_FOR(SCOPE_ACQ_TRIG_MIN)
 #define TRIG_MIN 10      /* band is level -10 .. +10 (rising) or +20 .. 0 (falling), 8-bit */
 #define TRIG_MAX 235
 
@@ -47,7 +49,7 @@ static struct rate rate_for(uint8_t tb)
 			return fast[i];
 		}
 	}
-	for (uint32_t dec = 1; dec <= 10000000; dec *= 10) {
+	for (uint32_t dec = 1; dec <= 100000000; dec *= 10) {
 		for (size_t k = 0; k < ARRAY_SIZE(mant); k++) {
 			r = (struct rate){ 0x31, mant[k] * dec - 1, 100ull * mant[k] * dec };
 			if (r.ns * PAIRS >= need) {
@@ -58,9 +60,17 @@ static struct rate rate_for(uint8_t tb)
 	return r;
 }
 
+/* Roll: one point per 1/PAIRS of the screen, taken one at a time at the fastest rate. */
+static const struct rate roll_rate = { 3, 0, 8 };
+
+static float roll_point_s(uint8_t tb)
+{
+	return (float)A2K_HDIV * (float)a2k_tb_ns[tb] * 1e-9f / PAIRS;
+}
+
 static float stock_sample_s(uint8_t tb)
 {
-	return (float)rate_for(tb).ns * 1e-9f;
+	return tb >= A2K_TB_ROLL_FIRST ? roll_point_s(tb) : (float)rate_for(tb).ns * 1e-9f;
 }
 
 /* Offset-DAC code that puts the trace at ADC 128: stock UFM scope-cal block, dual mode
@@ -111,17 +121,93 @@ static unsigned int vdiv_step(uint16_t mv)
 	return 5;
 }
 
-static void build_cfg(struct stock_cap *c, const struct rate *r, const struct scope_frame *f,
-		      const struct fpga_afe afe[2])
+static void build_cfg(struct stock_cap *c, const struct rate *r, uint8_t level, unsigned int trig_idx,
+		      const struct fpga_afe afe[2], bool fall)
 {
-	int l = CLAMP(f->level, TRIG_MIN, TRIG_MAX);
-	bool fall = f->edge == FPGA_EDGE_FALLING;   /* ANY: rising */
+	int l = CLAMP(level, TRIG_MIN, TRIG_MAX);
 
 	*c = (struct stock_cap){
-		.arm = r->arm, .div = r->div, .post = POST,
+		.arm = r->arm, .div = r->div, .post = POST_FOR(trig_idx),
 		.band = { fall ? l + 20 : l - 10, fall ? l + 10 : l, fall ? l : l + 10 },
 		.off = { s_zero[0][vdiv_step(afe[0].mv_per_div)], s_zero[1][vdiv_step(afe[1].mv_per_div)] },
 	};
+}
+
+/* Wait for the armed capture; -EAGAIN on cancel. Normal / single wait for a real trigger. */
+static int wait_done(uint16_t *trig, uint16_t *end, int64_t poll_ms, atomic_val_t gen)
+{
+	int rc;
+
+	while ((rc = stock_fpga_cap_poll(trig, end)) == -EAGAIN) {
+		if (scope_acq_cancelled(gen)) {
+			return -EAGAIN;
+		}
+		k_sleep(K_MSEC(poll_ms));
+	}
+	return rc;
+}
+
+/* One roll point (both channels) at the fixed fast rate; AUTO sweep so it never waits for an edge. */
+static int roll_point(const struct scope_frame *f, const struct fpga_afe afe[2], atomic_val_t gen,
+		      uint8_t *a, uint8_t *b)
+{
+	struct stock_cap c;
+	uint16_t trig, end;
+
+	build_cfg(&c, &roll_rate, f->level, SCOPE_ACQ_TRIG_INDEX, afe, false);
+	int rc = stock_fpga_cap_config(&c);
+
+	rc = rc ?: stock_fpga_cap_arm(true);
+	rc = rc ?: wait_done(&trig, &end, 1, gen);
+	return rc ?: stock_fpga_cap_read(trig, a, b, 1);
+}
+
+static int64_t s_roll_next;   /* uptime of the next point */
+static uint8_t s_roll_tb;     /* settings the history was taken under */
+static uint16_t s_roll_mv[2];
+
+/* Roll: shift the history left and append one point per point interval. */
+static int stock_roll(struct scope_frame *f, const struct fpga_afe afe[2], atomic_val_t gen)
+{
+	const float pt = roll_point_s(f->tb);
+	uint8_t a, b;
+	bool fresh = !f->roll_primed || s_roll_tb != f->tb || s_roll_mv[0] != afe[0].mv_per_div ||
+		     s_roll_mv[1] != afe[1].mv_per_div;
+
+	while (k_uptime_get() < s_roll_next && !fresh) {
+		if (scope_acq_cancelled(gen)) {
+			return -EAGAIN;
+		}
+		k_sleep(K_MSEC(MIN(s_roll_next - k_uptime_get(), SCOPE_ACQ_POLL_MS)));
+	}
+	int rc = roll_point(f, afe, gen, &a, &b);
+
+	if (rc) {
+		return rc;
+	}
+	f->gain = scope_acq_cal_gain(1, 0, afe[0].mv_per_div);
+	f->gain2 = scope_acq_cal_gain(1, 1, afe[1].mv_per_div);
+	a2k_cal_apply(f->gain, &a, 1);
+	a2k_cal_apply(f->gain2, &b, 1);
+	if (fresh) {
+		memset(f->s, a, sizeof(f->s));
+		memset(f->s2, b, sizeof(f->s2));
+	} else {
+		memmove(f->s, f->s + 1, sizeof(f->s) - 1);
+		memmove(f->s2, f->s2 + 1, sizeof(f->s2) - 1);
+	}
+	f->s[sizeof(f->s) - 1] = a;
+	f->s2[sizeof(f->s2) - 1] = b;
+	f->roll_primed = true;
+	s_roll_tb = f->tb;
+	s_roll_mv[0] = afe[0].mv_per_div;
+	s_roll_mv[1] = afe[1].mv_per_div;
+	s_roll_next = k_uptime_get() + (int64_t)(pt * 1000.0f);
+	f->mv_per_div = afe[0].mv_per_div;
+	f->mv_per_div2 = afe[1].mv_per_div;
+	f->ts = pt;
+	f->decim = 0;
+	return 0;
 }
 
 static int stock_capture(struct scope_frame *f, atomic_val_t gen)
@@ -129,35 +215,37 @@ static int stock_capture(struct scope_frame *f, atomic_val_t gen)
 	struct fpga_afe afe[2];
 	struct stock_cap c;
 	uint16_t trig = 0, end = 0;
+	static bool any_fall;   /* slope "both": alternate the REG 03 band polarity per capture */
 	const struct rate r = rate_for(f->tb);
 	/* poll at a quarter of the post-trigger fill, 1 ms .. one display refresh */
-	const int64_t poll_ms = CLAMP((int64_t)(POST * r.ns / 4000000), 1, SCOPE_ACQ_POLL_MS);
+	const int64_t poll_ms = CLAMP((int64_t)(POST_FOR(f->trig_idx) * r.ns / 4000000), 1, SCOPE_ACQ_POLL_MS);
 
 	scope_acq_afe(0, &afe[0]);
 	scope_acq_afe(1, &afe[1]);
 	if (!s_zero_loaded) {
 		load_zero();
 	}
-	build_cfg(&c, &r, f, afe);
-	int rc = stock_fpga_cap_is(&c) ? 0 : stock_fpga_cap_config(&c);
-
-	rc = rc ?: stock_fpga_cap_arm();
-	while (rc == 0 && (rc = stock_fpga_cap_poll(&trig, &end)) == -EAGAIN) {
-		if (scope_acq_cancelled(gen)) {
-			return -EAGAIN;
-		}
-		rc = 0;
-		k_sleep(K_MSEC(poll_ms));
+	if (f->roll) {
+		return stock_roll(f, afe, gen);
 	}
+	f->roll_primed = false;
+	if (f->edge == FPGA_EDGE_ANY) {
+		any_fall = !any_fall;
+	}
+	build_cfg(&c, &r, f->level, f->trig_idx, afe, f->edge == FPGA_EDGE_FALLING || (f->edge == FPGA_EDGE_ANY && any_fall));
+	int rc = stock_fpga_cap_config(&c);
+
+	rc = rc ?: stock_fpga_cap_arm(f->sweep == SCOPE_SWEEP_AUTO || f->force);
+	rc = rc ?: wait_done(&trig, &end, poll_ms, gen);
 	if (rc) {
 		return rc;
 	}
 	if (end >= STOCK_RING || trig >= STOCK_RING ||
-	    (end + STOCK_RING - trig) % STOCK_RING < 2 * (PAIRS - SCOPE_ACQ_TRIG_INDEX)) {
+	    (end + STOCK_RING - trig) % STOCK_RING < 2 * (PAIRS - f->trig_idx)) {
 		LOG_DBG("scope_acq: ring trig 0x%04x end 0x%04x leaves too little after the trigger", trig, end);
 		return -EIO;
 	}
-	rc = stock_fpga_cap_read((trig + STOCK_RING - BEFORE) % STOCK_RING, f->s, f->s2, PAIRS);
+	rc = stock_fpga_cap_read((trig + STOCK_RING - 2 * f->trig_idx) % STOCK_RING, f->s, f->s2, PAIRS);
 	f->mv_per_div = afe[0].mv_per_div;
 	f->mv_per_div2 = afe[1].mv_per_div;
 	f->gain = scope_acq_cal_gain(1, 0, f->mv_per_div);
@@ -179,7 +267,9 @@ static int stock_capture(struct scope_frame *f, atomic_val_t gen)
 static uint32_t stock_worst_ms(uint8_t tb)
 {
 	struct fpga_afe a;
-	uint32_t ms = (uint32_t)ceilf((PAIRS + POST) * (float)rate_for(tb).ns * 1e-6f) + SCOPE_ACQ_POLL_MS;
+	uint32_t ms = tb >= A2K_TB_ROLL_FIRST ?
+		      (uint32_t)ceilf(roll_point_s(tb) * 1000.0f) + SCOPE_ACQ_POLL_MS :
+		      (uint32_t)ceilf((PAIRS + POST_MAX) * (float)rate_for(tb).ns * 1e-6f) + SCOPE_ACQ_POLL_MS;
 
 	for (unsigned int ch = 0; ch < 2; ch++) {
 		ms += fpga_afe_get(ch, &a) ? 2 * STOCK_FPGA_RELAY_MS : 0;

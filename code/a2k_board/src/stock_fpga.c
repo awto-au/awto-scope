@@ -238,6 +238,10 @@ bool stock_fpga_v07(void)
 #define REG0E_BOTH    0x0c   /* bit2 CH1 on, bit3 CH2 on: ring is CH1/CH2 byte pairs */
 #define REG02_TRIG_CH1 0x01
 
+static bool shadow_is(uint8_t reg, uint32_t want);
+
+/* Writes only the registers whose last value differs; a new arm pre-divider rewrites everything
+ * after it (the divider restart is assumed to clear them), as stock does. */
 int stock_fpga_cap_config(const struct stock_cap *c)
 {
 	const uint8_t div4[4] = { c->div, c->div >> 8, c->div >> 16, c->div >> 24 };
@@ -246,25 +250,30 @@ int stock_fpga_cap_config(const struct stock_cap *c)
 	const uint8_t both = REG0E_BOTH;
 	const uint8_t off0[2] = { c->off[0], c->off[0] >> 8 };
 	const uint8_t off1[2] = { c->off[1], c->off[1] >> 8 };
+	const uint32_t band = c->band[0] | c->band[1] << 8 | c->band[2] << 16;
 	uint32_t r02 = 0;
+	int rc = 0;
 
 	k_mutex_lock(&sfpga_lock, K_FOREVER);
 	stock_fpga_shadow(0x02, &r02);
 	const uint8_t trig = r02 | REG02_TRIG_CH1;
-	int rc = sfpga_write(0x0a, off0, 2);
+	const bool full = sfpga_arm_val != c->arm;
 
-	rc = rc ?: sfpga_write(0x0c, off1, 2);
-	rc = rc ?: sfpga_write(0x02, &trig, 1);
-	rc = rc ?: sfpga_write(0x03, c->band, 3);
-	rc = rc ?: sfpga_xfer(arm, sizeof(arm), 0);
-	if (rc == 0) {
-		sfpga_arm_val = c->arm;
-		k_msleep(ARM_SETTLE_MS);
+	rc = shadow_is(0x0a, c->off[0]) ? 0 : sfpga_write(0x0a, off0, 2);
+	rc = rc ?: shadow_is(0x0c, c->off[1]) ? 0 : sfpga_write(0x0c, off1, 2);
+	rc = rc ?: (r02 & REG02_TRIG_CH1) ? 0 : sfpga_write(0x02, &trig, 1);
+	rc = rc ?: shadow_is(0x03, band) ? 0 : sfpga_write(0x03, c->band, 3);
+	if (rc == 0 && full) {
+		rc = sfpga_xfer(arm, sizeof(arm), 0);
+		if (rc == 0) {
+			sfpga_arm_val = c->arm;
+			k_msleep(ARM_SETTLE_MS);
+		}
 	}
-	rc = rc ?: sfpga_write(0x0f, div4, 4);
-	rc = rc ?: sfpga_write(0x0e, &both, 1);
-	rc = rc ?: sfpga_write(0x06, post, 2);
-	rc = rc ?: sfpga_write(0x08, post, 2);
+	rc = rc ?: (!full && shadow_is(0x0f, c->div)) ? 0 : sfpga_write(0x0f, div4, 4);
+	rc = rc ?: (!full && shadow_is(0x0e, REG0E_BOTH)) ? 0 : sfpga_write(0x0e, &both, 1);
+	rc = rc ?: (!full && shadow_is(0x06, c->post)) ? 0 : sfpga_write(0x06, post, 2);
+	rc = rc ?: (!full && shadow_is(0x08, c->post)) ? 0 : sfpga_write(0x08, post, 2);
 	k_mutex_unlock(&sfpga_lock);
 	return rc;
 }
@@ -287,9 +296,9 @@ bool stock_fpga_cap_is(const struct stock_cap *c)
 	       shadow_is(0x0c, c->off[1]) && shadow_is(0x06, c->post) && shadow_is(0x08, c->post);
 }
 
-int stock_fpga_cap_arm(void)
+int stock_fpga_cap_arm(bool auto_sweep)
 {
-	const uint8_t edge = 0x01;   /* bit0 = AUTO sweep: completes without a trigger event; 0 = NORMAL (awto-2000#276) */
+	const uint8_t edge = auto_sweep ? 0x01 : 0x00;   /* bit0 = AUTO sweep: completes without a trigger; 0 = NORMAL (awto-2000#276) */
 
 	k_mutex_lock(&sfpga_lock, K_FOREVER);
 	int rc = sfpga_write(0x17, &edge, 1);

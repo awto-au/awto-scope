@@ -51,8 +51,8 @@ struct stock_cap {
 int stock_fpga_cap_config(const struct stock_cap *c);
 /* True if the last writes (shell commands included) already match c. */
 bool stock_fpga_cap_is(const struct stock_cap *c);
-/* Re-arm (REG 17, as stock does every frame). */
-int stock_fpga_cap_arm(void);
+/* Re-arm (REG 17, as stock does every frame): auto_sweep completes without a trigger event, else it waits. */
+int stock_fpga_cap_arm(bool auto_sweep);
 /* 0 = done, *trig / *end = trigger / end byte address; -EAGAIN = not done; -EIO = no answer. */
 int stock_fpga_cap_poll(uint16_t *trig, uint16_t *end);
 /* 'pairs' CH1/CH2 samples from even ring byte 'start', wrapping at STOCK_RING. */

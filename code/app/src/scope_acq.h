@@ -5,8 +5,10 @@
 #include <stdint.h>
 #include "a2k_board/fpga.h"
 
-/* Trigger sits at this index of each frame: the screen centre. */
+/* Trigger sits at this index of a frame at horizontal position 0: the screen centre. */
 #define SCOPE_ACQ_TRIG_INDEX (FPGA_CAPTURE_DEPTH / 2)
+#define SCOPE_ACQ_TRIG_MIN   8     /* trigger index range under horizontal position */
+#define SCOPE_ACQ_TRIG_MAX   248
 
 /* Trigger level range: level +/- hysteresis must stay inside the 8-bit ADC code range. */
 #define SCOPE_ACQ_HYST      8u
@@ -20,6 +22,12 @@ struct scope_frame {
 	uint8_t  edge;                         /* FPGA_EDGE_* used */
 	uint8_t  tb;                           /* timebase step used (a2k_tb_ns index) */
 	uint8_t  decim;                        /* log2 decimation used (aw2 gateware; 0 on V07) */
+	uint8_t  trig_idx;                     /* index of the trigger sample (moves with horizontal position) */
+	uint8_t  sweep;                        /* enum scope_sweep used */
+	uint8_t  src;                          /* trigger source channel used */
+	bool     roll;                         /* roll mode: s[] is a scrolling history, newest last */
+	bool     force;                        /* forced trigger requested for this capture */
+	bool     roll_primed;                  /* backend state: s[] already holds roll history */
 	uint16_t mv_per_div;                   /* CH1 V/div used */
 	uint16_t mv_per_div2;                  /* CH2 V/div used; 0 = no CH2 data in s2 */
 	uint16_t gain;                         /* Q15 stock gain already applied to s[] */
@@ -48,5 +56,16 @@ bool scope_acq_latest(struct scope_frame *out, uint32_t *seen);
 /* A frame whose capture started after this call (current settings); stopped: the newest.
  * Falls back to the newest on timeout. Returns false if there has been no capture. */
 bool scope_acq_fresh(struct scope_frame *out);
+
+/* Re-arm with the current settings (scope_cfg setters call this). */
+void scope_acq_kick(void);
+/* Next capture completes without a trigger event (stock FORCE); applies once. */
+void scope_acq_force(void);
+/* Trigger level to the middle of the source channel's newest frame; false if there is none. */
+bool scope_acq_trigger_50(void);
+
+enum scope_status { SCOPE_ST_STOP, SCOPE_ST_AUTO, SCOPE_ST_WAIT, SCOPE_ST_TRIGD, SCOPE_ST_ROLL };
+enum scope_status scope_acq_status(void);
+const char *scope_status_name(enum scope_status st);
 
 #endif /* SCOPE_ACQ_H */
