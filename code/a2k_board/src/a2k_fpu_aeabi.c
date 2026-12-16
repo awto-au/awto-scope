@@ -59,7 +59,13 @@ LEAF uint32_t a2k_fpu_aeabi_fmul(uint32_t a, uint32_t b)
 
 LEAF uint32_t a2k_fpu_aeabi_fdiv(uint32_t a, uint32_t b)
 {
-	__asm volatile(SETUP(C_DIV) "str r3, [r2]\n str r0, [r2, #12]\n str r1, [r2, #16]\n nop\n ldr r0, [r2, #8]\n" TEARDOWN);
+	/* poll DONE: a NOP is not a reliable delay (bench #284). Bound 7 = ceil(1.25 x 39 cy worst / 8 cy per ISTS ldr);
+	 * expiry bumps a2k_fpu_lean_expiries and returns the stale FPO. */
+	__asm volatile(SETUP(C_DIV) "str r3, [r2]\n str r0, [r2, #12]\n str r1, [r2, #16]\n movs r1, #7\n"
+		       "2: ldr r0, [r2, #4]\n lsls r0, r0, #31\n bne 3f\n subs r1, #1\n bne 2b\n"
+		       "movw r1, #:lower16:a2k_fpu_lean_expiries\n movt r1, #:upper16:a2k_fpu_lean_expiries\n"
+		       "ldr r0, [r1]\n adds r0, #1\n str r0, [r1]\n"
+		       "3: ldr r0, [r2, #8]\n" TEARDOWN);
 }
 
 LEAF uint32_t a2k_fpu_aeabi_i2f(int32_t v)
@@ -83,38 +89,9 @@ LEAF uint32_t a2k_fpu_aeabi_ui2f(uint32_t v)
 		"bx lr\n");
 }
 
-/* Round-to-nearest-even u64 to float bits; sign applied by the caller. */
-static uint32_t u64_to_fbits(uint64_t v)
-{
-	uint32_t hi = (uint32_t)(v >> 32), mant, e;
-	int n;
-
-	if (!v) {
-		return 0;
-	}
-	n = hi ? 63 - __builtin_clz(hi) : 31 - __builtin_clz((uint32_t)v);
-	if (n <= 23) {
-		mant = (uint32_t)v << (23 - n);
-	} else {
-		int sh = n - 23;
-		uint64_t rem = v & ((1ULL << sh) - 1);
-		uint64_t half = 1ULL << (sh - 1);
-
-		mant = (uint32_t)(v >> sh);
-		if (rem > half || (rem == half && (mant & 1U))) {
-			mant++;
-		}
-	}
-	e = (uint32_t)(127 + n) << 23;
-	return e + (mant - (1U << 23));   /* a mantissa carry bumps the exponent */
-}
-
-/* 64-bit sources stay soft: the accelerator has only a signed 32-bit I2FP. */
-uint32_t a2k_fpu_aeabi_ul2f(uint64_t v) { return u64_to_fbits(v); }
-uint32_t a2k_fpu_aeabi_l2f(int64_t v)
-{
-	return v < 0 ? u64_to_fbits(0ULL - (uint64_t)v) | 0x80000000U : u64_to_fbits((uint64_t)v);
-}
+/* 64-bit sources: libgcc's own routine (renamed copy); the accelerator has only a signed 32-bit I2FP. */
+LEAF uint32_t a2k_fpu_aeabi_ul2f(uint64_t v) { __asm volatile("b a2k_soft___aeabi_ul2f\n"); }
+LEAF uint32_t a2k_fpu_aeabi_l2f(int64_t v) { __asm volatile("b a2k_soft___aeabi_l2f\n"); }
 
 /* FPUEN before any float op can run: SYS_INIT EARLY precedes every driver and thread (no float code before it). */
 static int fpu_clk_early(void)
