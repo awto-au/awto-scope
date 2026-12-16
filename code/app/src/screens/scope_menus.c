@@ -464,7 +464,11 @@ void scope_menus_tick(void)
 			it->val(v, sizeof(v));
 		}
 		snprintf(t, sizeof(t), "%s\n%s", it->label ? it->label : "", v);
-		lv_label_set_text(lv_obj_get_child(s_cell[i], 0), t);
+		lv_obj_t *lb = lv_obj_get_child(s_cell[i], 0);
+
+		if (strcmp(lv_label_get_text(lb), t)) {   /* setter invalidates on equal text (awto-2000#289) */
+			lv_label_set_text(lb, t);
+		}
 		lv_obj_set_hidden(s_cell[i], false);
 	}
 }

@@ -59,7 +59,6 @@ LOG_MODULE_REGISTER(a2k_screen_waveform, LOG_LEVEL_INF);
 #define CODES_FULL  (A2K_VDIV * A2K_CODES_PER_DIV)   /* codes across the graticule height */
 
 static lv_obj_t *s_scr;
-static lv_obj_t *s_trace;
 static lv_obj_t *s_trig;
 static lv_obj_t *s_tinfo;
 static lv_obj_t *s_tb;
@@ -70,11 +69,19 @@ static lv_obj_t *s_slot[SCOPE_MEAS_SLOTS], *s_slottag[SCOPE_MEAS_SLOTS];
 static lv_obj_t *s_meter_val;
 static struct meter_stream s_meter;
 static lv_obj_t *s_curline[2];
-/* heap-allocated while the screen is open; lv_line takes lv_point_precise_t, no narrower type */
-static lv_point_precise_t *s_pts;
-/* CH2 trace: made on the first frame that carries CH2 (stock V07 backend), so builds without it pay nothing */
-static lv_obj_t *s_grat, *s_trace2;
-static lv_point_precise_t *s_pts2;
+/* Traces: one y-span per screen column, drawn as 1 px fills (awto-2000#289). CH2's object is made on the
+ * first frame that carries CH2 (stock V07 backend). XY keeps its points and draws lines. */
+struct trace {
+    lv_obj_t *obj;
+    bool xy;
+    uint8_t lo[GRAT_W], hi[GRAT_W];   /* lo > hi: column empty */
+};
+static struct trace s_tr[2];
+static lv_obj_t *s_grat;
+static uint8_t s_nlo[GRAT_W], s_nhi[GRAT_W];   /* spans being built */
+static int s_px, s_py;
+static bool s_havep;
+static struct { uint16_t x, y; } s_xy[FPGA_CAPTURE_DEPTH];
 static lv_point_precise_t s_curpts[2][2];
 static struct scope_frame *s_frame;
 static uint32_t s_seen;
@@ -84,11 +91,175 @@ static bool s_dirty;
 
 /* ADC code -> graticule y: A2K_ZERO_CODE at the centre, A2K_CODES_PER_DIV per division, shifted by the
  * channel's vertical position, clipped to the graticule */
-static lv_value_precise_t code_to_y(int code, int vpos)
+static int code_to_y(int code, int vpos)
 {
     int y = GRAT_H / 2 - (code - A2K_ZERO_CODE + vpos) * GRAT_H / CODES_FULL;
 
-    return (lv_value_precise_t)CLAMP(y, 0, GRAT_H - 1);
+    return CLAMP(y, 0, GRAT_H - 1);
+}
+
+/* LVGL setters invalidate even when the value is unchanged: only set on a change (awto-2000#289) */
+static void set_text(lv_obj_t *l, const char *t)
+{
+    if (strcmp(lv_label_get_text(l), t)) {
+        lv_label_set_text(l, t);
+    }
+}
+
+static void set_text_color(lv_obj_t *o, lv_color_t c)
+{
+    if (!lv_color_eq(lv_obj_get_style_text_color(o, LV_PART_MAIN), c)) {
+        lv_obj_set_style_text_color(o, c, LV_PART_MAIN);
+    }
+}
+
+static void set_bg_color(lv_obj_t *o, lv_color_t c)
+{
+    if (!lv_color_eq(lv_obj_get_style_bg_color(o, LV_PART_MAIN), c)) {
+        lv_obj_set_style_bg_color(o, c, LV_PART_MAIN);
+    }
+}
+
+static void span_add(int x, int a, int b)
+{
+    if (a > b) {
+        int t = a;
+
+        a = b;
+        b = t;
+    }
+    s_nlo[x] = MIN(s_nlo[x], a);
+    s_nhi[x] = MAX(s_nhi[x], b);
+}
+
+static void span_begin(void)
+{
+    memset(s_nlo, 255, sizeof(s_nlo));
+    memset(s_nhi, 0, sizeof(s_nhi));
+    s_havep = false;
+}
+
+/* Next trace point (x nondecreasing): each column the segment crosses gets the y range of its
+ * +-0.5 px slice, so the columns join up like a 1 px line. */
+static void span_pt(int x, int y)
+{
+    int dx = x - s_px, dy = y - s_py;
+
+    if (!s_havep) {
+        span_add(x, y, y);
+    } else if (dx <= 0) {
+        span_add(x, dx ? y : s_py, y);
+    } else {
+        for (int c = s_px; c <= x; c++) {
+            int a = c == s_px ? s_py : s_py + dy * (2 * (c - s_px) - 1) / (2 * dx);
+            int b = c == x ? y : s_py + dy * (2 * (c - s_px) + 1) / (2 * dx);
+
+            span_add(c, a, b);
+        }
+    }
+    s_px = x;
+    s_py = y;
+    s_havep = true;
+}
+
+/* Take the built spans; invalidate only the columns (and y range) that differ from what is on screen. */
+static void trace_commit(struct trace *t)
+{
+    int c0 = GRAT_W, c1 = -1, y0 = GRAT_H, y1 = -1;
+
+    for (int c = 0; c < GRAT_W; c++) {
+        if (t->lo[c] != s_nlo[c] || t->hi[c] != s_nhi[c]) {
+            c0 = MIN(c0, c);
+            c1 = c;
+            y0 = MIN(y0, MIN(t->lo[c], s_nlo[c]));
+            y1 = MAX(y1, MAX(t->hi[c], s_nhi[c]));
+        }
+    }
+    memcpy(t->lo, s_nlo, sizeof(t->lo));
+    memcpy(t->hi, s_nhi, sizeof(t->hi));
+    if (t->xy) {
+        t->xy = false;
+        lv_obj_invalidate(t->obj);
+    } else if (c1 >= 0) {
+        lv_area_t a;
+
+        lv_obj_get_coords(t->obj, &a);
+        a.x2 = a.x1 + c1;
+        a.x1 += c0;
+        a.y2 = a.y1 + y1;
+        a.y1 += y0;
+        lv_obj_invalidate_area(t->obj, &a);
+    }
+}
+
+static void trace_draw(lv_event_t *e)
+{
+    struct trace *t = lv_event_get_user_data(e);
+    lv_layer_t *layer = lv_event_get_layer(e);
+    const lv_area_t *clip = &layer->_clip_area;
+    lv_area_t a;
+    lv_draw_line_dsc_t ld;
+
+    lv_obj_get_coords(t->obj, &a);
+    lv_draw_line_dsc_init(&ld);
+    ld.base.layer = layer;
+    lv_obj_init_draw_line_dsc(t->obj, LV_PART_MAIN, &ld);
+    if (t->xy) {
+        for (int i = 0; i + 1 < FPGA_CAPTURE_DEPTH; i++) {
+            ld.p1.x = a.x1 + s_xy[i].x;
+            ld.p1.y = a.y1 + s_xy[i].y;
+            ld.p2.x = a.x1 + s_xy[i + 1].x;
+            ld.p2.y = a.y1 + s_xy[i + 1].y;
+            lv_draw_line(layer, &ld);
+        }
+        return;
+    }
+
+    lv_draw_fill_dsc_t f;
+
+    lv_draw_fill_dsc_init(&f);
+    f.color = ld.color;
+    f.opa = ld.opa;
+    int x1 = MIN(GRAT_W - 1, clip->x2 - a.x1);
+
+    for (int x = MAX(0, clip->x1 - a.x1); x <= x1;) {
+        int lo = t->lo[x], hi = t->hi[x], end = x;
+
+        if (lo > hi) {
+            x++;
+            continue;
+        }
+        while (end < x1 && t->lo[end + 1] == lo && t->hi[end + 1] == hi) {
+            end++;
+        }
+        if (a.y1 + hi >= clip->y1 && a.y1 + lo <= clip->y2) {
+            lv_area_t r = { a.x1 + x, a.y1 + lo, a.x1 + end, a.y1 + hi };
+
+            lv_draw_fill(layer, &f, &r);
+        }
+        x = end + 1;
+    }
+}
+
+static void trace_create(struct trace *t, lv_obj_t *parent, lv_color_t col)
+{
+    t->obj = lv_obj_create(parent);
+    lv_obj_remove_style_all(t->obj);
+    lv_obj_set_clickable(t->obj, false);
+    lv_obj_set_scrollable(t->obj, false);
+    lv_obj_set_pos(t->obj, 0, 0);
+    lv_obj_set_size(t->obj, GRAT_W, GRAT_H);
+    lv_obj_set_style_line_color(t->obj, col, LV_PART_MAIN);
+    lv_obj_set_style_line_width(t->obj, 1, LV_PART_MAIN);
+    lv_obj_add_event_cb(t->obj, trace_draw, LV_EVENT_DRAW_MAIN, t);
+    span_begin();
+    trace_commit(t);
+}
+
+/* Sample i on the screen's columns: record index first is the left edge, w samples span the width */
+static int col_x(int i, float first, float w)
+{
+    return CLAMP((int)(((float)i - first) * (GRAT_W - 1) / w), 0, GRAT_W - 1);
 }
 
 /* Volts per code of channel ch in cfg c, probe included: what a frame's codes mean on the screen. */
@@ -144,8 +315,8 @@ static lv_obj_t *make_tag(lv_obj_t *parent, const char *txt, lv_color_t col, int
 
 static void set_tag(lv_obj_t *t, const char *txt, lv_color_t col)
 {
-    lv_label_set_text(t, txt);
-    lv_obj_set_style_bg_color(t, col, LV_PART_MAIN);
+    set_text(t, txt);
+    set_bg_color(t, col);
 }
 
 /* font height, not object height: the label may not be laid out yet on first call */
@@ -164,7 +335,7 @@ static void update_trig_ui(const struct scope_cfg *c)
         [FPGA_EDGE_ANY] = LV_SYMBOL_UP LV_SYMBOL_DOWN,
     };
     uint8_t level, edge;
-    char v[12];
+    char v[12], buf[24];
 
     scope_acq_get_trigger(&level, &edge);
     unsigned int src = c->trig_src;
@@ -176,8 +347,8 @@ static void update_trig_ui(const struct scope_cfg *c)
     int cal = a2k_cal_fwd(gain, level);
 
     a2k_fmt_si(v, sizeof(v), (cal - A2K_ZERO_CODE) * vpc(c, src), "V");
-    lv_label_set_text_fmt(s_tinfo, "T%u %s %s", src + 1, edge_sym[MIN(edge, FPGA_EDGE_ANY)], v);
-    lv_obj_set_style_text_color(s_tinfo, COL_TRIG, LV_PART_MAIN);
+    snprintf(buf, sizeof(buf), "T%u %s %s", src + 1, edge_sym[MIN(edge, FPGA_EDGE_ANY)], v);
+    set_text(s_tinfo, buf);
     put_marker(s_trig, code_to_y(CLAMP(cal, 0, 255), c->ch[src].vpos));
 }
 
@@ -186,10 +357,11 @@ static void update_scale_ui(const struct scope_cfg *c)
     char t[12], v[12], buf[24];
 
     if (c->disp == SCOPE_DISP_XY) {
-        lv_label_set_text(s_tb, "X-Y");
+        set_text(s_tb, "X-Y");
     } else {
         a2k_fmt_si(t, sizeof(t), (float)a2k_tb_ns[scope_acq_get_timebase()] * 1e-9f, "s");
-        lv_label_set_text_fmt(s_tb, "%s%s", t, scope_acq_get_timebase() >= A2K_TB_ROLL_FIRST ? " R" : "");
+        snprintf(buf, sizeof(buf), "%s%s", t, scope_acq_get_timebase() >= A2K_TB_ROLL_FIRST ? " R" : "");
+        set_text(s_tb, buf);
     }
     for (unsigned int ch = 0; ch < SCOPE_CHANNELS; ch++) {
         const struct scope_ch_cfg *h = &c->ch[ch];
@@ -201,14 +373,12 @@ static void update_scale_ui(const struct scope_cfg *c)
             snprintf(buf, sizeof(buf), "%s %s%s%s", v, scope_coupling_name(h->coupling),
                      h->bw_limit ? " B" : "", h->invert ? " I" : "");
         }
-        lv_label_set_text(s_ch[ch], buf);
-        lv_obj_set_style_text_color(s_ch[ch], h->on ? ch_col(ch) : COL_DIM, LV_PART_MAIN);
-        lv_obj_set_style_bg_color(s_chtag[ch], h->on ? ch_col(ch) : COL_DIM, LV_PART_MAIN);
+        set_text(s_ch[ch], buf);
+        set_text_color(s_ch[ch], h->on ? ch_col(ch) : COL_DIM);
+        set_bg_color(s_chtag[ch], h->on ? ch_col(ch) : COL_DIM);
+        lv_obj_set_hidden(s_zero[ch], !h->on);
         if (h->on) {
-            lv_obj_remove_flag(s_zero[ch], LV_OBJ_FLAG_HIDDEN);
             put_marker(s_zero[ch], code_to_y(A2K_ZERO_CODE, h->vpos));
-        } else {
-            lv_obj_add_flag(s_zero[ch], LV_OBJ_FLAG_HIDDEN);
         }
     }
 }
@@ -217,10 +387,10 @@ static void update_status_ui(void)
 {
     enum scope_status st = scope_acq_status();
 
-    lv_label_set_text(s_status, s_recalled ? "REC" : scope_status_name(st));
-    lv_obj_set_style_text_color(s_status, st == SCOPE_ST_STOP ? lv_color_make(0xFF, 0x40, 0x40) :
-                                          st == SCOPE_ST_WAIT ? lv_color_make(0xFF, 0xA0, 0x00) :
-                                                                lv_color_make(0x00, 0xFF, 0x00), LV_PART_MAIN);
+    set_text(s_status, s_recalled ? "REC" : scope_status_name(st));
+    set_text_color(s_status, st == SCOPE_ST_STOP ? lv_color_make(0xFF, 0x40, 0x40) :
+                             st == SCOPE_ST_WAIT ? lv_color_make(0xFF, 0xA0, 0x00) :
+                                                   lv_color_make(0x00, 0xFF, 0x00));
 }
 
 /* ── helper: draw grid as individual dot/line objects ───────────────────*/
@@ -261,17 +431,12 @@ static void make_graticule(lv_obj_t *parent)
     lv_obj_set_style_line_width(vl, 1, LV_PART_MAIN);
     lv_obj_set_style_line_opa(vl, LV_OPA_COVER, LV_PART_MAIN);
 
-    /* CH1 trace: one point per capture sample, trigger at the centre column.
-     * Flat at mid-scale until the first frame arrives. */
-    for (int i = 0; i < FPGA_CAPTURE_DEPTH; i++) {
-        s_pts[i].x = (lv_value_precise_t)(i * (GRAT_W - 1) / (FPGA_CAPTURE_DEPTH - 1));
-        s_pts[i].y = code_to_y(128, 0);
-    }
-    s_trace = lv_line_create(bg);
-    lv_line_set_points(s_trace, s_pts, FPGA_CAPTURE_DEPTH);
-    lv_obj_set_style_line_color(s_trace, COL_CH1, LV_PART_MAIN);
-    lv_obj_set_style_line_width(s_trace, 1, LV_PART_MAIN);
-    lv_obj_set_style_line_opa(s_trace, LV_OPA_COVER, LV_PART_MAIN);
+    /* CH1 trace: flat at mid-scale until the first frame arrives */
+    trace_create(&s_tr[0], bg, COL_CH1);
+    span_begin();
+    span_pt(0, code_to_y(128, 0));
+    span_pt(GRAT_W - 1, code_to_y(128, 0));
+    trace_commit(&s_tr[0]);
 
     for (int i = 0; i < 2; i++) {   /* cursors: hidden until a mode is chosen */
         s_curline[i] = lv_line_create(bg);
@@ -280,7 +445,7 @@ static void make_graticule(lv_obj_t *parent)
         lv_obj_set_style_line_width(s_curline[i], 1, LV_PART_MAIN);
         lv_obj_set_style_line_dash_width(s_curline[i], 4, LV_PART_MAIN);
         lv_obj_set_style_line_dash_gap(s_curline[i], 3, LV_PART_MAIN);
-        lv_obj_add_flag(s_curline[i], LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_hidden(s_curline[i], true);
     }
     for (unsigned int ch = 0; ch < SCOPE_CHANNELS; ch++) {   /* channel zero markers */
         s_zero[ch] = lv_label_create(bg);
@@ -301,7 +466,6 @@ void screen_waveform_enter(void *ctx)
 {
     ARG_UNUSED(ctx);
 
-    s_pts = lv_malloc(FPGA_CAPTURE_DEPTH * sizeof(*s_pts));
     s_frame = lv_malloc_zeroed(sizeof(*s_frame));
     s_scr = lv_obj_create(NULL);
     lv_obj_set_style_bg_color(s_scr, COL_BG, LV_PART_MAIN);
@@ -379,12 +543,9 @@ void screen_waveform_exit(void *ctx)
     if (s_scr) {
         lv_obj_delete(s_scr);
         s_scr = NULL;
-        lv_free(s_pts);
-        lv_free(s_pts2);
         lv_free(s_frame);
-        s_pts2 = NULL;
-        s_trace2 = NULL;
-        s_pts = NULL;
+        s_tr[0].obj = NULL;
+        s_tr[1].obj = NULL;
         s_frame = NULL;
     }
 }
@@ -434,7 +595,7 @@ void screen_waveform_key(void *ctx, uint8_t key)
 /* CH1 meter row: DC mean, AC RMS, total RMS over the last METER_FRAMES_DEFAULT live frames */
 static void show_meter(void)
 {
-    char dc[12], ac[12], rms[12];
+    char dc[12], ac[12], rms[12], buf[48];
 
     if (!meter_stream_feed(&s_meter, s_frame, 0, METER_FRAMES_DEFAULT) || !s_meter.last.valid) {
         return;
@@ -442,7 +603,8 @@ static void show_meter(void)
     a2k_fmt_si(dc, sizeof(dc), (float)s_meter.last.dc_uv * 1e-6f, "V");
     a2k_fmt_si(ac, sizeof(ac), (float)s_meter.last.acrms_uv * 1e-6f, "V");
     a2k_fmt_si(rms, sizeof(rms), (float)s_meter.last.rms_uv * 1e-6f, "V");
-    lv_label_set_text_fmt(s_meter_val, "DC %s  AC %s  RMS %s", dc, ac, rms);
+    snprintf(buf, sizeof(buf), "DC %s  AC %s  RMS %s", dc, ac, rms);
+    set_text(s_meter_val, buf);
 }
 
 static void show_slots(const struct scope_cfg *c, int i0, int n)
@@ -471,8 +633,8 @@ static void show_slots(const struct scope_cfg *c, int i0, int n)
             a2k_fmt_si(val, sizeof(val), x, unit);
         }
         snprintf(txt, sizeof(txt), "%s %s", a2k_meas_name(v->meas[i].item), val);
-        lv_label_set_text(s_slot[i], txt);
-        lv_obj_set_style_text_color(s_slot[i], ch_col(ch), LV_PART_MAIN);
+        set_text(s_slot[i], txt);
+        set_text_color(s_slot[i], ch_col(ch));
         set_tag(s_slottag[i], ch ? "CH2" : "CH1", ch_col(ch));
     }
 }
@@ -488,24 +650,28 @@ static void show_cursors(const struct scope_cfg *c)
 
     for (int k = 0; k < 2; k++) {
         int p = v->cur_pos[tcur][k];
+        lv_point_precise_t pts[2];
 
         if (tcur) {
             int x = p * (GRAT_W - 1) / 255;
 
-            s_curpts[k][0] = (lv_point_precise_t){ x, 0 };
-            s_curpts[k][1] = (lv_point_precise_t){ x, GRAT_H };
+            pts[0] = (lv_point_precise_t){ x, 0 };
+            pts[1] = (lv_point_precise_t){ x, GRAT_H };
             val[k] = ((float)p / 255.0f * A2K_HDIV - A2K_HDIV / 2.0f + (float)c->hpos / SCOPE_HPOS_UNIT) *
                      (float)a2k_tb_ns[scope_acq_get_timebase()] * 1e-9f;
         } else {
             int y = p * (GRAT_H - 1) / 255;
 
-            s_curpts[k][0] = (lv_point_precise_t){ 0, y };
-            s_curpts[k][1] = (lv_point_precise_t){ GRAT_W, y };
+            pts[0] = (lv_point_precise_t){ 0, y };
+            pts[1] = (lv_point_precise_t){ GRAT_W, y };
             val[k] = ((0.5f - (float)p / 255.0f) * A2K_VDIV - (float)c->ch[ch].vpos / A2K_CODES_PER_DIV) *
                      scope_vdiv_mv(c->ch[ch].vdiv) / 1000.0f * (float)scope_probe_x(c->ch[ch].probe);
         }
-        lv_line_set_points(s_curline[k], s_curpts[k], 2);
-        lv_obj_remove_flag(s_curline[k], LV_OBJ_FLAG_HIDDEN);
+        if (memcmp(pts, s_curpts[k], sizeof(pts))) {
+            memcpy(s_curpts[k], pts, sizeof(pts));
+            lv_line_set_points(s_curline[k], s_curpts[k], 2);
+        }
+        lv_obj_set_hidden(s_curline[k], false);
         a2k_fmt_si(s[k], sizeof(s[k]), val[k], tcur ? "s" : "V");
     }
     float dv = val[1] - val[0];
@@ -520,39 +686,32 @@ static void show_cursors(const struct scope_cfg *c)
         snprintf(txt, sizeof(txt), i == 0 ? "A %s" : i == 1 ? "B %s" : i == 2 ? "%s %s" : "1/%s %s",
                  i == 0 ? s[0] : i == 1 ? s[1] : i == 2 ? (tcur ? "dT" : "dV") : (tcur ? "dT" : "span"),
                  i == 2 ? d : i == 3 ? (tcur ? r : "") : "");
-        lv_label_set_text(s_slot[i], txt);
-        lv_obj_set_style_text_color(s_slot[i], i < 2 ? COL_WHITE : ch_col(ch), LV_PART_MAIN);
+        set_text(s_slot[i], txt);
+        set_text_color(s_slot[i], i < 2 ? COL_WHITE : ch_col(ch));
         set_tag(s_slottag[i], ch ? "CH2" : "CH1", ch_col(ch));
     }
 }
 
-/* CH2 on the CH1 time axis: s_pts x for samples i0.. i0 + n - 1 */
-static void show_ch2(const struct scope_cfg *c, int i0, int n)
+/* CH2 on the CH1 time axis: samples i0..i1 */
+static void show_ch2(const struct scope_cfg *c, int i0, int i1, float first, float w)
 {
+    struct trace *t = &s_tr[1];
+
     if (!s_frame->mv_per_div2 || !c->ch[1].on) {
-        if (s_trace2) {
-            lv_obj_add_flag(s_trace2, LV_OBJ_FLAG_HIDDEN);
+        if (t->obj) {
+            lv_obj_set_hidden(t->obj, true);
         }
         return;
     }
-    if (!s_pts2) {
-        s_pts2 = lv_malloc(FPGA_CAPTURE_DEPTH * sizeof(*s_pts2));
-        s_trace2 = s_pts2 ? lv_line_create(s_grat) : NULL;
-        if (!s_trace2) {
-            lv_free(s_pts2);
-            s_pts2 = NULL;
-            return;
-        }
-        lv_obj_set_style_line_color(s_trace2, COL_CH2, LV_PART_MAIN);
-        lv_obj_set_style_line_width(s_trace2, 1, LV_PART_MAIN);
-        lv_obj_set_style_line_opa(s_trace2, LV_OPA_COVER, LV_PART_MAIN);
+    if (!t->obj) {
+        trace_create(t, s_grat, COL_CH2);
     }
-    for (int i = 0; i < n; i++) {
-        s_pts2[i].x = s_pts[i].x;
-        s_pts2[i].y = code_to_y(s_frame->s2[i0 + i], c->ch[1].vpos);
+    span_begin();
+    for (int i = i0; i <= i1; i++) {
+        span_pt(col_x(i, first, w), code_to_y(s_frame->s2[i], c->ch[1].vpos));
     }
-    lv_obj_remove_flag(s_trace2, LV_OBJ_FLAG_HIDDEN);
-    lv_line_set_points(s_trace2, s_pts2, n);
+    lv_obj_set_hidden(t->obj, false);
+    trace_commit(t);
 }
 
 /* X-Y: CH1 across, CH2 up, both on the vertical scale (square). */
@@ -561,13 +720,15 @@ static void show_xy(const struct scope_cfg *c)
     for (int i = 0; i < FPGA_CAPTURE_DEPTH; i++) {
         int x = GRAT_W / 2 + (s_frame->s[i] - A2K_ZERO_CODE + c->ch[0].vpos) * GRAT_H / CODES_FULL;
 
-        s_pts[i].x = (lv_value_precise_t)CLAMP(x, 0, GRAT_W - 1);
-        s_pts[i].y = s_frame->mv_per_div2 ? code_to_y(s_frame->s2[i], c->ch[1].vpos) : code_to_y(A2K_ZERO_CODE, 0);
+        s_xy[i].x = (uint16_t)CLAMP(x, 0, GRAT_W - 1);
+        s_xy[i].y = (uint16_t)(s_frame->mv_per_div2 ? code_to_y(s_frame->s2[i], c->ch[1].vpos) :
+                                                      code_to_y(A2K_ZERO_CODE, 0));
     }
-    lv_line_set_points(s_trace, s_pts, FPGA_CAPTURE_DEPTH);
-    lv_obj_remove_flag(s_trace, LV_OBJ_FLAG_HIDDEN);
-    if (s_trace2) {
-        lv_obj_add_flag(s_trace2, LV_OBJ_FLAG_HIDDEN);
+    s_tr[0].xy = true;
+    lv_obj_set_hidden(s_tr[0].obj, false);
+    lv_obj_invalidate(s_tr[0].obj);
+    if (s_tr[1].obj) {
+        lv_obj_set_hidden(s_tr[1].obj, true);
     }
 }
 
@@ -590,23 +751,19 @@ static void draw(const struct scope_cfg *c)
         int i1 = MIN(FPGA_CAPTURE_DEPTH - 1, (int)floorf(first + w));
 
         i0 = MAX(0, (int)ceilf(first));
+        span_begin();
         for (int i = i0; i <= i1; i++, n++) {
-            s_pts[n].x = (lv_value_precise_t)((i - first) * (GRAT_W - 1) / w);
-            s_pts[n].y = code_to_y(s_frame->s[i], c->ch[0].vpos);
+            span_pt(col_x(i, first, w), code_to_y(s_frame->s[i], c->ch[0].vpos));
         }
-        lv_line_set_points(s_trace, s_pts, n);   /* re-set to invalidate */
-        if (c->ch[0].on) {
-            lv_obj_remove_flag(s_trace, LV_OBJ_FLAG_HIDDEN);
-        } else {
-            lv_obj_add_flag(s_trace, LV_OBJ_FLAG_HIDDEN);
-        }
-        show_ch2(c, i0, n);
+        lv_obj_set_hidden(s_tr[0].obj, !c->ch[0].on);
+        trace_commit(&s_tr[0]);
+        show_ch2(c, i0, i1, first, w);
     }
     if (scope_view()->cur_mode != SCOPE_CUR_OFF) {
         show_cursors(c);
     } else {
         for (int k = 0; k < 2; k++) {
-            lv_obj_add_flag(s_curline[k], LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_hidden(s_curline[k], true);
         }
         show_slots(c, i0, c->disp == SCOPE_DISP_XY ? FPGA_CAPTURE_DEPTH : n);
     }
