@@ -245,6 +245,7 @@ static bool shadow_is(uint8_t reg, uint32_t want);
 int stock_fpga_cap_config(const struct stock_cap *c)
 {
 	const uint8_t div4[4] = { c->div, c->div >> 8, c->div >> 16, c->div >> 24 };
+	const uint8_t pre[2] = { c->pre, c->pre >> 8 };
 	const uint8_t post[2] = { c->post, c->post >> 8 };
 	const uint8_t arm[3] = { ST_CTRL, 0x07, c->arm };
 	const uint8_t both = REG0E_BOTH;
@@ -272,7 +273,7 @@ int stock_fpga_cap_config(const struct stock_cap *c)
 	}
 	rc = rc ?: (!full && shadow_is(0x0f, c->div)) ? 0 : sfpga_write(0x0f, div4, 4);
 	rc = rc ?: (!full && shadow_is(0x0e, REG0E_BOTH)) ? 0 : sfpga_write(0x0e, &both, 1);
-	rc = rc ?: (!full && shadow_is(0x06, c->post)) ? 0 : sfpga_write(0x06, post, 2);
+	rc = rc ?: (!full && shadow_is(0x06, c->pre)) ? 0 : sfpga_write(0x06, pre, 2);
 	rc = rc ?: (!full && shadow_is(0x08, c->post)) ? 0 : sfpga_write(0x08, post, 2);
 	k_mutex_unlock(&sfpga_lock);
 	return rc;
@@ -293,7 +294,7 @@ bool stock_fpga_cap_is(const struct stock_cap *c)
 	return sfpga_arm_val == c->arm && (r02 & REG02_TRIG_CH1) && shadow_is(0x0f, c->div) &&
 	       shadow_is(0x03, c->band[0] | c->band[1] << 8 | c->band[2] << 16) &&
 	       shadow_is(0x0e, REG0E_BOTH) && shadow_is(0x0a, c->off[0]) &&
-	       shadow_is(0x0c, c->off[1]) && shadow_is(0x06, c->post) && shadow_is(0x08, c->post);
+	       shadow_is(0x0c, c->off[1]) && shadow_is(0x06, c->pre) && shadow_is(0x08, c->post);
 }
 
 int stock_fpga_cap_arm(bool auto_sweep)
