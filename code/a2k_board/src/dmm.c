@@ -4,6 +4,7 @@
 
 #include <errno.h>
 #include <stdio.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <zephyr/device.h>
@@ -16,9 +17,7 @@
 #include "a2k_board/drv.h"
 #include "a2k_board/dmm.h"
 #include "a2k_board/buzzer.h"
-#ifdef CONFIG_AW2_UFM
 #include "a2k_board/persist.h"
-#endif
 
 LOG_MODULE_REGISTER(a2k_dmm, LOG_LEVEL_INF);
 
@@ -505,6 +504,19 @@ int dmm_frame_get(uint8_t out[DMM_FRAME_LEN])
 	return copy_latest(out, NULL) ? 0 : -EAGAIN;
 }
 
+/* mA readings: scale by the unit's stored factor (stock DCMA/ACMA block), keeping the displayed resolution. */
+static void apply_ma_factor(struct dmm_reading *r)
+{
+	if (r->unit != DMM_UNIT_AMPERE || r->prefix_exp10 != -3 || r->status != DMM_OK) {
+		return;
+	}
+	float f = persist_dmm_ma_factor(r->flags & DMM_FLAG_AC);
+
+	if (f != 1.0f) {
+		r->count = (int32_t)lroundf((float)r->count * f);
+	}
+}
+
 int dmm_reading_get(struct dmm_reading *out, uint32_t *seq)
 {
 	uint8_t nib[DMM_FRAME_LEN];
@@ -512,7 +524,12 @@ int dmm_reading_get(struct dmm_reading *out, uint32_t *seq)
 	if (!copy_latest(nib, seq)) {
 		return -EAGAIN;
 	}
-	return dmm_decode(nib, out);
+	int rc = dmm_decode(nib, out);
+
+	if (rc == 0) {
+		apply_ma_factor(out);
+	}
+	return rc;
 }
 
 void dmm_stats_get(struct dmm_stats *out)

@@ -1,10 +1,12 @@
 /* DMM screen: large text readout, bar graph, min/max, softkeys; dark and light themes.
- * Keys: F1/DOWN next function, UP previous, F2 REL, F3 HOLD, F4 clear min/max, ENTER theme.
+ * Keys: F1/DOWN next function, UP previous, F2 REL, F3 or Run/Pause HOLD (HOLD LED), F4 clear min/max, ENTER theme.
  * The meter only auto-ranges; REL and HOLD are software (awto-2000#240). */
 #include "screens/screen_dmm.h"
 #include "screens/keys.h"
 #include "a2k/ui/screen_mgr.h"
 #include "a2k_board/dmm.h"
+#include "a2k_board/leds.h"
+#include "screens/ui_overlay.h"
 #include <zephyr/kernel.h>
 #include "screens/dmm_text.h"
 #include "fonts/aw_font_syms.h"
@@ -146,6 +148,7 @@ static void show_keys(void)
 {
 	lv_obj_set_style_bg_color(s_keybg[1], s_rel ? KEY_ON : KEY_BG, LV_PART_MAIN);
 	lv_obj_set_style_bg_color(s_keybg[2], s_hold ? KEY_ON : KEY_BG, LV_PART_MAIN);
+	leds_run_set(!s_hold);   /* green = live, red (HOLD LED) = frozen */
 }
 
 static void reset_stats(void)
@@ -176,7 +179,7 @@ void screen_dmm_enter(void *ctx)
 	rect(s_scr, 0, 0, SCR_W, BAR_H, T->bar);
 	/* top bar: meter annunciators left, unit right; the function shows as unit + AC/DC */
 	s_tags = label(s_scr, T->text, LV_ALIGN_TOP_LEFT, 4, 0, "");
-	s_unit = label(s_scr, T->text, LV_ALIGN_TOP_RIGHT, -4, 0, "");
+	s_unit = label(s_scr, T->text, LV_ALIGN_TOP_RIGHT, -4 - UI_OVERLAY_W, 0, "");
 	sep(BAR_H);
 
 	for (int i = 0; i < VAL_CH; i++) {
@@ -220,6 +223,7 @@ void screen_dmm_exit(void *ctx)
 	if (s_scr) {
 		lv_obj_delete(s_scr);
 		s_scr = NULL;
+		leds_run_set(true);
 	}
 }
 
@@ -256,6 +260,7 @@ void screen_dmm_key(void *ctx, uint8_t key)
 		show_keys();
 		break;
 	case KEY_F3:
+	case KEY_RUN:
 		s_hold = !s_hold;
 		show_keys();
 		break;
