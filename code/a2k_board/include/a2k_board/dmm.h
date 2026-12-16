@@ -27,6 +27,7 @@ enum dmm_func {
 };
 int dmm_func_set(enum dmm_func f);
 enum dmm_func dmm_func_get(void);   /* last requested */
+int dmm_switch_wait(void);          /* until a function switch (and guard) ends; -ETIMEDOUT */
 bool dmm_func_supported(enum dmm_func f);
 const char *dmm_func_name(enum dmm_func f);
 

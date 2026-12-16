@@ -209,6 +209,7 @@ static void run_func(enum dmm_func f)
 
 static bool s_front_up;
 static atomic_t s_req_func = ATOMIC_INIT(-1);
+static atomic_t s_switching = ATOMIC_INIT(-1);   /* target while a switch (and guard) runs */
 static enum dmm_func s_func = DMM_FN_DCV;
 static uint32_t s_func_seq_done;   /* s_seq when the last sequence finished */
 
@@ -357,9 +358,11 @@ static void front_work_fn(struct k_work *w)
 		s_func_seq_done = s_seq;
 		LOG_INF("dmm: front end up, DC volts (SR1 0x%02x SR2 0x%02x)", s_sr[0], s_sr[1]);
 	}
-	atomic_val_t f = atomic_set(&s_req_func, -1);
+	atomic_val_t f = atomic_get(&s_req_func);
 
 	if (f >= 0) {
+		atomic_set(&s_switching, f);
+		atomic_set(&s_req_func, -1);
 		enum dmm_func prev = s_func;
 		bool refused = dmm_func_is_current(f) && !dmm_func_is_current(prev) && !guard_pass();
 
@@ -371,6 +374,7 @@ static void front_work_fn(struct k_work *w)
 		}
 		s_func = (enum dmm_func)f;
 		s_func_seq_done = s_seq;
+		atomic_set(&s_switching, -1);
 		LOG_INF("dmm: %s (SR1 0x%02x SR2 0x%02x)", dmm_func_name(s_func), s_sr[0], s_sr[1]);
 	}
 }
@@ -445,11 +449,32 @@ int dmm_func_set(enum dmm_func f)
 	return 0;
 }
 
+/* Longest sequence: CONT = OHM_BASE 500 + two SELECT pulses (200 each) + 100 ms.
+ * Worst switch: into A/mA = two guard probes (sequence + GUARD_WAIT_MS each) + the target sequence. */
+#define SEQ_MAX_MS      1000
+#define SWITCH_WORST_MS (2 * (SEQ_MAX_MS + GUARD_WAIT_MS) + SEQ_MAX_MS)
+
+int dmm_switch_wait(void)
+{
+	const int64_t limit = SWITCH_WORST_MS * 5 / 4, t0 = k_uptime_get();
+
+	while (atomic_get(&s_req_func) >= 0 || atomic_get(&s_switching) >= 0) {
+		if (k_uptime_get() - t0 > limit) {
+			LOG_WRN("dmm: switch still running after %lld ms (limit %lld)", k_uptime_get() - t0, limit);
+			return -ETIMEDOUT;
+		}
+		k_msleep(FRAME_POLL_MS);
+	}
+	return 0;
+}
+
 enum dmm_func dmm_func_get(void)
 {
 	atomic_val_t f = atomic_get(&s_req_func);
+	atomic_val_t sw = atomic_get(&s_switching);
 
-	return f >= 0 ? (enum dmm_func)f : s_func;
+	/* the guard's volts probes move s_func; report the target until the switch ends */
+	return f >= 0 ? (enum dmm_func)f : sw >= 0 ? (enum dmm_func)sw : s_func;
 }
 
 
@@ -463,6 +488,7 @@ enum dmm_func dmm_func_get(void)
 bool dmm_func_supported(enum dmm_func f) { return false; }
 int dmm_func_set(enum dmm_func f) { return -ENOTSUP; }
 enum dmm_func dmm_func_get(void) { return DMM_FN_DCV; }
+int dmm_switch_wait(void) { return 0; }
 bool dmm_is_current_mode(void) { return false; }
 uint32_t dmm_guard_refusals(int32_t *mv) { if (mv) { *mv = 0; } return 0; }
 #endif
