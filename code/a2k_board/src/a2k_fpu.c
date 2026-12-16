@@ -46,8 +46,7 @@ static void cyc_init(void)
 	/* an absent or gated DWT reads back a frozen counter */
 	uint32_t a = DWT->CYCCNT;
 
-	for (int i = 0; i < 8; i++) {
-		__NOP();
+	for (volatile int i = 0; i < 8; i++) {
 	}
 	s_dwt = DWT->CYCCNT != a;
 }
