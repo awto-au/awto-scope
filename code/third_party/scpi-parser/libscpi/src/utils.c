@@ -263,7 +263,7 @@ size_t SCPI_FloatToStr(float val, char * str, size_t len) {
  * @param len   string buffer length
  * @return number of bytes written to str (without '\0')
  */
-size_t SCPI_DoubleToStr(double val, char * str, size_t len) {
+size_t SCPI_DoubleToStr(scpi_real_t val, char * str, size_t len) {
     SCPIDEFINE_doubleToStr(val, str, len);
     return strlen(str);
 }
@@ -334,9 +334,9 @@ size_t strToFloat(const char * str, float * val) {
  * @param val   double result
  * @return      number of bytes used in string
  */
-size_t strToDouble(const char * str, double * val) {
+size_t strToDouble(const char * str, scpi_real_t * val) {
     char * endptr;
-    *val = strtod(str, &endptr);
+    *val = SCPIDEFINE_strtor(str, &endptr);
     return endptr - str;
 }
 
@@ -938,6 +938,7 @@ void scpiheap_free(scpi_error_info_heap_t * heap, char * s, scpi_bool_t rollback
  * SUCH DAMAGE.
  */
 
+#ifndef SCPI_FLOAT_TO_STR   /* a2k patch: host formatter replaces the double code below */
 static char *scpi_ecvt(double arg, int ndigits, int *decpt, int *sign, char *buf, size_t bufsize) {
     int r1, r2;
     double fi, fj;
@@ -1092,6 +1093,7 @@ char * SCPI_dtostre(double __val, char * __s, size_t __ssize, unsigned char __pr
     __s[__ssize - 1] = '\0';
     return __s;
 }
+#endif /* !SCPI_FLOAT_TO_STR */
 
 /**
  * Get native CPU endiannes

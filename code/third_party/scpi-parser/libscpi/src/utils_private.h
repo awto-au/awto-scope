@@ -62,7 +62,7 @@ extern "C" {
     size_t strBaseToInt64(const char * str, int64_t * val, int8_t base) LOCAL;
     size_t strBaseToUInt64(const char * str, uint64_t * val, int8_t base) LOCAL;
     size_t strToFloat(const char * str, float * val) LOCAL;
-    size_t strToDouble(const char * str, double * val) LOCAL;
+    size_t strToDouble(const char * str, scpi_real_t * val) LOCAL;
     scpi_bool_t locateText(const char * str1, size_t len1, const char ** str2, size_t * len2) LOCAL;
     scpi_bool_t locateStr(const char * str1, size_t len1, const char ** str2, size_t * len2) LOCAL;
     size_t skipWhitespace(const char * cmd, size_t len) LOCAL;
@@ -73,7 +73,9 @@ extern "C" {
 #define SCPI_DTOSTRE_UPPERCASE   1
 #define SCPI_DTOSTRE_ALWAYS_SIGN 2
 #define SCPI_DTOSTRE_PLUS_SIGN   4
+#ifndef SCPI_FLOAT_TO_STR
     char * SCPI_dtostre(double __val, char * __s, size_t __ssize, unsigned char __prec, unsigned char __flags);
+#endif
 
     scpi_array_format_t SCPI_GetNativeFormat(void);
     uint16_t SCPI_Swap16(uint16_t val);

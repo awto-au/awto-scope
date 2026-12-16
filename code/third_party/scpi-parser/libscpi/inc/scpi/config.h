@@ -42,6 +42,7 @@
 extern "C" {
 #endif
 
+#include <stddef.h>
 #include "cc.h"
 
 #ifdef SCPI_USER_CONFIG
@@ -194,7 +195,22 @@ extern "C" {
 #define SCPIDEFINE_strncasecmp(s1, s2, l) OUR_strncasecmp((s1), (s2), (l))
 #endif
 
-#if HAVE_DTOSTRE
+/* a2k patch: SCPI_FLOAT_TO_STR = host function (float, char *, size_t); reals are float, no double code is linked */
+#ifdef SCPI_FLOAT_TO_STR
+typedef float scpi_real_t;
+extern size_t SCPI_FLOAT_TO_STR(float val, char * str, size_t len);
+#define SCPIDEFINE_floatToStr(v, s, l) SCPI_FLOAT_TO_STR((v), (s), (l))
+#define SCPIDEFINE_doubleToStr(v, s, l) SCPI_FLOAT_TO_STR((v), (s), (l))
+#define SCPIDEFINE_strtor(n, p) strtof((n), (p))
+#undef HAVE_STRTOF
+#define HAVE_STRTOF 1
+#else
+typedef double scpi_real_t;
+#define SCPIDEFINE_strtor(n, p) strtod((n), (p))
+#endif
+
+#if defined(SCPI_FLOAT_TO_STR)
+#elif HAVE_DTOSTRE
 #define SCPIDEFINE_floatToStr(v, s, l) dtostre((double)(v), (s), 6, DTOSTR_PLUS_SIGN | DTOSTR_ALWAYS_SIGN | DTOSTR_UPPERCASE)
 #elif USE_CUSTOM_DTOSTRE
 #define SCPIDEFINE_floatToStr(v, s, l) SCPI_dtostre((v), (s), (l), 6, 0)
@@ -204,7 +220,8 @@ extern "C" {
 #define SCPIDEFINE_floatToStr(v, s, l) SCPI_dtostre((v), (s), (l), 6, 0)
 #endif
 
-#if HAVE_DTOSTRE
+#if defined(SCPI_FLOAT_TO_STR)
+#elif HAVE_DTOSTRE
 #define SCPIDEFINE_doubleToStr(v, s, l) dtostre((v), (s), 15, DTOSTR_PLUS_SIGN | DTOSTR_ALWAYS_SIGN | DTOSTR_UPPERCASE)
 #elif USE_CUSTOM_DTOSTRE
 #define SCPIDEFINE_doubleToStr(v, s, l) SCPI_dtostre((v), (s), (l), 15, 0)

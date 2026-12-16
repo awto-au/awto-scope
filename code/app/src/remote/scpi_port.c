@@ -4,6 +4,7 @@
 #include "a2k_board/usb_cdc_stats.h"
 #include "a2k_board/console_usb.h"
 #include "a2k_board/usbd_dev.h"
+#include "a2k/util/fmt_real.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -18,6 +19,12 @@
 LOG_MODULE_REGISTER(scpi, LOG_LEVEL_INF);
 
 BUILD_ASSERT(!IS_ENABLED(CONFIG_AW2_USB_DIAG), "usb_diag and SCPI both own cdc_acm_uart0");
+
+/* SCPI number text: 6 significant digits, as printf("%g"). */
+size_t a2k_scpi_real_to_str(float v, char *s, size_t n)
+{
+	return a2k_fmt_g(s, n, v, 6);
+}
 
 #define IDN_MAKER   "awto"
 #define IDN_VERSION "aw2-0.1"

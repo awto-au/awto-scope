@@ -5,6 +5,7 @@
 #include "screens/keys.h"
 #include "a2k/ui/screen_mgr.h"
 #include "a2k_board/dmm.h"
+#include "a2k/dsp/scale.h"
 #include "a2k_board/leds.h"
 #include "screens/ui_overlay.h"
 #include <zephyr/kernel.h>
@@ -72,7 +73,7 @@ static uint32_t s_seen, s_refuse_seen, s_refuse_until;
 static bool s_skip_cur;   /* after a refusal the next step jumps over A/mA */
 static char s_refuse_msg[40];
 static bool s_hold, s_rel, s_rel_arm, s_mm_valid;
-static double s_rel_v, s_min, s_max;   /* base units; soft-float at 4 frames/s is fine */
+static float s_rel_v, s_min, s_max;   /* base units */
 static enum dmm_unit s_unit_last;
 static struct dmm_reading s_last;
 
@@ -116,20 +117,9 @@ static int64_t pow10i(int e)
 	return v;
 }
 
-/* 10^e exactly (pow() would pull in ~2.7 KB of libm) */
-static double scale10(int e)
-{
-	double v = 1.0;
-
-	for (int n = e < 0 ? -e : e; n > 0; n--) {
-		v *= 10.0;
-	}
-	return e < 0 ? 1.0 / v : v;
-}
-
 /* reading -> base units, and back to a count at the reading's own resolution */
-static double to_val(const struct dmm_reading *r) { return r->count * scale10(r->exp10); }
-static int64_t to_count(double v, const struct dmm_reading *r) { return llround(v / scale10(r->exp10)); }
+static float to_val(const struct dmm_reading *r) { return r->count * a2k_pow10f(r->exp10); }
+static int64_t to_count(float v, const struct dmm_reading *r) { return lroundf(v / a2k_pow10f(r->exp10)); }
 
 static void fmt_count(char *b, size_t n, int64_t c, const struct dmm_reading *r)
 {
@@ -337,7 +327,7 @@ static void show_value(int64_t c, const struct dmm_reading *r, bool ol)
 	lv_bar_set_value(s_bar, ol ? FULL : (int32_t)MIN(mag, FULL), LV_ANIM_OFF);
 }
 
-static void update_minmax(double nv, const struct dmm_reading *r)
+static void update_minmax(float nv, const struct dmm_reading *r)
 {
 	char lo[24], hi[24];
 
@@ -424,7 +414,7 @@ void screen_dmm_render(void *ctx)
 		s_rel_arm = false;
 		show_keys();
 	}
-	double nv = to_val(&r) - (s_rel ? s_rel_v : 0);
+	float nv = to_val(&r) - (s_rel ? s_rel_v : 0);
 
 	show_value(ol ? 0 : to_count(nv, &r), &r, ol);
 	if (!ol) {

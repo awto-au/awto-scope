@@ -4,6 +4,7 @@
 #if defined(CONFIG_AW2_DMM)
 #include <math.h>
 #include "a2k_board/dmm.h"
+#include "a2k/dsp/scale.h"
 
 #define DMM_INVALID_VALUE 9.9e37f   /* Rigol "not available"; also sent for OL */
 
@@ -45,7 +46,7 @@ scpi_result_t scpi_dmm_meas_q(scpi_t *ctx)
 	float v = DMM_INVALID_VALUE;
 
 	if (dmm_reading_get(&r, NULL) == 0 && r.status == DMM_OK) {
-		v = (float)r.count * powf(10.0f, r.exp10);
+		v = (float)r.count * a2k_pow10f(r.exp10);
 	} else {
 		SCPI_ErrorPush(ctx, SCPI_ERROR_DATA_CORRUPT);
 	}

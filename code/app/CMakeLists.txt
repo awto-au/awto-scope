@@ -72,8 +72,8 @@ set(SCPI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/scpi-parser/libscpi)
 file(GLOB SCPI_SRCS ${SCPI_DIR}/src/*.c)
 target_sources(app PRIVATE ${SCPI_SRCS})
 target_include_directories(app PRIVATE ${SCPI_DIR}/inc)
-# USE_CUSTOM_DTOSTRE: the library formats floats itself; picolibc printf here has no %g.
-target_compile_definitions(app PRIVATE USE_FULL_ERROR_LIST=0 USE_CUSTOM_DTOSTRE=1)
+# SCPI_FLOAT_TO_STR: reals are float and print through a2k_fmt_g (scpi_port.c); no double code or printf %g.
+target_compile_definitions(app PRIVATE USE_FULL_ERROR_LIST=0 SCPI_FLOAT_TO_STR=a2k_scpi_real_to_str)
 
 # zcheck (UBSan trap): instrument our own code only; LVGL is third party and carried ~64 KB of checks. flash-audit.md
 if(CONFIG_UBSAN AND TARGET modules__lvgl)

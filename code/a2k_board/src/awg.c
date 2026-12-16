@@ -12,7 +12,7 @@
 
 LOG_MODULE_REGISTER(a2k_awg, LOG_LEVEL_INF);
 
-/* AWG: DDS over FPGA SPI. Frequency word = freq_hz * 4294967296.0 / 25000000.0
+/* AWG: DDS over FPGA SPI. Frequency word = freq_hz * 2^32 / 25000000
  * (25 MHz DDS clock). Table = 1024 samples × 8-bit, uploaded via FPGA SPI burst write.
  * Separate from fpga.c so AWG commands don't need to touch capture registers. */
 
@@ -21,7 +21,7 @@ static uint32_t  s_freq_hz;
 
 uint32_t awg_freq_word(uint32_t freq_hz)
 {
-	return (uint32_t)((double)freq_hz * 4294967296.0 / 25000000.0);
+	return (uint32_t)(((uint64_t)freq_hz << 32) / 25000000u);
 }
 
 int awg_init(void)

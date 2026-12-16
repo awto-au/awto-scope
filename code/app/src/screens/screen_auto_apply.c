@@ -69,7 +69,7 @@ int screen_auto_apply(uint16_t id, struct auto_result *r)
 		}
 	}
 
-	int tb = a2k_tb_ceil((double)p->tb_ns);
+	int tb = a2k_tb_ceil((float)p->tb_ns);
 
 	if (tb < 0) {
 		tb = a2k_tb_count - 1;

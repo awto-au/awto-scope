@@ -118,13 +118,13 @@ static float trig_v_per_code(void)
 /* :TRIGger:EDGe:LEVel <V>: stored as an ADC code, so it rescales if V/div changes. */
 static scpi_result_t trig_level(scpi_t *ctx)
 {
-	double v;
+	float v;
 	uint8_t level, edge;
 
-	if (!SCPI_ParamDouble(ctx, &v, TRUE)) {
+	if (!SCPI_ParamFloat(ctx, &v, TRUE)) {
 		return SCPI_RES_ERR;
 	}
-	double code = round(A2K_ZERO_CODE + v / (double)trig_v_per_code());   /* corrected code */
+	float code = roundf(A2K_ZERO_CODE + v / trig_v_per_code());   /* corrected code */
 
 	if (code >= 0 && code <= 255) {
 		code = a2k_cal_inv(scope_acq_gain(), (int)code);
@@ -160,7 +160,7 @@ static scpi_result_t tim_scale(scpi_t *ctx)
 		SCPI_ErrorPush(ctx, SCPI_ERROR_ILLEGAL_PARAMETER_VALUE);
 		return SCPI_RES_ERR;
 	}
-	int tb = a2k_tb_ceil(v.content.value * 1e9);
+	int tb = a2k_tb_ceil(v.content.value * 1e9f);
 
 	if (tb < 0) {
 		SCPI_ErrorPush(ctx, SCPI_ERROR_DATA_OUT_OF_RANGE);
@@ -245,7 +245,7 @@ static scpi_result_t chan_scale(scpi_t *ctx)
 		SCPI_ErrorPush(ctx, SCPI_ERROR_ILLEGAL_PARAMETER_VALUE);
 		return SCPI_RES_ERR;
 	}
-	uint16_t mv = fpga_afe_vdiv_ceil((uint32_t)ceil(v.content.value * 1000.0 - 1e-6));
+	uint16_t mv = fpga_afe_vdiv_ceil((uint32_t)ceilf(v.content.value * 1000.0f * (1.0f - 5e-7f)));
 
 	if (mv == 0) {
 		SCPI_ErrorPush(ctx, SCPI_ERROR_DATA_OUT_OF_RANGE);
@@ -264,7 +264,7 @@ static scpi_result_t chan_scale_q(scpi_t *ctx)
 	if (!channel(ctx, &ch) || !afe_known(ctx, ch, &a)) {
 		return qfail(ctx);
 	}
-	SCPI_ResultDouble(ctx, a.mv_per_div / 1000.0);
+	SCPI_ResultFloat(ctx, a.mv_per_div / 1000.0f);
 	return SCPI_RES_OK;
 }
 

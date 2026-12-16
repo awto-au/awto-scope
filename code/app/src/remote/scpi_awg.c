@@ -7,7 +7,7 @@
 #endif
 
 #define AWG_HZ       1000u  /* fixed sine frequency */
-#define AWG_MAX_PEAK 10.0   /* V; the cal formula saturates the 16-bit word beyond this */
+#define AWG_MAX_PEAK 10.0f  /* V; the cal formula saturates the 16-bit word beyond this */
 
 static struct {
 	int32_t  peak_mv;
@@ -31,11 +31,11 @@ static int awg_apply(void)
 	return fpga_awg_set(0, hz, amp, off, true, 0);
 }
 
-static scpi_result_t awg_set(scpi_t *ctx, void (*store)(double v), double lo, double hi)
+static scpi_result_t awg_set(scpi_t *ctx, void (*store)(float v), float lo, float hi)
 {
-	double v;
+	float v;
 
-	if (!SCPI_ParamDouble(ctx, &v, TRUE)) {
+	if (!SCPI_ParamFloat(ctx, &v, TRUE)) {
 		return SCPI_RES_ERR;
 	}
 	if (!(v >= lo && v <= hi)) {
@@ -50,11 +50,11 @@ static scpi_result_t awg_set(scpi_t *ctx, void (*store)(double v), double lo, do
 	return SCPI_RES_OK;
 }
 
-static void st_peak(double v) { s_awg.peak_mv = (int32_t)(v * 500.0 + 0.5); }   /* Vpp -> peak mV */
-static void st_off(double v) { s_awg.off_mv = (int32_t)(v * 1000.0 + (v < 0 ? -0.5 : 0.5)); }
+static void st_peak(float v) { s_awg.peak_mv = (int32_t)(v * 500.0f + 0.5f); }   /* Vpp -> peak mV */
+static void st_off(float v) { s_awg.off_mv = (int32_t)(v * 1000.0f + (v < 0 ? -0.5f : 0.5f)); }
 
 /* SOURce:VOLTage <Vpp>: Rigol DG amplitude is peak-to-peak. */
-scpi_result_t scpi_awg_volt(scpi_t *ctx) { return awg_set(ctx, st_peak, 0.0, 2 * AWG_MAX_PEAK); }
+scpi_result_t scpi_awg_volt(scpi_t *ctx) { return awg_set(ctx, st_peak, 0.0f, 2 * AWG_MAX_PEAK); }
 scpi_result_t scpi_awg_offs(scpi_t *ctx) { return awg_set(ctx, st_off, -AWG_MAX_PEAK, AWG_MAX_PEAK); }
 
 scpi_result_t scpi_awg_volt_q(scpi_t *ctx)

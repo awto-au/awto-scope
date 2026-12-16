@@ -503,7 +503,7 @@ size_t SCPI_ResultFloat(scpi_t * context, float val) {
  * @param val
  * @return
  */
-size_t SCPI_ResultDouble(scpi_t * context, double val) {
+size_t SCPI_ResultDouble(scpi_t * context, scpi_real_t val) {
     char buffer[32];
     size_t result = 0;
     size_t len = SCPI_DoubleToStr(val, buffer, sizeof (buffer));
@@ -920,7 +920,7 @@ scpi_bool_t SCPI_ParamToFloat(scpi_t * context, scpi_parameter_t * parameter, fl
  * @param value result
  * @return TRUE if succesful
  */
-scpi_bool_t SCPI_ParamToDouble(scpi_t * context, scpi_parameter_t * parameter, double * value) {
+scpi_bool_t SCPI_ParamToDouble(scpi_t * context, scpi_parameter_t * parameter, scpi_real_t * value) {
     scpi_bool_t result;
     uint64_t valint;
 
@@ -984,7 +984,7 @@ scpi_bool_t SCPI_ParamFloat(scpi_t * context, float * value, scpi_bool_t mandato
  * @param mandatory
  * @return
  */
-scpi_bool_t SCPI_ParamDouble(scpi_t * context, double * value, scpi_bool_t mandatory) {
+scpi_bool_t SCPI_ParamDouble(scpi_t * context, scpi_real_t * value, scpi_bool_t mandatory) {
     scpi_bool_t result;
     scpi_parameter_t param;
 
@@ -1737,7 +1737,7 @@ size_t SCPI_ResultArrayFloat(scpi_t * context, const float * array, size_t count
  * @param format
  * @return
  */
-size_t SCPI_ResultArrayDouble(scpi_t * context, const double * array, size_t count, scpi_array_format_t format) {
+size_t SCPI_ResultArrayDouble(scpi_t * context, const scpi_real_t * array, size_t count, scpi_array_format_t format) {
     RESULT_ARRAY(SCPI_ResultDouble);
 }
 
@@ -1829,6 +1829,6 @@ scpi_bool_t SCPI_ParamArrayFloat(scpi_t * context, float *data, size_t i_count, 
  * @param mandatory
  * @return TRUE on success
  */
-scpi_bool_t SCPI_ParamArrayDouble(scpi_t * context, double *data, size_t i_count, size_t *o_count, scpi_array_format_t format, scpi_bool_t mandatory) {
+scpi_bool_t SCPI_ParamArrayDouble(scpi_t * context, scpi_real_t *data, size_t i_count, size_t *o_count, scpi_array_format_t format, scpi_bool_t mandatory) {
     PARAM_ARRAY_TEMPLATE(SCPI_ParamDouble);
 }
