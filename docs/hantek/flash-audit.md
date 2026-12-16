@@ -15,7 +15,7 @@
 | Flash size register `0x1FFFF7E0` | `0x0200` = 512 KB | swd-debug.md (bench read) |
 | Banks | one. No dual-bank, no second bank in the manual or the Keil DFP (`Geehy.APM32F1xx_DFP.pdsc`: VE = `IROM1 0x80000`) | manual ch. FMC, DFP |
 | Other flash | system memory 2 KB (ST-style bootloader/UID), option bytes 16 B; not usable | manual Table 8 |
-| Undocumented upper flash | no evidence either way; docs list 512 KB max for the xE series. Probe = read `0x08080000` over SWD (bench, not done here) | - |
+| Undocumented upper flash | none: `0x08080000` reads all 0x00 over SWD (erased flash reads 0xFF; not an alias of `0x08000000`), so unmapped | awto-2000#277 bench |
 | SWD full-flash read | 512 KB byte-identical repeats | swd-debug.md |
 
 DTS partitions (`hantek_2d82.dts`):
