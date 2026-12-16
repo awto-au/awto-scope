@@ -53,7 +53,8 @@ void scpi_port_init(struct scpi_port *p, void (*out)(void *arg, const char *data
 /* ── USB CDC ACM ─────────────────────────────────────────────────────── */
 
 #define USB_STACK_SIZE 1536   /* 1.25 x measured peak, awto-2000#235 */
-#define USB_PRIORITY   K_LOWEST_APPLICATION_THREAD_PRIO
+/* Above capture (5) and the UI (main 6): replies never wait out a render (awto-2000#289) */
+#define USB_PRIORITY   4
 
 /* Longest wait for the host to free TX space before a reply is dropped; the host's pending IN URB frees a packet per 1 ms frame, so 100 ms = host not reading. */
 #define TX_STALL_MS 100
