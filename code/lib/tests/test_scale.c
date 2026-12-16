@@ -43,11 +43,14 @@ static void test_tb(void)
 	CHECK(a2k_tb_decim(1000, 256) == 4, "1 us/div decim %d", a2k_tb_decim(1000, 256));
 	CHECK(a2k_tb_decim(2000000, 256) == 15, "2 ms/div decim %d", a2k_tb_decim(2000000, 256));
 	CHECK(a2k_tb_decim(5000000, 256) == -1, "5 ms/div out of range");
-	for (int i = 0; i < a2k_tb_count; i++) {
+	for (int i = 0; i < A2K_TB_AW2_COUNT; i++) {
 		CHECK(a2k_tb_decim(a2k_tb_ns[i], 256) >= 0, "step %d (%u ns) reachable", i,
 		      (unsigned)a2k_tb_ns[i]);
 	}
-	CHECK(a2k_tb_ceil(1000) == 7 && a2k_tb_ceil(400) == 6 && a2k_tb_ceil(3e6) == -1, "ceil");
+	CHECK(a2k_tb_count == 34 && a2k_tb_ns[0] == 5 && a2k_tb_ns[33] == 500000000000ull, "34 steps");
+	CHECK(a2k_tb_ns[A2K_TB_ROLL_FIRST] == 200000000ull, "roll starts at 200 ms/div");
+	CHECK(a2k_tb_ceil(3e9) == 27, "ceil 3 s");
+	CHECK(a2k_tb_ceil(1000) == 7 && a2k_tb_ceil(400) == 6 && a2k_tb_ceil(3e6) == 18 && a2k_tb_ceil(6e11) == -1, "ceil");
 	CHECK(fabsf(a2k_sample_s(4) - 64e-9f) < 1e-12f, "sample_s");
 	CHECK(fabsf(a2k_volts_per_code(500) - 0.02f) < 1e-7f, "volts_per_code");
 }

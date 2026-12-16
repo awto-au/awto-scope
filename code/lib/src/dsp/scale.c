@@ -3,14 +3,17 @@
 #include <math.h>
 #include <stdio.h>
 
-const uint32_t a2k_tb_ns[] = {
-	5, 10, 20, 50, 100, 200, 500,
-	1000, 2000, 5000, 10000, 20000, 50000, 100000, 200000, 500000,
-	1000000, 2000000,
+const uint64_t a2k_tb_ns[] = {
+	5ull, 10ull, 20ull, 50ull, 100ull, 200ull, 500ull,
+	1000ull, 2000ull, 5000ull, 10000ull, 20000ull, 50000ull, 100000ull, 200000ull, 500000ull,
+	1000000ull, 2000000ull,
+	5000000ull, 10000000ull, 20000000ull, 50000000ull, 100000000ull, 200000000ull, 500000000ull,
+	1000000000ull, 2000000000ull, 5000000000ull, 10000000000ull, 20000000000ull, 50000000000ull,
+	100000000000ull, 200000000000ull, 500000000000ull,
 };
 const uint8_t a2k_tb_count = sizeof(a2k_tb_ns) / sizeof(a2k_tb_ns[0]);
 
-int a2k_tb_decim(uint32_t tb_ns, uint16_t depth)
+int a2k_tb_decim(uint64_t tb_ns, uint16_t depth)
 {
 	uint64_t need_ps = (uint64_t)A2K_HDIV * tb_ns * 1000u;
 

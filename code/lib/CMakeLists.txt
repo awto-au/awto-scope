@@ -7,6 +7,7 @@ zephyr_library_sources(
     src/ui/softkey.c
     src/dsp/fs9721.c
     src/dsp/measure.c
+    src/dsp/meas_all.c
     src/dsp/scale.c
     src/dsp/meter.c
     src/dsp/cal.c

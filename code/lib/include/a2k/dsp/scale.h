@@ -14,12 +14,16 @@
 #define A2K_SAMPLE_PS      4000u  /* 250 MSa/s: AD9288 A/B slices at 125 MHz, interleaved */
 #define A2K_DECIM_MAX      15     /* gateware 0x1C14 log2 limit (rtl/decimate.py) */
 
-/* 1-2-5 timebase steps, ns/div. */
-extern const uint32_t a2k_tb_ns[];
+/* 1-2-5 timebase steps, ns/div: the stock step set. */
+extern const uint64_t a2k_tb_ns[];
 extern const uint8_t  a2k_tb_count;
+/* aw2 gateware decimation limit: steps below this index only. */
+#define A2K_TB_AW2_COUNT 18
+/* Steps from this index up are drawn in roll mode. */
+#define A2K_TB_ROLL_FIRST 23
 
 /* Smallest log2 decimation whose depth-sample record spans A2K_HDIV * tb_ns; -1 if none. */
-int   a2k_tb_decim(uint32_t tb_ns, uint16_t depth);
+int   a2k_tb_decim(uint64_t tb_ns, uint16_t depth);
 /* Index of the smallest step >= ns, or -1 if ns is above the largest. */
 int   a2k_tb_ceil(float ns);
 /* 10^e by repeated multiply (powf() pulls in double math). */
