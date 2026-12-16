@@ -35,7 +35,7 @@ BUILD_ASSERT(C_I2F == A2K_FPU_CTRL_VAL(A2K_FPU_I2FP, 0, 0));
 #define ALIAS(name, target) extern __typeof__(target) name __attribute__((alias(#target)))
 #define LEAF __attribute__((naked, used))
 
-/* Result bits wait nothing for add/sub/mul/i2f, one NOP for div (`fpu ieee`, #284). */
+/* Result is readable at once for add/sub/mul/i2f; div polls DONE (`fpu ieee`, #284). */
 LEAF uint32_t a2k_fpu_aeabi_fadd(uint32_t a, uint32_t b)
 {
 	__asm volatile(SETUP(C_SUM) "str r3, [r2]\n str r0, [r2, #12]\n str r1, [r2, #16]\n ldr r0, [r2, #8]\n" TEARDOWN);

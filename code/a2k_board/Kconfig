@@ -36,7 +36,14 @@ config AW2_FPU_AEABI
     depends on AW2_FPU
     help
       Float to int (__aeabi_f2iz) stays soft: the accelerator rounds to nearest (awto-2000#284).
-      Enable only after `fpu ieee` shows bit-exact agreement. Read timing is fixed: none for add/sub/mul/i2f, 1 NOP for div.
+      Enable only after `fpu ieee` shows bit-exact agreement. add/sub/mul/i2f read at once; div polls DONE.
+
+config AW2_FPU_BENCH
+    bool "`fpu ieee` + `fpulat` benches and the renamed libgcc soft-float reference copies"
+    depends on AW2_FPU
+    default y
+    help
+      Diagnostic only. The check build turns it off to fit FLASH.
 
 config AW2_LEDS
     bool "Front-panel LEDs: power green, Run/Pause green/red"
