@@ -369,6 +369,13 @@ static void front_work_fn(struct k_work *w)
 }
 static K_WORK_DEFINE(s_front_work, front_work_fn);
 
+/* Own queue: the sequences sleep for seconds and sysworkq also runs the USB CDC ACM work (SCPI).
+ * Low priority: the ~1 s sequences must not starve the UI or capture threads. */
+#define FRONT_STACK 1024   /* = sysworkq stack, which ran this work before */
+#define FRONT_PRIO  10     /* with the other background threads */
+static K_THREAD_STACK_DEFINE(s_front_stack, FRONT_STACK);
+static struct k_work_q s_front_q;
+
 /* Mode self-check: frames are ~4/s. Skip SETTLE_FRAMES after a sequence (the meter is still
  * switching), then re-send after MISMATCH_FRAMES wrong frames in a row; give up after RETRIES. */
 #define CHECK_MS        500
@@ -413,7 +420,7 @@ static void check_work_fn(struct k_work *w)
 	}
 	LOG_WRN("dmm: frame does not match %s, re-sending", dmm_func_name(s_func));
 	atomic_set(&s_req_func, s_func);
-	k_work_submit(&s_front_work);
+	k_work_submit_to_queue(&s_front_q, &s_front_work);
 }
 
 bool dmm_func_supported(enum dmm_func f) { return f < DMM_FN_COUNT && s_func_seq[f].n; }
@@ -424,7 +431,7 @@ int dmm_func_set(enum dmm_func f)
 		return -ENOTSUP;
 	}
 	atomic_set(&s_req_func, f);
-	k_work_submit(&s_front_work);
+	k_work_submit_to_queue(&s_front_q, &s_front_work);
 #ifdef CONFIG_AW2_UFM
 	persist_settings_touch();
 #endif
@@ -439,7 +446,10 @@ enum dmm_func dmm_func_get(void)
 }
 
 
-#define FRONT_START() do { k_work_submit(&s_front_work); \
+#define FRONT_START() do { \
+	k_work_queue_start(&s_front_q, s_front_stack, K_THREAD_STACK_SIZEOF(s_front_stack), FRONT_PRIO, NULL); \
+	k_thread_name_set(k_work_queue_thread_get(&s_front_q), "dmm_front"); \
+	k_work_submit_to_queue(&s_front_q, &s_front_work); \
 	k_work_schedule(&s_check_work, K_MSEC(CHECK_MS)); } while (0)   /* ~1 s of stock waits: off the boot path */
 #else
 #define FRONT_START() do { } while (0)
