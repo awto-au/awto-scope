@@ -3,7 +3,7 @@
 #include <errno.h>
 #include <string.h>
 #include <zephyr/sys/util.h>
-#if defined(CONFIG_AW2_UFM)
+#if defined(CONFIG_AW2_SETTINGS_PERSIST)
 #include "a2k_board/ufm.h"
 #endif
 
@@ -28,7 +28,7 @@ static void load_once(void)
 		return;
 	}
 	s_loaded = true;
-#if defined(CONFIG_AW2_UFM)
+#if defined(CONFIG_AW2_SETTINGS_PERSIST)
 	struct setups_blob b;
 	size_t got = 0;
 
@@ -48,7 +48,7 @@ int scope_store_save_setup(unsigned int n, const struct scope_setup *s)
 	s_setups.ver = SETUP_VER;
 	s_setups.s[n] = *s;
 	s_setups.used |= BIT(n);
-#if defined(CONFIG_AW2_UFM)
+#if defined(CONFIG_AW2_SETTINGS_PERSIST)
 	return ufm_store_save(SETUP_UFM_ID, (const uint8_t *)&s_setups, sizeof(s_setups));
 #else
 	return 0;

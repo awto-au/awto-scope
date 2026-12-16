@@ -118,6 +118,12 @@ config AW2_UFM
     depends on SPI
     select CRC
 
+config AW2_SETTINGS_PERSIST
+    bool "Save/restore user settings (UI state, *SAV setups) in the UFM; off = every boot starts at defaults"
+    depends on AW2_UFM
+    help
+      Off until the end of the port (awto-2000#280). Calibration reads and explicit cal saves are unaffected.
+
 config AW2_UFM_SHELL
     bool "ufm shell: read/info/load always; save-test / compact-test need --yes"
     depends on AW2_UFM && SHELL

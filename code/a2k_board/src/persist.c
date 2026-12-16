@@ -185,7 +185,9 @@ int persist_init(void)
 	load_blob(UFM_ID_CAL_SCOPE, PERSIST_VER_SCOPE, &s_scope, sizeof(s_scope));
 	load_blob(UFM_ID_CAL_AWG, PERSIST_VER_AWG, &s_awg, sizeof(s_awg));
 	load_blob(UFM_ID_CAL_DMM, PERSIST_VER_DMM, &s_dmm, sizeof(s_dmm));
-	load_blob(UFM_ID_SETTINGS, PERSIST_VER_SET, &s_saved, sizeof(s_saved));
+	if (IS_ENABLED(CONFIG_AW2_SETTINGS_PERSIST)) {
+		load_blob(UFM_ID_SETTINGS, PERSIST_VER_SET, &s_saved, sizeof(s_saved));
+	}
 	s_stock_ok = stock_cal_load();
 	stock_dmm_load();
 	LOG_INF("persist: %u records, free page %u, have 0x%02x, stock cal %s", st.records,
@@ -233,7 +235,7 @@ void persist_arm(void)
 
 void persist_settings_touch(void)
 {
-	if (s_armed) {
+	if (IS_ENABLED(CONFIG_AW2_SETTINGS_PERSIST) && s_armed) {
 		s_deadline = k_uptime_get() + SAVE_DELAY_MS;
 		s_pending = true;
 	}
@@ -346,10 +348,12 @@ int persist_compact(uint8_t *scratch)
 	if (s_have & BIT(UFM_ID_CAL_DMM)) {
 		live[n++] = (struct ufm_blob){ UFM_ID_CAL_DMM, (const uint8_t *)&s_dmm, sizeof(s_dmm) };
 	}
-	live[n++] = (struct ufm_blob){ UFM_ID_SETTINGS, (const uint8_t *)&set, sizeof(set) };
+	if (IS_ENABLED(CONFIG_AW2_SETTINGS_PERSIST)) {
+		live[n++] = (struct ufm_blob){ UFM_ID_SETTINGS, (const uint8_t *)&set, sizeof(set) };
+	}
 	int rc = ufm_store_compact(live, n, scratch);
 
-	if (!rc) {
+	if (!rc && IS_ENABLED(CONFIG_AW2_SETTINGS_PERSIST)) {
 		s_saved = set;
 		s_have |= BIT(UFM_ID_SETTINGS);
 	}

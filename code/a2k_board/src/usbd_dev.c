@@ -92,7 +92,7 @@ int a2k_usbd_enable(void)
 	if (s_ready) {
 		return 0;
 	}
-	if (IS_ENABLED(CONFIG_AW2_USB_HANTEK)) {
+	if (IS_ENABLED(CONFIG_AW2_USB_HANTEK) && IS_ENABLED(CONFIG_AW2_SETTINGS_PERSIST)) {
 		uint8_t m = 0;
 
 		s_hantek = calibration_kv_get(CALIBRATION_KV_USB_MODE, &m, 1) == 0 && m == 1;
@@ -111,7 +111,7 @@ int a2k_usbd_enable(void)
 	return 0;
 }
 
-#if defined(CONFIG_AW2_USB_HANTEK) && defined(CONFIG_SHELL)
+#if defined(CONFIG_AW2_USB_HANTEK) && defined(CONFIG_SHELL) && defined(CONFIG_AW2_SETTINGS_PERSIST)
 /* Saved, applied at the next boot: the descriptor set is fixed once the host has enumerated. */
 static int cmd_usbmode(const struct shell *sh, size_t argc, char **argv)
 {
