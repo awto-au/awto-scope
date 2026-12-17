@@ -94,7 +94,7 @@ void scope_acq_force(void)
 
 int scope_acq_vpos_view(int vpos)
 {
-	return s_be == &acq_stock ? 0 : vpos;
+	return s_be && s_be->afe_pre ? 0 : vpos;   /* the offset DAC already moved the data */
 }
 
 enum scope_status scope_acq_status(void)
@@ -408,6 +408,42 @@ static int capture(const struct fpga_trigger *t, atomic_val_t gen, uint8_t *wp)
 	return rc;
 }
 
+/* Per-capture even/odd offset balance, shared with the stock backend. */
+#define IL_FRAC_BITS 4
+#define IL_MAX_DIFF  (16 << IL_FRAC_BITS)
+
+void il_balance_apply(uint8_t *d, size_t n, uint16_t start, unsigned int corr, struct il_state *st, int32_t fallback_codes)
+{
+	int32_t sum[2] = { 0, 0 };
+	size_t cnt[2] = { 0, 0 };
+	bool clipped = false;
+
+	for (size_t i = 0; i < n; i++) {
+		const unsigned int par = (start + i) & 1;
+
+		sum[par] += d[i];
+		cnt[par]++;
+		clipped |= d[i] == 0 || d[i] == 255;
+	}
+	if (!clipped && cnt[0] && cnt[1]) {
+		const int64_t diff = ((int64_t)sum[corr ^ 1] * cnt[corr] - (int64_t)sum[corr] * cnt[corr ^ 1]) *
+				     (1 << IL_FRAC_BITS) / ((int64_t)cnt[0] * cnt[1]);
+
+		if (diff > -IL_MAX_DIFF && diff < IL_MAX_DIFF) {
+			st->bal = (int32_t)diff;
+			st->valid = true;
+		}
+	}
+	const int32_t c = st->valid ? st->bal : fallback_codes * (1 << IL_FRAC_BITS);
+
+	for (size_t i = 0; i < n; i++) {
+		if (((start + i) & 1) == corr) {
+			d[i] = (uint8_t)CLAMP(((int32_t)d[i] * (1 << IL_FRAC_BITS) + c + (1 << (IL_FRAC_BITS - 1))) >> IL_FRAC_BITS,
+					      0, 255);
+		}
+	}
+}
+
 /* MINMAX ring: (min, max) per window. Order each pair so the line from the previous pair's last value is shortest. */
 static void minmax_order(uint8_t *s, size_t n)
 {
@@ -424,6 +460,10 @@ static void minmax_order(uint8_t *s, size_t n)
 	}
 }
 
+/* Offset DAC (PWM + RC) settle after a position-only change, no relay delay to hide it under (awto-2000#312 gap 6). */
+#define VPOS_SETTLE_MS 100
+static bool aw2_offset(uint16_t mv_per_div);
+
 static int aw2_capture(struct scope_frame *f, atomic_val_t gen)
 {
 	struct fpga_trigger trig = {
@@ -431,11 +471,18 @@ static int aw2_capture(struct scope_frame *f, atomic_val_t gen)
 		.post = FPGA_CAPTURE_DEPTH - 2 - SCOPE_ACQ_TRIG_INDEX, .decim = f->decim,
 		.minmax = f->decim >= SCOPE_ACQ_MINMAX_DECIM && fpga_has_minmax(),
 	};
+	static struct il_state il;   /* slice B (odd ring bytes) follows slice A; offset balance is MCU-only */
 	struct fpga_afe afe;
 	uint8_t wp;
 
 	scope_acq_afe(0, &afe);
-	int rc = capture(&trig, gen, &wp);
+	int rc = fpga_fast_set(FPGA_FAST_CH1, true);   /* both ADCs on CH1: aw2 pairs are one channel */
+
+	if (aw2_offset(afe.mv_per_div)) {
+		k_sleep(K_MSEC(VPOS_SETTLE_MS));
+	}
+
+	rc = rc ?: capture(&trig, gen, &wp);
 
 	if (rc == 0) {
 		uint16_t oldest = (wp + trig.post + 2) & (FPGA_CAPTURE_DEPTH - 1);
@@ -443,6 +490,8 @@ static int aw2_capture(struct scope_frame *f, atomic_val_t gen)
 		rc = fpga_read(FPGA_CAPTURE_BASE + oldest, f->s, sizeof(f->s));
 		if (rc == 0 && trig.minmax) {
 			minmax_order(f->s, sizeof(f->s));
+		} else if (rc == 0 && trig.decim == 0) {   /* decim > 0 SAMPLE repeats slice A */
+			il_balance_apply(f->s, sizeof(f->s), oldest, 1, &il, 0);
 		}
 	}
 	f->mv_per_div = afe.mv_per_div;
@@ -464,9 +513,40 @@ static uint32_t aw2_worst_ms(uint8_t tb)
 	return (uint32_t)ceilf(2.0f * FPGA_CAPTURE_DEPTH * aw2_sample_s(tb) * 1000.0f) + WAIT_POLL_MS;
 }
 
+/* Position moves the trace in the offset PWM (CH1 only, stock single-channel cal), as the V07 backend (awto-2000#326).
+ * Compares with the MCU copy of the word, so a reloaded gateware gets it again. True if it was written. */
+static bool aw2_offset(uint16_t mv_per_div)
+{
+#if defined(CONFIG_AW2_STOCK_FPGA)
+	struct scope_cfg cfg;
+	uint8_t have[2];
+
+	scope_cfg_get(&cfg);
+	const uint16_t word = scope_acq_dac_code(0, 0, mv_per_div, cfg.ch[0].vpos);
+
+	if (fpga_read(FPGA_REG_PWM1, have, sizeof(have)) == 0 && (have[0] | have[1] << 8) == word) {
+		return false;
+	}
+	if (fpga_offset_set(0, word)) {
+		LOG_WRN("scope_acq: CH1 offset not written");
+	}
+	return true;
+#else
+	ARG_UNUSED(mv_per_div);
+	return false;
+#endif
+}
+
+static void aw2_afe_pre(unsigned int ch, const struct fpga_afe *want)
+{
+	if (ch == 0) {
+		(void)aw2_offset(want->mv_per_div);
+	}
+}
+
 static const struct acq_backend acq_aw2 = {
 	.capture = aw2_capture, .sample_s = aw2_sample_s, .worst_ms = aw2_worst_ms,
-	.afe_ms = FPGA_AFE_PULSE_MS + FPGA_AFE_SETTLE_MS,
+	.afe_ms = FPGA_AFE_PULSE_MS + FPGA_AFE_SETTLE_MS, .afe_pre = aw2_afe_pre,
 };
 /* aw2_gateware answering wins; else the stock V07 design if built in and its ident matches. */
 static const struct acq_backend *pick(void)
@@ -482,8 +562,6 @@ static const struct acq_backend *pick(void)
 	return NULL;
 }
 
-/* Offset DAC (PWM + RC) settle after a position-only change, no relay delay to hide it under (awto-2000#312 gap 6). */
-#define VPOS_SETTLE_MS 100
 static int s_vpos_applied[SCOPE_CHANNELS] = { INT16_MAX, INT16_MAX };
 
 /* Push the scope_cfg front end to the relays when the configuration changed; CH2 only on V07. */

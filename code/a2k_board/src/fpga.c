@@ -27,6 +27,7 @@ static int fpga_probe(bool quiet);
 void fpga_set_efb_framing(bool efb)
 {
 	fpga_efb = efb;
+	fpga_cfg_reset();
 	s_status.ok = false;   /* backend follows the loaded image: aw2 when it answers, else stock */
 	if (!efb) {
 		return;
@@ -119,19 +120,25 @@ int fpga_init(void)
 	return fpga_probe(false);
 }
 
+int fpga_fast_set(uint8_t mask, bool on)
+{
+	uint8_t fast = 0;
+	int rc = fpga_read(FPGA_REG_FAST, &fast, 1);
+	const uint8_t want = on ? (fast | mask) : (fast & ~mask);
+
+	return rc ?: want == fast ? 0 : fpga_write(FPGA_REG_FAST, &want, 1);
+}
+
 int fpga_offset_set(unsigned int ch, uint16_t word)
 {
 	if (ch > 1) {
 		return -EINVAL;
 	}
 	const uint8_t w[2] = { word, word >> 8 };
-	uint8_t fast = 0;
 	int rc = fpga_write(FPGA_REG_PWM1 + 2 * ch, w, sizeof(w));
 
 	if (rc == 0 && ch == 1) {
-		rc = fpga_read(FPGA_REG_FAST, &fast, 1);
-		fast |= BIT(2);
-		rc = rc ?: fpga_write(FPGA_REG_FAST, &fast, 1);
+		rc = fpga_fast_set(FPGA_FAST_OFF2, true);
 	}
 	return rc;
 }

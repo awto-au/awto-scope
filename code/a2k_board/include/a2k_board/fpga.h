@@ -22,14 +22,14 @@
 #define FPGA_REG_AWG_FREQ   0x1E24u   /* 4 bytes LE, f = word * 125 MHz / 2^32 */
 #define FPGA_REG_AWG_AMP    0x1E28u   /* 2 bytes LE, stock REG1c scale; bits [14:11] used: gain = word / 0x8000, max 15/16 */
 #define FPGA_REG_AWG_OFF    0x1E2Au   /* 2 bytes LE, stock REG1e scale: 0x7FFF = 0 V; bits [15:4] used */
-#define FPGA_REG_VER        0x1F08u   /* image version byte: 2 = MINMAX decimation */
-#define FPGA_REG_MEASOFF    0x1F04u   /* interleave-cal measured B-slice offset */
+#define FPGA_REG_VER        0x1F08u   /* image version byte: 2 = MINMAX decimation, 3 = no on-chip interleave cal, config regs write-only */
 #define FPGA_REG_PWM1       0x1D10u   /* CH1 offset PWM word, 2 bytes LE, pad 3; CH2 at +2, pad 2 */
 #define FPGA_REG_FAST       0x1D20u   /* bit0 FAST CH1, bit1 FAST CH2, bit2 drive the CH2 offset pad (EFB image) */
+#define FPGA_FAST_CH1       BIT(0)
+#define FPGA_FAST_CH2       BIT(1)
+#define FPGA_FAST_OFF2      BIT(2)
 #define FPGA_REG_AFE1       0x1D00u   /* CH1 front-end byte -> U7 74HC595; CH2 at +1 -> U1 */
 #define FPGA_REG_AFE_DIV    0x1D02u   /* 595 shift step = value + 1 fabric clocks, default 31 (EFB image) */
-#define FPGA_REG_AFE_CFG    0x1D03u   /* bit0 LSB first, bit1 invert the byte (bench) */
-#define FPGA_REG_AFE_RAW1   0x1D04u   /* bit-bang U1: [0] DS [1] RCLK [2] SRCLK, [3] pads follow bits 2:0; U7 at +1 */
 #define FPGA_REG_UNMAPPED   0x1FFFu   /* unmapped: reads FPGA_UNMAPPED_VALUE (alive probe) */
 #define FPGA_UNMAPPED_VALUE 0xA5u
 
@@ -88,6 +88,8 @@ int              fpga_awg_set(unsigned int wave, uint32_t hz, uint16_t amp, uint
 /* Offset PWM word for channel 0/1 (EFB image): pad high fraction = 1 - word / 65536. Channel 1 also
  * enables its output pad. */
 int              fpga_offset_set(unsigned int ch, uint16_t word);
+/* Set / clear FPGA_FAST_* bits of FPGA_REG_FAST (read-modify-write on the MCU copy; writes only on change). */
+int              fpga_fast_set(uint8_t mask, bool on);
 /* Front-end settings for one channel. */
 struct fpga_afe {
 	uint16_t mv_per_div;   /* 10..10000, OEM steps */

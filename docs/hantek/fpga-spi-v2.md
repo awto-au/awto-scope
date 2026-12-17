@@ -181,3 +181,15 @@ chip-ID, pin-status and the JTAG hooks; none of it is in `aw2_gateware` yet.
 - `0x1F08` version byte is 2.
 - Build: `run_aw2_diamond_build.py --par-cost 3` closes 125 MHz (the default cost table leaves 5 paths 0.03-0.4 ns short).
   The ODDR clock minimum-pulse-width item on `encb` (104 MHz) is in the baseline image as well.
+
+## aw2 evolution, step 2: free fabric (awto-2000#316, image version 3)
+
+- Removed from the aw2 image:
+  - Interleave cal (`rtl/interleave_cal.py`) and its `0x1F04` measured-offset read. The even/odd offset balance is MCU-only
+    (`scope_acq.c il_balance_apply`, whole-record mean difference on the odd ring bytes, decim 0 only; MINMAX and SAMPLE decim > 0 are not balanced).
+  - The 1024 x 8 config shadow EBR: config registers (pages `0x1C`-`0x1E`) are write-only, reads return `0xA5`.
+    Firmware serves reads of them from its own copy (`fpga_frame.c`, reset to the gateware's reset values at image load); STATUS and WPTRIG stay live.
+  - Debug / bench registers: `0x1F28` ring write address, `0x1D03` AFE LSB-first / invert, `0x1D04-05` AFE raw bit-bang (AfeShift keeps the ports for its own self-check).
+- Kept: AWG, offset PWM, FAST, AFE shifter and its divider (`0x1D02`).
+- `0x1F08` version byte is 3. Decimator has a separate pair-compare stage (one more clock of latency; wp_trig is unaffected).
+- Position: the aw2 backend writes the CH1 offset PWM word from the stock UFM refs (single-channel cal), as the V07 backend (awto-2000#326).

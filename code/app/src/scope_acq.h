@@ -83,7 +83,7 @@ bool scope_acq_trigger_50(void);
 /* Same from a given frame (a fresh capture, not the newest one that may predate a setting change). */
 bool scope_acq_trigger_50_of(const struct scope_frame *f);
 
-/* Position codes the display still has to apply: 0 on V07, where the offset DAC already moved the data. */
+/* Position codes the display still has to apply: 0 where the offset DAC already moved the data (V07, aw2). */
 int scope_acq_vpos_view(int vpos);
 
 enum scope_status { SCOPE_ST_STOP, SCOPE_ST_AUTO, SCOPE_ST_WAIT, SCOPE_ST_TRIGD, SCOPE_ST_ROLL };

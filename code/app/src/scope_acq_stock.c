@@ -168,44 +168,12 @@ static void load_zero(void)
 #endif
 }
 
-/* Per-capture even/odd offset balance (awto-2000#318): whole-record mean difference in 1/IL_FRAC codes,
- * applied to the flagged parity. Clipped or implausible records keep the previous value (UFM delta until first). */
-#define IL_FRAC_BITS 4
-#define IL_MAX_DIFF  (16 << IL_FRAC_BITS)
-static int32_t s_il_bal[2];
-static bool s_il_bal_valid[2];
+/* Per-capture even/odd offset balance: il_balance_apply (scope_acq.c); UFM delta until the first good record. */
+static struct il_state s_il_st[2];
 
 static void il_balance(uint8_t *d, size_t n, unsigned int ch, uint16_t start)
 {
-	const unsigned int corr = s_il_flag[ch] ? 0u : 1u;   /* parity receiving the correction */
-	int32_t sum[2] = { 0, 0 };
-	size_t cnt[2] = { 0, 0 };
-	bool clipped = false;
-
-	for (size_t i = 0; i < n; i++) {
-		const unsigned int par = (start + i) & 1;
-
-		sum[par] += d[i];
-		cnt[par]++;
-		clipped |= d[i] == 0 || d[i] == 255;
-	}
-	if (!clipped && cnt[0] && cnt[1]) {
-		const int64_t diff = ((int64_t)sum[corr ^ 1] * cnt[corr] - (int64_t)sum[corr] * cnt[corr ^ 1]) *
-				     (1 << IL_FRAC_BITS) / ((int64_t)cnt[0] * cnt[1]);
-
-		if (diff > -IL_MAX_DIFF && diff < IL_MAX_DIFF) {
-			s_il_bal[ch] = (int32_t)diff;
-			s_il_bal_valid[ch] = true;
-		}
-	}
-	const int32_t c = s_il_bal_valid[ch] ? s_il_bal[ch] : s_il_delta[ch] * (1 << IL_FRAC_BITS);
-
-	for (size_t i = 0; i < n; i++) {
-		if (((start + i) & 1) == corr) {
-			d[i] = (uint8_t)CLAMP(((int32_t)d[i] * (1 << IL_FRAC_BITS) + c + (1 << (IL_FRAC_BITS - 1))) >> IL_FRAC_BITS,
-					      0, 255);
-		}
-	}
+	il_balance_apply(d, n, start, s_il_flag[ch] ? 0u : 1u, &s_il_st[ch], s_il_delta[ch]);
 }
 
 static unsigned int vdiv_step(uint16_t mv);
@@ -417,6 +385,15 @@ static uint32_t stock_worst_ms(uint8_t tb)
 	ms += STOCK_FPGA_ARM_SETTLE_MS + CFG_XACT * a2k_spi_ms(8, SPI_HZ);
 	ms += 3 * a2k_spi_ms(3 + 2, SPI_HZ);
 	return ms + 2 * 3 * a2k_spi_ms(6 + 2 * PAIRS, SPI_HZ);
+}
+
+/* Offset-DAC word for CH ch (mode cal: 0 one channel on, 1 both) at pos position codes; shared with the aw2 backend. */
+uint16_t scope_acq_dac_code(unsigned int cal, unsigned int ch, uint16_t mv_per_div, int pos)
+{
+	if (!s_zero_loaded) {
+		load_zero();
+	}
+	return dac_code(cal, ch, vdiv_step(mv_per_div), pos);
 }
 
 /* Offset DAC for the new range before the relays switch: its RC settles under the relay delays (stock order). */

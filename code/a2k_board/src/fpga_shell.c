@@ -215,32 +215,6 @@ static int cmd_awg(const struct shell *sh, size_t argc, char **argv)
 	return rc;
 }
 
-/* fpga dbg: arms a capture that cannot trigger and samples the ring write address (1F28):
- * it moves only while the 125 MHz domain runs. */
-static int cmd_dbg(const struct shell *sh, size_t argc, char **argv)
-{
-	ARG_UNUSED(argc); ARG_UNUSED(argv);
-	const uint8_t tcfg[] = { FPGA_EDGE_RISING, 255, 8 }, z = 0, post = 30, go = 1;
-	uint8_t wr[3];
-	int rc = fpga_write(FPGA_REG_FORCE, &z, 1);
-
-	rc = rc ?: fpga_write(FPGA_REG_TEDGE, tcfg, sizeof(tcfg));
-	rc = rc ?: fpga_write(FPGA_REG_DECIM, &z, 1);
-	rc = rc ?: fpga_write(FPGA_REG_POSTDLY, &post, 1);
-	rc = rc ?: fpga_write(FPGA_REG_CTRL, &go, 1);
-	for (int i = 0; rc == 0 && i < 3; i++) {
-		rc = fpga_read(0x1F28, &wr[i], 1);
-		k_busy_wait(137);   /* odd, so the 128-pair address cannot alias to the same value */
-	}
-	if (rc) {
-		shell_error(sh, "fpga dbg: rc=%d", rc);
-		return rc;
-	}
-	shell_print(sh, "ring wr : pair addr low byte %02x %02x %02x (moves while armed) %s", wr[0], wr[1], wr[2],
-		    (wr[0] != wr[1] || wr[1] != wr[2]) ? "RUNNING" : "STOPPED");
-	return 0;
-}
-
 /* fpga afe <1|2> <mV/div> [ac|dc|gnd] [bw] */
 static int cmd_afe(const struct shell *sh, size_t argc, char **argv)
 {
@@ -360,7 +334,6 @@ SHELL_SUBCMD_ADD((fpga), write, NULL, "write <addr hex> <byte hex>...", cmd_writ
 SHELL_SUBCMD_ADD((fpga), capture, NULL, "capture [level hex] [n dec] [force] [decim dec] [mm]: arm, wait, print window; decim = log2", cmd_capture, 1, 5);
 SHELL_SUBCMD_ADD((fpga), offset, NULL, "offset <1|2> <hex word>: front-end offset PWM, 8000 = 50 %", cmd_offset, 3, 0);
 SHELL_SUBCMD_ADD((fpga), awg, NULL, "awg <sine|square|ramp|tri|off> [hz] [peak_mV] [off_mV] [raw] [mute0] [p61=0..3]", cmd_awg, 2, 6);
-SHELL_SUBCMD_ADD((fpga), dbg, NULL, "dbg: ring write address moves = ADC clock domain running", cmd_dbg, 1, 0);
 SHELL_SUBCMD_ADD((fpga), afe, NULL, "afe <1|2> <mV/div> [ac|dc|gnd] [bw]: set front end", cmd_afe, 3, 2);
 #if defined(CONFIG_AW2_BENCH_LOAD)
 SHELL_SUBCMD_ADD((fpga), bench, NULL, "bench spi <bytes> [iters]: fast/zephyr poll vs DMA, CPU free", cmd_bench, 3, 1);

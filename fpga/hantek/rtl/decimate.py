@@ -7,7 +7,7 @@
 - MINMAX (minmax = 1): per window of 2^n clocks (2^(n+1) samples) one pair (min, max) over both slices.
   Same time per pair as SAMPLE at the same n. The CPU orders each pair along the waveform.
 - Windows are counted by a 15-bit down counter with a registered "first clock" flag; no shifter or adder
-  on the data path. Stages: input, pair sort (lo, hi), compare flags one clock ahead, min/max accumulate (also the output register).
+  on the data path. Stages: input, pair compare, pair sort (lo, hi), compare flags one clock ahead, min/max accumulate (also the output register).
 - `out_stb` is combinational from stage flags; (out_a, out_b) is valid in that cycle only.
 
 Amaranth, self-checked against a Python model: python3 decimate.py  (log <repo>/tmp/decimate.log)
@@ -58,16 +58,18 @@ class Decimate(Elaboratable):
             with m.Else():
                 m.d.sync += [cnt.eq(cnt - 1), keep.eq(cnt == 1)]
 
-        # stage 1: sort the pair (MINMAX), or pass a / a (SAMPLE), or a / b (bypass)
-        gt = Signal()
-        m.d.comb += gt.eq(a0 > b0)
+        # stage 1: register the pair compare (own stage: compare + select did not fit 8 ns)
+        gt1 = Signal(); a1 = Signal(sw); b1 = Signal(sw); f1a = Signal(); v1a = Signal()
+        m.d.sync += [gt1.eq(a0 > b0), a1.eq(a0), b1.eq(b0), f1a.eq(f0), v1a.eq(v0)]
+
+        # stage 2: sort the pair (MINMAX), or pass a / a (SAMPLE), or a / b (bypass)
         lo1 = Signal(sw); hi1 = Signal(sw); f1 = Signal(); v1 = Signal()
         sel_lo = Signal(); sel_hi = Signal()
-        m.d.comb += [sel_lo.eq(mm & ~bypass & gt), sel_hi.eq(bypass | (mm & ~gt))]
-        m.d.sync += [lo1.eq(Mux(sel_lo, b0, a0)), hi1.eq(Mux(sel_hi, b0, a0)), f1.eq(f0), v1.eq(v0)]
+        m.d.comb += [sel_lo.eq(mm & ~bypass & gt1), sel_hi.eq(bypass | (mm & ~gt1))]
+        m.d.sync += [lo1.eq(Mux(sel_lo, b1, a1)), hi1.eq(Mux(sel_hi, b1, a1)), f1.eq(f1a), v1.eq(v1a)]
 
-        # stage 2: accumulate into mn / mx (the output registers). The compares have no feedback path:
-        # stage 1 holds x[k] while mn / mx hold the result through x[k-2], so
+        # stage 3: accumulate into mn / mx (the output registers). The compares have no feedback path:
+        # stage 2 holds x[k] while mn / mx hold the result through x[k-2], so
         #   x[k] < min(x[0..k-1])  =  (x[k] < mn) & (x[k] < x[k-1])      (x[k-1] opens the window: only the 2nd term)
         # is computed one clock ahead into flag registers. Needs a continuous `stb`.
         mn = Signal(sw); mx = Signal(sw)
@@ -171,10 +173,10 @@ def simulate():
             ok = len(core) > 20 and any(model(data, 0, 0, 0)[k:k + len(core)] == core for k in range(0, 12))
             found = "pass"
         else:
-            core = got[2:-1]
+            core = got[3:-1]
             for ph in range(period):
                 exp = model(data, n, mmode, ph)
-                for lag in range(0, 6):
+                for lag in range(0, 8):
                     if len(core) > 4 and exp[lag:lag + len(core)] == core:
                         ok, found = True, f"phase {ph}"
                         break

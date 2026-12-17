@@ -1,6 +1,9 @@
 #ifndef SCOPE_ACQ_PRIV_H
 #define SCOPE_ACQ_PRIV_H
 
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
 #include <zephyr/sys/atomic.h>
 #include "scope_acq.h"
 
@@ -28,6 +31,17 @@ void scope_acq_afe(unsigned int ch, struct fpga_afe *afe);
 uint16_t scope_acq_cal_gain(unsigned int mode, unsigned int ch, uint16_t mv_per_div);
 /* Polling period while armed: one display refresh, a result can't be shown sooner. */
 #define SCOPE_ACQ_POLL_MS CONFIG_LV_DEF_REFR_PERIOD
+
+/* Even/odd offset balance (awto-2000#318): whole-record mean difference, applied to ring-byte parity corr (record
+ * starts at ring byte `start`). Clipped or implausible records keep st's last value (fallback_codes until first). */
+struct il_state {
+	int32_t bal;   /* 1 / 16 codes */
+	bool    valid;
+};
+void il_balance_apply(uint8_t *d, size_t n, uint16_t start, unsigned int corr, struct il_state *st, int32_t fallback_codes);
+
+/* Stock offset-DAC word (UFM refs) for position pos; scope_acq_stock.c, needs CONFIG_AW2_STOCK_FPGA. */
+uint16_t scope_acq_dac_code(unsigned int cal, unsigned int ch, uint16_t mv_per_div, int pos);
 
 extern const struct acq_backend acq_stock;
 

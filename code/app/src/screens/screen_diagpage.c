@@ -344,9 +344,7 @@ static void pg_aw2_fpga(struct emit *e)
 	row(e, "  armed=%u triggered=%u frozen=%u", st & 1, !!(st & 2), !!(st & 4));
 	rd_hex(a, sizeof(a), FPGA_REG_WPTRIG, 1, live);
 	row(e, " 1C04 wp_trig  %s", a);
-	rd_hex(a, sizeof(a), FPGA_REG_MEASOFF, 1, live);
-	row(e, " 1F04 interleave meas off  %s", a);
-	row(e, "WRITTEN (read back)");
+	row(e, "WRITTEN (MCU copy)");
 	uint8_t te = rd8(FPGA_REG_TEDGE, live);
 
 	row(e, " 1C10 edge  %u (%s)", te, te == 0 ? "rise" : te == 1 ? "fall" : te == 2 ? "any" : "?");

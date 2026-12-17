@@ -20,6 +20,7 @@ extern uint8_t fpga_tx[HDR_LEN + EFB_MAX_DUMMY + FPGA_MAX_BURST];
 extern uint8_t fpga_rx[HDR_LEN + EFB_MAX_DUMMY + FPGA_MAX_BURST];
 extern bool fpga_efb;
 uint8_t fpga_last_status(void);
+void fpga_cfg_reset(void);   /* config-register copy back to the gateware's reset values */
 extern struct k_mutex fpga_lock;   /* guards fpga_tx / fpga_rx and the SPI transaction */
 
 #endif
