@@ -36,7 +36,7 @@ Full code-traced spec: awto-au/awto-2000#240. Driver: `code/a2k_board/src/dmm.c`
 | PC4 | 595 clock, idles high, data on rising edge |
 | PE6 | SR1 latch (high pulse) |
 | PB0 | SR2 latch (high pulse) |
-| PB15 | TIM1 CH3N ~110.6 kHz, 54 % high: powers the isolated DMM side |
+| PB15 | TIM1 CH3N ~110.6 kHz, 54 % high, started at first DMM entry (code-proven). "Powers the isolated DMM side" is a guess, not benched ([gpio-pinout.md](gpio-pinout.md)) |
 
 - Pace: 100 µs per clock phase, 200 µs latch; at 1 µs no frames arrive (optocouplers).
 - SR1 b4:1 = MEA4:1; SR1 b6 = SELECT button, active low; SR1 b7 pulsed once at first entry (role unknown).

@@ -196,33 +196,32 @@ estimate of the actual analog output chain (3PD5651E DAC -> op-amp -> BNC):
 - **SPI1:** PA5 (SCK), PA6 (MISO), PA7 (MOSI) -- MCU<->FPGA runtime link.
   PA4 = FPGA_CS (runtime, bit-banged active-LOW). PB4 = FPGA_SSPI_CS (bitstream programming only).
 - **USART2:** PA3 (RX) -- CS7721 DMM result read at **2400 baud** (see `fw_dmm_usart_init` in named.c).
-- **SPI2:** not present -- PB13/14 are keypad rows, PB15 is TIM1_CH3N (isolated DMM drive).
+- **SPI2:** not present -- PB13/14 are keypad rows, PB15 is TIM1_CH3N (110.6 kHz output; isolated-DMM-drive role is a guess, see gpio-pinout.md).
 
 ## ADC1 -- battery voltage monitor [V]
 - **Not in the scope signal path.** The AD9288 handles scope samples; ADC1 is auxiliary only.
-- Channels: **VREFINT (CH17)** + **temperature sensor (CH16)** -- internal, no external pin.
+- Channels: **PC5 (CH15, battery sense)** + **VREFINT (CH17)**, scan + continuous, DMA1 Ch1 circular. No temperature channel (CH16) is read.
   Enabled via `TSVREFE` bit in ADC1_CR2. Ratiometric measurement via VREFINT.
 - See `fw_battery_voltage_update` and `g_adc1_dma_buf` in named.c.
 
 ## Timers / PWM [V]
-- **PA8 = TIM1_CH1** -- backlight PWM (PB15 = TIM1_CH3N, isolated DMM supply drive, see dmm-cs7721.md). See `fw_tim1_pwm_init` in named.c.
+- **PA8 = TIM1_CH1** -- backlight PWM (PB15 = TIM1_CH3N, 110.6 kHz after DMM entry; role is a guess, see dmm-cs7721.md). See `fw_tim1_pwm_init` in named.c.
 - **PC7 = TIM8_CH2** -- piezo buzzer. See `fw_tim8_buzzer_init` in named.c.
-- **PA8 = TIM3_CH1** -- alternate PWM path. [?] which takes priority. See `fw_tim3_pwm_init` in named.c.
-- **TIM2** -- 52 firmware refs, scope timebase / sample timing.
+- ~~PA8 = TIM3_CH1 alternate PWM path~~ -- wrong: TIM3 is never clocked in stock; PA8 is TIM1_CH1 only (gpio-pinout.md).
+- **TIM2** -- 52 firmware refs, scope timebase / sample timing. CORRECTION 2026-12-17: stock enables only TIM1, TIM4 (1 kHz tick, no pin) and TIM8 clocks; TIM2/3 are never clocked and no pin is on them.
 
 ## LCD reset + DMM serial [V]
 - **PD3 = ILI9341 RESET#** -- see `fw_lcd_gpio_pulse` in named.c.
 - **DMM serial (CS7721 result):** USART2 at 2400 baud, PA3=RX (see Serial section). The CS7721
   result packet arrives here; range/function selection is via separate GPIO control lines
-  (exact pins in `fw_dmm_gpio_init` / `fw_gpio_dmm_gpio_init` -- not yet pin-traced). [?]
+  (pins: PE0/PC4/PE6/PB0 via two 595s, traced in `fw_dmm_gpio_init` / `fw_dmm_sr1_shift_out`; see dmm-cs7721.md).
 
 ## Front panel / power
 - **Keys:** see Keypad section above. `F1 + Power` at boot = DFU entry.
-- **Power-hold:** GPIO latch the MCU must assert to stay powered after button release
-  (trace it -- needed early in init or unit powers off).
+- **Power-hold:** none exists. PE1 is the FPGA/analog board enable, not a power hold; the MCU stays up on USB without it. PA0 is the power key (3 s hold -> standby), see gpio-pinout.md.
 - **USB:** PA11/PA12 = USB DM/DP (FS device). VID 0x0483 PID 0x2d42.
-- **Outputs:** PB8 = LED_POWER_GREEN; PB9 = LCD-init output, function unknown (see gpio-pinout.md).
-- **Other inputs:** PA0 = power button sense (likely), PA1/PC1 configured but unread, PA2 = USART2_TX (inferred); see gpio-pinout.md.
+- **Outputs:** PB8 = LED_POWER_GREEN; PB9 = constant output set HIGH once after LCD init, function unknown (not the LCD CS); PC0/PC2 = outputs, function unknown (see gpio-pinout.md).
+- **Other inputs:** PA0 = power key / WKUP (code-proven, HIGH = pressed), PC1 = USB VBUS sense, PB7 = charger status; PA1 and PA2 are configured as pull-up inputs but never read (PA2 is NOT USART2_TX); see gpio-pinout.md.
 
 ## USB
 - **USB FS device** (STM32 native). Used for DFU + the data/control link. (The vendor
@@ -255,9 +254,9 @@ ADC1 purpose [V], HSE = 8 MHz [V].
 
 **Still open:**
 - FPGA JTAG pin assignments (TCK/TMS/TDI/TDO -> GPIO, loaded via pointer in firmware).
-- LCD reset/backlight/RS control GPIOs (on GPIOB -- specific pins not yet traced).
-- DMM serial + range-select GPIO lines (CS7721 control side).
-- Power-hold GPIO (must be asserted early in init or unit powers off on button release).
+- ~~LCD reset/backlight/RS control GPIOs~~ -- resolved: PD3 = RESET#, PA8 = backlight PWM, PD11 = RS (A16); see gpio-pinout.md.
+- ~~DMM serial + range-select GPIO lines~~ -- resolved: PE0/PC4/PE6/PB0 shift registers, PA3 RX (dmm-cs7721.md).
+- ~~Power-hold GPIO~~ -- resolved: none in stock (PE1 = FPGA board enable).
 - AWG enable GPIO (EL5166 output amp enable, if present).
 - FSMC timings (LCD). Whether C-models populate the AWG DAC/amp.
 - RDP/SWD readability of the MCU.

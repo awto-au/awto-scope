@@ -252,7 +252,7 @@ and hooks every write to the GPIO register space → decodes CRL/CRH (pin modes)
 **First run already recovered VALIDATED pins** (self-checking — these are textbook):
 - **PA9 = AF-PP-50MHz + PA10 = float** → **USART1 TX/RX** (the debug console — exact STM32
   UART pinout, CONFIRMS the console UART pins). ✅
-- **PA0 = input-pull** (a button/sense), **PB9 / PE1 = push-pull out** (control lines).
+- **PA0 = input-pull** (a button/sense), **PB9 / PE1 = push-pull out** (control lines; resolved 2026-12-17: PE1 = FPGA board enable, PB9 = constant output, role unknown, see gpio-pinout.md).
 
 This proves the method: emulation gives the *real* pinout where static analysis can't.
 (The first run captured only the early init — 8 writes before an unhandled access; a

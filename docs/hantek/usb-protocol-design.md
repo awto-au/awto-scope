@@ -823,7 +823,7 @@ stack-version-sensitive.
 - **CDC-ACM is not a real UART** — DTR/RTS line-control state (`CONFIG_UART_LINE_CTRL`) reflects
   whether a host application has the port *open*, not whether a physical cable is plugged in
   (VBUS/enumeration state is separate — this device already tracks physical USB presence via
-  `PC2`=`USB_VBUS_SENSE`, see [`gpio-pinout.md`](gpio-pinout.md)). Shell backends
+  `PC1`=`USB_VBUS_SENSE` (PC2 is an unused output in stock), see [`gpio-pinout.md`](gpio-pinout.md)). Shell backends
   that gate output on DTR (common pattern, avoids writing into a closed terminal's buffer) need
   both checks: VBUS present AND DTR asserted, not just one.
 - **GH issue #32** ("Redirect calibration debug output from USART1 to USB CDC") is an existing,
@@ -903,7 +903,7 @@ and they collide with each other constantly on shared line numbers.)
   to watch two *different* pins that happen to share a line number).
   The known-idle-during-debug candidates most useful for EXTI watching (input pins not
   continuously driven by another peripheral) are the keypad matrix inputs (PB5/PB6/PB12,
-  EXTI5/6/12) and PC1/PC2 (USB sense inputs, EXTI1/2) — see §6.4 for the resulting shell UX.
+  EXTI5/6/12) and PC1 (USB VBUS sense input, EXTI1; PC2 is an output in stock, not a sense input) — see §6.4 for the resulting shell UX.
 - Any pin **not** currently holding its line number's EXTI slot falls back to **software
   polling** — exactly what `gpio_mon_poll()`/`gpio_mon_poll_hyst()` already do. This is not a
   degraded afterthought; it's the documented fallback path, and for a debug/bring-up tool

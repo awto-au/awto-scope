@@ -219,7 +219,7 @@ bool hantek_is_renode(void) {
 | 19 | hantek_board | FPGA fast path — DMA capture, render thread, `MSG_CAPTURE_DONE` | steps 11 + 8 |
 | 20 | awto_board | Rotary encoder — `awto,gpio-encoder` DT node (polled, not IRQ) | encoder pins → DT gate |
 | 21 | hantek_board | `probe_comp.c` — GPIO square-wave + sense | pin → DT gate |
-| 22 | hantek_board | Power-hold GPIO — assert at boot or device powers off | pin → DT gate |
+| 22 | hantek_board | Power-hold GPIO — assert at boot or device powers off (RESOLVED: no power-hold exists; PE1 = FPGA board enable, [gpio-pinout.md](gpio-pinout.md)) | pin → DT gate |
 | 23 | awto_board | `CONFIG_AWTO_WATCHDOG=y` → watchdog on `wdt0` | `wdt0` DT node |
 
 ---
@@ -492,6 +492,6 @@ Keypad rows: PD13, PD12, PC3, PB14, PB13. Cols: PB6, PB5, PC6, PB12 (all confirm
 | ADC1 channel pins (battery) | Not in OEM code — PCB trace needed |
 | DMM data pin | Likely PE0 (see issue #45) |
 | Rotary encoder pins | Not traced yet |
-| Power-hold GPIO | Not traced yet — critical, device powers off without it |
+| Power-hold GPIO | Resolved 2026-12-17: none in stock; the MCU stays up on USB. PE1 is the FPGA board enable ([gpio-pinout.md](gpio-pinout.md)) |
 | Probe comp GPIO | Not traced yet |
 | Keypad silkscreen labels | Nice-to-have; functions known from firmware |
