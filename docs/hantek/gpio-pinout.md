@@ -9,6 +9,7 @@ Source: stock `2d82-20210818` app + bootloader in Ghidra (`decompiled_named.c`, 
 ## Evidence key
 
 - **BENCH** = driven or read on the physical unit (date / issue given), or exercised by aw2 with the result recorded in the DTS `[V]` comments.
+- **Note (2026-12-17 evidence audit, #238):** DTS `[V]` means "seen in firmware", not benched. A pin is BENCH only with a log or issue comment in the "Bench evidence index" below; the two that had none (PC7, PD3) are now CODE.
 - **CODE** = stock firmware trace only (configure + use sites found, nothing measured on the board).
 - **UNKNOWN** = configured or driven by stock but what it connects to is not derivable from code.
 - **UNREF** = no reference in the stock app or bootloader (see "Proof of never referenced").
@@ -18,12 +19,12 @@ Source: stock `2d82-20210818` app + bootloader in Ghidra (`decompiled_named.c`, 
 
 | Class | Count | Pins |
 |---|---|---|
-| BENCH-proven (incl. aw2 `[V]` DTS) | 54 | PA3-PA14, PB0 PB5 PB6 PB7 PB8 PB12 PB13 PB14, PC1 PC3 PC4 PC6 PC7 PC15, PD0 PD1 PD3 PD4 PD5 PD7-PD15, PE0 PE1 PE3 PE5 PE6 PE7-PE15 |
-| CODE-proven only | 4 | PA0 (power key / WKUP), PB4 (FPGA SSPI CS), PB15 (110.6 kHz TIM1_CH3N output; the "isolated DMM supply" role is a guess), PC5 (ADC1 ch15 battery) |
+| BENCH-proven (each pin in the evidence index; was 54 incl. aw2 `[V]` DTS) | 52 | PA3-PA14, PB0 PB5 PB6 PB7 PB8 PB12 PB13 PB14, PC1 PC3 PC4 PC6 PC15, PD0 PD1 PD4 PD5 PD7-PD15, PE0 PE1 PE3 PE5 PE6 PE7-PE15 |
+| CODE-proven only | 6 | PA0 (power key / WKUP), PB4 (FPGA SSPI CS), PC7 (buzzer; aw2 drives it, no audible/scope record), PD3 (LCD RESET#; aw2 pulses it but SWRESET also follows, net not independently shown), PB15 (110.6 kHz TIM1_CH3N output; the "isolated DMM supply" role is a guess), PC5 (ADC1 ch15 battery) |
 | UNKNOWN role (configured, constant or never read) | 5 | PA1 PA2 (input pull-up, never read), PB9 (output, high once), PC0 (output, setting + VBUS), PC2 (output, low once) |
 | UNREF (never referenced) | 17 | PA15 PB1 PB2 PB3 PB10 PB11 PC8 PC9 PC10 PC11 PC12 PC13 PC14 PD2 PD6 PE2 PE4 |
 
-- Total 54 + 4 + 5 + 17 = 80.
+- Total 52 + 6 + 5 + 17 = 80.
 - PB2 (BOOT1) is a hardware strap: unreferenced by code, expected tied low, not measured.
 - PB7 and PC1 are bench-proven in one direction only (USB plugged: `vbus 1 charging 0`, 2026-12-15); unplug and charging=1 are still to do.
 - The earlier list of 17 "never referenced" pins was wrong in two places: PA1 is configured (input pull-up, never read) and PB2 is the 17th unreferenced pin.
@@ -105,7 +106,7 @@ Source: stock `2d82-20210818` app + bootloader in Ghidra (`decompiled_named.c`, 
 | PC4 | DMM_SR_CLK | GPIO output push-pull, idles high | BENCH (aw2 `dmm.c`). Shared shift clock (SRCLK) for both DMM 595s (U9 + U600, daisy-chained). Used by both `fw_dmm_sr1_shift_out` and `fw_dmm_bit_send_clk`. TSV: `ptr_dmm_gpio_c` (was `flt_cf3c_2p017`, GPIOC base misidentified as float). | — |
 | PC5 | BATT_SENSE | ADC1_IN15 analog | CODE (aw2 `battery.c` reads it). `fw_battery_voltage_update` / `g_adc1_dma_buf[0]` — battery voltage sense (ratiometric vs VREFINT CH17). ADC1 scans channels 15 and 17 only (no temperature channel 16). | Not benched with a cell fitted. |
 | PC6 | KEYMAT_COL_C | input, pull-up | BENCH 2026-12-14 (#228). `fw_keypad_scan_matrix` | — |
-| PC7 | BUZZER | TIM8_CH2 AF push-pull | BENCH (DTS `[V]`). `fw_tim8_buzzer_init` — 3030 Hz piezo, PSC=719 ARR=32 | — |
+| PC7 | BUZZER | TIM8_CH2 AF push-pull | CODE (downgraded 2026-12-17: DTS `[V]` is firmware-seen; aw2 `buzzer_beep` exists but no log or comment records it heard or scoped). `fw_tim8_buzzer_init` — 3030 Hz piezo, PSC=719 ARR=32 | — |
 | PC8 | SDIO_D0 (unused) | reset-state input | UNREF. Standard STM32F103 SDIO pin (also TIM8_CH3); never configured. See SDIO note below. | Continuity to the SD holder. |
 | PC9 | SDIO_D1 (unused) | reset-state input | UNREF. As PC8 (TIM8_CH4). | Continuity to the SD holder. |
 | PC10 | SDIO_D2 (unused) | reset-state input | UNREF. As PC8 (UART4_TX default). | Continuity to the SD holder. |
@@ -126,7 +127,7 @@ Source: stock `2d82-20210818` app + bootloader in Ghidra (`decompiled_named.c`, 
 | PD0 | FSMC_D2 | FSMC AF push-pull | BENCH (aw2 LCD on FSMC). `fw_lcd_fsmc_gpio_init` — LCD data bus | — |
 | PD1 | FSMC_D3 | FSMC AF push-pull | BENCH. `fw_lcd_fsmc_gpio_init` | — |
 | PD2 | SDIO_CMD (unused) | reset-state input | UNREF. Standard STM32F103 SDIO pin (also TIM3_ETR, UART5_RX); never configured. See SDIO note above. | Continuity to the SD holder. |
-| PD3 | LCD_RESET# | GPIO output push-pull | BENCH. `fw_lcd_gpio_pulse` — ILI9341 RESET# (mask=0x08, active-LOW pulse 100 ms). | — |
+| PD3 | LCD_RESET# | GPIO output push-pull | CODE (downgraded 2026-12-17: aw2 pulses it and also sends SWRESET 0x01, so a working panel does not prove the net). `fw_lcd_gpio_pulse` — ILI9341 RESET# (mask=0x08, active-LOW pulse 100 ms). | — |
 | PD4 | FSMC_NOE (RD) | FSMC AF push-pull | BENCH. `fw_lcd_fsmc_gpio_init` | — |
 | PD5 | FSMC_NWE (WR) | FSMC AF push-pull | BENCH. `fw_lcd_fsmc_gpio_init` | — |
 | PD6 | none | reset-state input | UNREF. FSMC_NWAIT / USART2_RX-remap default only; neither enabled. | Continuity check. |
@@ -162,6 +163,29 @@ Source: stock `2d82-20210818` app + bootloader in Ghidra (`decompiled_named.c`, 
 | PE13 | FSMC_D10 | FSMC AF push-pull | BENCH. `fw_lcd_fsmc_gpio_init` | — |
 | PE14 | FSMC_D11 | FSMC AF push-pull | BENCH. `fw_lcd_fsmc_gpio_init` | — |
 | PE15 | FSMC_D12 | FSMC AF push-pull | BENCH. `fw_lcd_fsmc_gpio_init` | — |
+
+---
+
+## Bench evidence index (2026-12-17 audit, awto-2000#238)
+
+Issue refs are `awto-au/awto-2000`; logs are in `awto-2000/tmp/logs/`.
+
+| Pins | Evidence |
+|---|---|
+| PA3 | #239 comment 7686072794 (CS7721 frames, 2026-12-14); `dmm_settle_run.log` (frames at 2400 baud) |
+| PA4 PA5 PA6 PA7 | #236 comment 7685101031: V07 ident read over SPI1 + PA4, SSPI IDCODE 0x012BA043 over PA5/6/7 |
+| PA8 | #229 comment 7684260351 (clean 320x240 picture, Dan, 2026-12-14); awto-scope 6eb35cd, 25fb783 (backlight on/fade) |
+| PA9 PA10 | #163 / #106 (stock log captured); #229 comment 7673460665 (aw2 shell `dfu` over USART1, RX proven) |
+| PA11 PA12 PC15 | #229 comment 7674283802: enumerates as 2fe3:0100 once PC15 driven; PC15 low = host sees nothing |
+| PA13 PA14 | #229 comment 7682539065: BMP SWD scan + attach on the 4-wire hookup |
+| PB0 PC4 PE0 PE6 | #239 comment 7686072794; `dmm_baseline.log`, `dmm_settle_run.log` (function switching, DCV/ACV/OHM/CAP...) |
+| PB5 PB6 PB12 PB13 PB14 PC3 PC6 PD12 PD13 | #228 comment 7680973300 + 7681184975: every key pressed, rows/columns mapped (key 17 has no button; PB13 proven via keys 18-20) |
+| PB7 PC1 | one direction only: awto-scope `bat` 2026-12-15 09:59, USB plugged, `vbus 1 charging 0` (`flash_vbus.log`, #238 comment 7801336860 follow-up) |
+| PB8 PE3 PE5 | #232 comments 7682373217, 7682642284 (pins driven via devmem, LED colours confirmed by Dan) |
+| PD0 PD1 PD4 PD5 PD7 PD8-PD11 PD14 PD15 PE7-PE15 | #229 comment 7674186384 (ST7789V RDDID 0x858552 read back: NOE, NE1, RS, NWE) and 7684260351 (clean picture over the 16-bit bus, Dan) |
+| PE1 | #236 comment 7685101031 (PE1 low: ident 0x1f/0x00; high: V07 ident) |
+
+Pins with no log or comment (downgraded to CODE): PC7 (buzzer), PD3 (LCD RESET#). PB4 is also exercised by the #236 SSPI IDCODE read and could be moved to BENCH.
 
 ---
 
