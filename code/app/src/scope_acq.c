@@ -527,6 +527,7 @@ static void acq_thread(void *a, void *b, void *c)
 		s_work.edge = trig.edge;
 		s_work.sweep = be == &acq_stock ? cfg.sweep : SCOPE_SWEEP_AUTO;
 		s_work.src = cfg.trig_src;
+		s_work.src_off = !cfg.ch[cfg.trig_src ? 1 : 0].on;
 		s_work.force = atomic_get(&s_force) != 0;
 		s_work.roll = be == &acq_stock && s_work.tb >= A2K_TB_ROLL_FIRST;
 		s_work.trig_idx = trig_index(be, s_work.tb, cfg.hpos);

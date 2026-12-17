@@ -221,6 +221,14 @@ bool stock_fpga_shadow(uint8_t reg, uint32_t *v)
 
 int stock_fpga_arm(void) { return sfpga_arm_val; }
 
+void stock_fpga_forget(void)
+{
+	k_mutex_lock(&sfpga_lock, K_FOREVER);
+	s_shadow_valid = 0;
+	sfpga_arm_val = -1;
+	k_mutex_unlock(&sfpga_lock);
+}
+
 int stock_fpga_afe_coil(unsigned int ch) { return ch < 2 ? s_afe_coil[ch] : 0; }
 
 /* Three short reads; a shell command holding the lock (cap waits) must not stall the UI. */
@@ -254,7 +262,14 @@ bool stock_fpga_v07(void)
 
 #define ARM_SETTLE_MS STOCK_FPGA_ARM_SETTLE_MS
 #define REG0E_BOTH    0x0c   /* bit2 CH1 on, bit3 CH2 on: ring is CH1/CH2 byte pairs */
-#define REG02_TRIG_CH1 0x01
+#define REG02_TRIG_CH1     0x01
+#define REG02_TRIG_INHIBIT 0x02   /* awto-2000#314 */
+
+static uint8_t reg02_trig(uint32_t r02, const struct stock_cap *c)
+{
+	return (r02 & ~(REG02_TRIG_CH1 | REG02_TRIG_INHIBIT)) | (c->src ? 0 : REG02_TRIG_CH1) |
+	       (c->inhibit ? REG02_TRIG_INHIBIT : 0);
+}
 
 
 /* Writes only the registers whose last value differs; a new arm pre-divider rewrites everything
@@ -274,12 +289,12 @@ int stock_fpga_cap_config(const struct stock_cap *c)
 
 	k_mutex_lock(&sfpga_lock, K_FOREVER);
 	stock_fpga_shadow(0x02, &r02);
-	const uint8_t trig = r02 | REG02_TRIG_CH1;
+	const uint8_t trig = reg02_trig(r02, c);
 	const bool full = sfpga_arm_val != c->arm;
 
 	rc = shadow_is(0x0a, c->off[0]) ? 0 : sfpga_write(0x0a, off0, 2);
 	rc = rc ?: shadow_is(0x0c, c->off[1]) ? 0 : sfpga_write(0x0c, off1, 2);
-	rc = rc ?: (r02 & REG02_TRIG_CH1) ? 0 : sfpga_write(0x02, &trig, 1);
+	rc = rc ?: shadow_is(0x02, trig) ? 0 : sfpga_write(0x02, &trig, 1);
 	rc = rc ?: shadow_is(0x03, band) ? 0 : sfpga_write(0x03, c->band, 3);
 	if (rc == 0 && full) {
 		rc = sfpga_xfer(arm, sizeof(arm), 0);
@@ -308,7 +323,7 @@ bool stock_fpga_cap_is(const struct stock_cap *c)
 	uint32_t r02 = 0;
 
 	stock_fpga_shadow(0x02, &r02);
-	return sfpga_arm_val == c->arm && (r02 & REG02_TRIG_CH1) && shadow_is(0x0f, c->div) &&
+	return sfpga_arm_val == c->arm && shadow_is(0x02, reg02_trig(r02, c)) && shadow_is(0x0f, c->div) &&
 	       shadow_is(0x03, c->band[0] | c->band[1] << 8 | c->band[2] << 16) &&
 	       shadow_is(0x0e, REG0E_BOTH) && shadow_is(0x0a, c->off[0]) &&
 	       shadow_is(0x0c, c->off[1]) && shadow_is(0x06, c->pre) && shadow_is(0x08, c->post);

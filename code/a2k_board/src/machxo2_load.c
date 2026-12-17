@@ -230,6 +230,9 @@ static void afe_resend(const struct shell *sh)
 	    (uc == 0 && !IS_ENABLED(CONFIG_AW2_STOCK_FPGA))) {
 		return;
 	}
+	if (uc == 0) {
+		stock_fpga_forget();
+	}
 	for (unsigned int ch = 0; ch < 2; ch++) {
 		struct fpga_afe a;
 		uint8_t cfg = 0;

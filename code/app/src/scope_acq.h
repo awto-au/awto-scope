@@ -27,6 +27,7 @@ struct scope_frame {
 	uint8_t  src;                          /* trigger source channel used */
 	bool     roll;                         /* roll mode: s[] is a scrolling history, newest last */
 	bool     force;                        /* forced trigger requested for this capture */
+	bool     src_off;                      /* trigger source channel is off: no triggering */
 	bool     roll_primed;                  /* backend state: s[] already holds roll history */
 	uint16_t mv_per_div;                   /* CH1 V/div used */
 	uint16_t mv_per_div2;                  /* CH2 V/div used; 0 = no CH2 data in s2 */

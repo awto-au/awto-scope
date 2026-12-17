@@ -15,6 +15,9 @@ int stock_fpga_awg_present(void);
 bool stock_fpga_shadow(uint8_t reg, uint32_t *v);
 /* Last CTRL 07 arm byte, -1 = none. */
 int stock_fpga_arm(void);
+/* After a reload (REFRESH / SRAM load): the FPGA registers are back at reset, so drop every shadow
+ * and the arm byte; the next capture writes the full set (awto-2000#312 gap 3). */
+void stock_fpga_forget(void);
 /* Last front-end write with a relay coil bit for channel 0/1 (0 = none): it names the V/div step. */
 int stock_fpga_afe_coil(unsigned int ch);
 
@@ -41,7 +44,7 @@ int stock_fpga_afe_set(unsigned int ch, uint8_t cfg);
 /* Offset DAC REG 0x0a (ch 0) / 0x0c (ch 1), skipped if unchanged; written before the relays, as stock. */
 int stock_fpga_offset_set(unsigned int ch, uint16_t code);
 
-/* Capture settings: dual channel (REG 0e both on), trigger source CH1. */
+/* Capture settings: dual channel (REG 0e both on). */
 struct stock_cap {
 	uint8_t  arm;       /* [c8][07] clock pre-divider */
 	uint32_t div;       /* REG 0f; rate = 500 MHz / (arm + 1) / (div + 1) */
@@ -49,6 +52,8 @@ struct stock_cap {
 	uint16_t pre;       /* REG 06: enforced pre-trigger fill, pairs (awto-2000#290) */
 	uint16_t post;      /* REG 08: post-trigger count, pairs */
 	uint16_t off[2];    /* REG 0a / 0c offset DAC */
+	uint8_t  src;       /* trigger source 0 CH1 / 1 CH2 (REG 02 b0 = 1 for CH1) */
+	bool     inhibit;   /* REG 02 b1: no trigger (stock: source channel off) */
 };
 #define STOCK_RING 0x1800u   /* ring bytes: even = CH1, odd = CH2 */
 int stock_fpga_cap_config(const struct stock_cap *c);
