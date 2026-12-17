@@ -215,7 +215,7 @@
 	machxo2_sspi: sspi@1 {
 		compatible = "lattice,machxo2-sspi";
 		reg = <1>;
-		spi-max-frequency = <18000000>;   /* MCU SPI rated max; sysCONFIG SSPI is faster */
+		spi-max-frequency = <24000000>;   /* pclk/4; 18 MHz request fell to pclk/8 = 12 MHz. awto-2000#317 */
 	};
 };
 

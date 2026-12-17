@@ -20,6 +20,17 @@ recovered hardware map: **SCK=31, MOSI=49, MISO=32, nCS=27**.
   SCK is not limited by the fabric clock.
 - Placed SCK Fmax: see `fpga-redesign-plan.md` (measured table). Above the
   STM32F103 SPI1 maximum of 36 MHz (PCLK2/2).
+
+### SPI1 SCK rate (awto-2000#317)
+
+aw2 runs SYSCLK 96 MHz, APB2 /1, so SCK = 96 MHz / divider (/2 48, /4 24, /8 12 MHz).
+
+| Link | Rated max | Board allows | We run | Why |
+|---|---|---|---|---|
+| Runtime (CS PA4, `fpga_spi`) | PCLK2/2 = 48 MHz | 24 MHz (48 MHz: capture rc -5, no data) | 24 MHz (pclk/4) | fastest divider that works; MISO timing above it (#283, #317). Stock runs 18 MHz (72 MHz /4) |
+| SSPI config (CS PB4, `machxo2_sspi`) | MachXO2 slave SPI CCLK 66 MHz (DS-02056) | 24 MHz (48 MHz: wrong IDCODE) | 24 MHz (pclk/4) | tSTCO 10-14 ns must fit half a period; same divider as runtime (#317) |
+
+36 MHz is not a divider at 96 MHz; it needs SYSCLK 72 MHz (/2), which costs CPU and USB clocking, so it is not run.
 - Config registers live in the SCK domain; `0x1C01` (arm) crosses to the fabric
   clock through a toggle + 2-flop synchroniser, so write config before arming.
 - Status/pointer reads sample fabric-clock signals asynchronously: poll STATUS,
