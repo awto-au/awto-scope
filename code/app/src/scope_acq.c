@@ -469,7 +469,7 @@ static void afe_sync(const struct acq_backend *be, bool dual)
 
 		scope_cfg_afe(ch, &want);
 		if (fpga_afe_get(ch, &have) || have.mv_per_div != want.mv_per_div || have.dc != want.dc ||
-		    have.bw_limit != want.bw_limit || have.gnd != want.gnd) {
+		    have.bw_limit != want.bw_limit || have.gnd != want.gnd || have.off != want.off) {
 			if (be->afe_pre) {
 				be->afe_pre(ch, &want);
 			}

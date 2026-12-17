@@ -30,7 +30,7 @@ int fpga_afe_cfg(const struct fpga_afe *a, uint8_t *cfg)
 	for (size_t i = 0; i < ARRAY_SIZE(s_vdiv); i++) {
 		if (s_vdiv[i].mv == a->mv_per_div) {
 			*cfg = s_vdiv[i].cfg | (a->dc ? FPGA_AFE_DC : 0) |
-			       (a->bw_limit ? FPGA_AFE_BW_LIMIT : 0) | (a->gnd ? FPGA_AFE_RANGE_GND : 0);
+			       (a->bw_limit ? FPGA_AFE_BW_LIMIT : 0) | (a->gnd ? FPGA_AFE_RANGE_GND : 0) | (a->off ? FPGA_AFE_CH_OFF : 0);
 			return 0;
 		}
 	}

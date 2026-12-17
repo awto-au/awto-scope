@@ -131,7 +131,7 @@ void scope_cfg_afe(unsigned int ch, struct fpga_afe *afe)
 
 	*afe = (struct fpga_afe){
 		.mv_per_div = vdiv_mv[h->vdiv], .dc = h->coupling != SCOPE_CPL_AC,
-		.bw_limit = h->bw_limit, .gnd = h->coupling == SCOPE_CPL_GND,
+		.bw_limit = h->bw_limit, .gnd = h->coupling == SCOPE_CPL_GND, .off = !h->on,
 	};
 }
 

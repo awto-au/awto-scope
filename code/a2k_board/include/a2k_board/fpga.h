@@ -84,6 +84,7 @@ struct fpga_afe {
 	bool     dc;           /* false = AC coupled */
 	bool     bw_limit;
 	bool     gnd;          /* input grounded */
+	bool     off;          /* channel off: CH_OFF parks its samples at the ADC floor, as stock (awto-2000#312) */
 };
 /* Power-on choice while the relays' state is unknown. */
 #define FPGA_AFE_DEFAULT ((struct fpga_afe){ .mv_per_div = 1000, .dc = true })
