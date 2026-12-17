@@ -64,7 +64,7 @@ static struct rate rate_for(uint8_t tb, unsigned int il)
 }
 
 /* Stock single-channel rules (TSV fw_fpga_timebase_mode, #312 gap 4): the on channel's ADC select 0x10 / 0x20 plus
- * its enable 0x04 / 0x08; b0 interleave below tb 7, b1 FAST_RATE below tb 6. Both on (or both off) = 0x0c. */
+ * its enable 0x04 / 0x08; b0 interleave below tb 7, b1 FAST_RATE below tb 6 (also dual). Both on (or both off) = 0x0c. */
 #define IL_TB_LIMIT   7
 #define FAST_TB_LIMIT 6
 
@@ -75,8 +75,8 @@ static int one_channel(bool on0, bool on1)
 
 static uint8_t reg0e_for(int one, uint8_t tb)
 {
-	if (one < 0) {
-		return 0x0c;
+	if (one < 0) {   /* dual: FAST_RATE as stock, awto-2000#321 */
+		return 0x0c | (tb < FAST_TB_LIMIT ? 0x02 : 0);
 	}
 	return (one ? 0x28 : 0x14) | (tb < IL_TB_LIMIT ? 0x01 : 0) | (tb < FAST_TB_LIMIT ? 0x02 : 0);
 }
@@ -168,11 +168,42 @@ static void load_zero(void)
 #endif
 }
 
+/* Per-capture even/odd offset balance (awto-2000#318): whole-record mean difference in 1/IL_FRAC codes,
+ * applied to the flagged parity. Clipped or implausible records keep the previous value (UFM delta until first). */
+#define IL_FRAC_BITS 4
+#define IL_MAX_DIFF  (16 << IL_FRAC_BITS)
+static int32_t s_il_bal[2];
+static bool s_il_bal_valid[2];
+
 static void il_balance(uint8_t *d, size_t n, unsigned int ch, uint16_t start)
 {
+	const unsigned int corr = s_il_flag[ch] ? 0u : 1u;   /* parity receiving the correction */
+	int32_t sum[2] = { 0, 0 };
+	size_t cnt[2] = { 0, 0 };
+	bool clipped = false;
+
 	for (size_t i = 0; i < n; i++) {
-		if (((start + i) & 1) == (s_il_flag[ch] ? 0u : 1u)) {
-			d[i] = (uint8_t)CLAMP((int)d[i] + s_il_delta[ch], 0, 255);
+		const unsigned int par = (start + i) & 1;
+
+		sum[par] += d[i];
+		cnt[par]++;
+		clipped |= d[i] == 0 || d[i] == 255;
+	}
+	if (!clipped && cnt[0] && cnt[1]) {
+		const int64_t diff = ((int64_t)sum[corr ^ 1] * cnt[corr] - (int64_t)sum[corr] * cnt[corr ^ 1]) *
+				     (1 << IL_FRAC_BITS) / ((int64_t)cnt[0] * cnt[1]);
+
+		if (diff > -IL_MAX_DIFF && diff < IL_MAX_DIFF) {
+			s_il_bal[ch] = (int32_t)diff;
+			s_il_bal_valid[ch] = true;
+		}
+	}
+	const int32_t c = s_il_bal_valid[ch] ? s_il_bal[ch] : s_il_delta[ch] * (1 << IL_FRAC_BITS);
+
+	for (size_t i = 0; i < n; i++) {
+		if (((start + i) & 1) == corr) {
+			d[i] = (uint8_t)CLAMP(((int32_t)d[i] * (1 << IL_FRAC_BITS) + c + (1 << (IL_FRAC_BITS - 1))) >> IL_FRAC_BITS,
+					      0, 255);
 		}
 	}
 }
