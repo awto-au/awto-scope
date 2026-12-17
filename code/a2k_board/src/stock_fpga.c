@@ -200,9 +200,15 @@ int stock_fpga_ident(uint8_t id[8])
 int stock_fpga_awg_present(void)
 {
 	uint8_t st = 0xFF;
+	uint32_t r02 = 0;
 
 	k_mutex_lock(&sfpga_lock, K_FOREVER);
-	int rc = sfpga_status(&st);
+	/* stock: AWG off (REG02 b6 = 0) before reading b6, else a running AWG reads as absent (#312 gap 7) */
+	stock_fpga_shadow(0x02, &r02);
+	const uint8_t off = r02 & ~BIT(6);
+	int rc = sfpga_write(0x02, &off, 1);
+
+	rc = rc ?: sfpga_status(&st);
 
 	k_mutex_unlock(&sfpga_lock);
 	return (rc || st == 0xFF) ? -1 : !!(st & BIT(6));
