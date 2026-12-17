@@ -159,12 +159,12 @@ enum { OP_SR1, OP_SR2, OP_SELECT, OP_SELECT_IF };
 struct sr_step {
 	uint8_t op;
 	uint8_t val;   /* OP_SR1/2: byte; OP_SELECT_IF: frame[0] bit mask that needs a SELECT */
-	uint16_t ms;   /* wait after the step */
+	uint16_t ms;   /* wait after the step: SELECT presses only; the optos switch in us (awto-2000#313) */
 };
 
 #define SEQ(...) { ((const struct sr_step[]){ __VA_ARGS__ }), \
 	sizeof((const struct sr_step[]){ __VA_ARGS__ }) / sizeof(struct sr_step) }
-#define OHM_BASE { OP_SR1, 0xEF, 300 }, { OP_SR2, 0x31, 100 }, { OP_SR2, 0x3F, 50 }, { OP_SR1, 0xFB, 50 }
+#define OHM_BASE { OP_SR1, 0xEF, 0 }, { OP_SR2, 0x31, 0 }, { OP_SR2, 0x3F, 0 }, { OP_SR1, 0xFB, 0 }
 #define F0_AC 0x8   /* frame nibble 0: bit3 AC, bit2 DC */
 #define F0_DC 0x4
 
@@ -172,17 +172,17 @@ static const struct {
 	const struct sr_step *steps;
 	uint8_t n;
 } s_func_seq[DMM_FN_COUNT] = {
-	[DMM_FN_DCV]   = SEQ({ OP_SR1, 0xF5, 50 }, { OP_SR2, 0xCF, 50 }, { OP_SR2, 0xC1, 50 }),
-	[DMM_FN_ACV]   = SEQ({ OP_SR1, 0xF3, 50 }, { OP_SR2, 0xCF, 100 }, { OP_SR2, 0xC1, 50 }),
-	[DMM_FN_MV]    = SEQ({ OP_SR1, 0xF7, 50 }, { OP_SR2, 0xCF, 100 }, { OP_SR2, 0x3F, 50 }),
+	[DMM_FN_DCV]   = SEQ({ OP_SR1, 0xF5, 0 }, { OP_SR2, 0xCF, 0 }, { OP_SR2, 0xC1, 0 }),
+	[DMM_FN_ACV]   = SEQ({ OP_SR1, 0xF3, 0 }, { OP_SR2, 0xCF, 0 }, { OP_SR2, 0xC1, 0 }),
+	[DMM_FN_MV]    = SEQ({ OP_SR1, 0xF7, 0 }, { OP_SR2, 0xCF, 0 }, { OP_SR2, 0x3F, 0 }),
 	[DMM_FN_OHM]   = SEQ(OHM_BASE),
 	[DMM_FN_DIODE] = SEQ(OHM_BASE, { OP_SELECT, 0, 0 }),
 	[DMM_FN_CONT]  = SEQ(OHM_BASE, { OP_SELECT, 0, 100 }, { OP_SELECT, 0, 0 }),
-	[DMM_FN_CAP]   = SEQ({ OP_SR1, 0xEF, 100 }, { OP_SR2, 0x31, 100 }, { OP_SR2, 0x3F, 100 }),
-	[DMM_FN_DCA]   = SEQ({ OP_SR1, 0xF1, 750 }, { OP_SELECT_IF, F0_AC, 0 }),
-	[DMM_FN_ACA]   = SEQ({ OP_SR1, 0xF1, 750 }, { OP_SELECT_IF, F0_DC, 0 }),
-	[DMM_FN_DCMA]  = SEQ({ OP_SR1, 0xFD, 750 }, { OP_SELECT_IF, F0_AC, 0 }),
-	[DMM_FN_ACMA]  = SEQ({ OP_SR1, 0xFD, 750 }, { OP_SELECT_IF, F0_DC, 0 }),
+	[DMM_FN_CAP]   = SEQ({ OP_SR1, 0xEF, 0 }, { OP_SR2, 0x31, 0 }, { OP_SR2, 0x3F, 0 }),
+	[DMM_FN_DCA]   = SEQ({ OP_SR1, 0xF1, 0 }, { OP_SELECT_IF, F0_AC, 0 }),
+	[DMM_FN_ACA]   = SEQ({ OP_SR1, 0xF1, 0 }, { OP_SELECT_IF, F0_DC, 0 }),
+	[DMM_FN_DCMA]  = SEQ({ OP_SR1, 0xFD, 0 }, { OP_SELECT_IF, F0_AC, 0 }),
+	[DMM_FN_ACMA]  = SEQ({ OP_SR1, 0xFD, 0 }, { OP_SELECT_IF, F0_DC, 0 }),
 };
 
 /* fw_dmm_pulse_select: SELECT released, pressed, released */
@@ -193,6 +193,30 @@ static void select_pulse(void)
 	dmm_sr_write(0, s_sr[0] | BIT(6)); k_msleep(50);
 }
 
+/* Current mode: SELECT is needed only if the chip came up in the other AC/DC state, so read a frame taken after
+ * the SR1 write. Limit: AMPS_FRAMES conversions x FRAME_MS x 1.25; on expiry use the latest frame and log. */
+#define AMPS_FRAMES 4
+#define FRAME_MS      250   /* ~4 frames/s */
+#define FRAME_POLL_MS 50    /* poll step, a fraction of FRAME_MS; not a timeout */
+static void wait_amps(void)
+{
+	struct dmm_reading r;
+	uint32_t first, seq;
+	const int64_t t0 = k_uptime_get();
+
+	dmm_reading_get(&r, &first);
+	while (k_uptime_get() - t0 < AMPS_FRAMES * FRAME_MS * 5 / 4) {
+		int rc = dmm_reading_get(&r, &seq);
+
+		if ((!rc || rc == -EOVERFLOW) && seq != first && r.unit == DMM_UNIT_AMPERE) {
+			return;
+		}
+		k_msleep(FRAME_POLL_MS);
+	}
+	LOG_WRN("dmm: no amps frame in %lld ms (limit %d ms), SELECT from the latest frame", k_uptime_get() - t0,
+		AMPS_FRAMES * FRAME_MS * 5 / 4);
+}
+
 static void run_func(enum dmm_func f)
 {
 	for (int i = 0; i < s_func_seq[f].n; i++) {
@@ -200,8 +224,13 @@ static void run_func(enum dmm_func f)
 
 		if (st->op == OP_SR1 || st->op == OP_SR2) {
 			dmm_sr_write(st->op, st->val);
-		} else if (st->op == OP_SELECT || (s_latest[0] & st->val)) {
+		} else if (st->op == OP_SELECT) {
 			select_pulse();
+		} else {
+			wait_amps();
+			if (s_latest[0] & st->val) {
+				select_pulse();
+			}
 		}
 		k_msleep(st->ms);
 	}
@@ -245,13 +274,11 @@ static bool frame_matches(enum dmm_func f, const struct dmm_reading *r)
  * Stock fw_dmm_mode_dispatch / fw_dmm_func_a / fw_dmm_func_ma switch with no voltage check.
  * Before A/mA: measure DC V then AC V, refuse when every frame is above DMM_GUARD_MV (overload counts). */
 #define SETTLE_FRAMES 8     /* also the mode self-check below */
-#define FRAME_MS      250   /* ~4 frames/s */
 #define GUARD_FRAMES  2     /* consecutive frames per measurement; refuse only if all exceed */
 /* AC V converter: first frames after a switch decay from ~9 V (from CAP), awto-2000#298 */
 #define AC_SKIP_FRAMES 2
 /* Worst case: SETTLE_FRAMES to switch + skip + GUARD_FRAMES, x1.25. On expiry: refuse (fail safe). */
 #define GUARD_WAIT_MS ((SETTLE_FRAMES + AC_SKIP_FRAMES + GUARD_FRAMES) * FRAME_MS * 5 / 4)
-#define FRAME_POLL_MS 50    /* poll step, a fraction of FRAME_MS; not a timeout */
 #define REFUSE_BEEP_MS 150  /* three beeps, UI choice: clearly not a key click */
 #define WARN_BEEP_MS   400
 
@@ -320,7 +347,7 @@ static void settle_observe(enum dmm_func f, int64_t t0)
 			continue;
 		}
 		frames++;
-		if (have_prev && readings_agree(&prev, &r)) {
+		if (f == DMM_FN_CAP || (have_prev && readings_agree(&prev, &r))) {   /* cap: the operator judges (Dan) */
 			LOG_INF("dmm: settled %s in %lld ms (%u frames)", dmm_func_name(f), k_uptime_get() - t0,
 				frames);
 			return;
