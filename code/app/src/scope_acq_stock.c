@@ -21,7 +21,8 @@ LOG_MODULE_DECLARE(scope_acq);
 
 #define PAIRS    FPGA_CAPTURE_DEPTH   /* samples per channel in a frame */
 #define BEFORE   (2 * SCOPE_ACQ_TRIG_INDEX)   /* ring bytes ahead of the trigger */
-/* REG 06 pre-trigger fill / REG 08 post count, in pairs (ring advances 2 B per unit, awto-2000#290).
+/* REG 06 pre-trigger fill / REG 08 post count, in pairs (ring advances 2 B per unit, awto-2000#290);
+ * one channel counts samples, one ring byte each (#312 gap 4).
  * Re-arm restarts the ring at 0 and REG 06 is all V07 enforces before a trigger: it must cover idx.
  * +8 pairs covers the end-pointer jitter; the shortfall check in stock_capture guards the post side. */
 #define PRE_FOR(idx)  ((idx) + 8)
@@ -36,10 +37,10 @@ struct rate {
 	uint64_t ns;   /* sample period */
 };
 
-/* Fastest stock rate whose PAIRS samples cover the screen's A2K_HDIV divisions.
+/* il = samples per word period (2 = ADC interleave). Fastest stock rate whose PAIRS samples cover the screen's A2K_HDIV divisions.
  * 500 MHz / (arm + 1) / (div + 1); the first four are stock's 125 / 100 / 50 / 20 MS/s steps,
  * then 10 MS/s / (1-2-5 x decade) as the stock divisor table (g_timebase_div_table). */
-static struct rate rate_for(uint8_t tb)
+static struct rate rate_for(uint8_t tb, unsigned int il)
 {
 	static const struct rate fast[] = { { 3, 0, 8 }, { 4, 0, 10 }, { 4, 1, 20 }, { 4, 4, 50 } };
 	static const uint8_t mant[] = { 1, 2, 5 };
@@ -47,19 +48,50 @@ static struct rate rate_for(uint8_t tb)
 	struct rate r = fast[ARRAY_SIZE(fast) - 1];
 
 	for (size_t i = 0; i < ARRAY_SIZE(fast); i++) {
-		if (fast[i].ns * PAIRS >= need) {
+		if (fast[i].ns / il * PAIRS >= need) {
 			return fast[i];
 		}
 	}
 	for (uint32_t dec = 1; dec <= 100000000; dec *= 10) {
 		for (size_t k = 0; k < ARRAY_SIZE(mant); k++) {
 			r = (struct rate){ 0x31, mant[k] * dec - 1, 100ull * mant[k] * dec };
-			if (r.ns * PAIRS >= need) {
+			if (r.ns / il * PAIRS >= need) {
 				return r;
 			}
 		}
 	}
 	return r;
+}
+
+/* Stock single-channel rules (TSV fw_fpga_timebase_mode, #312 gap 4): the on channel's ADC select 0x10 / 0x20 plus
+ * its enable 0x04 / 0x08; b0 interleave below tb 7, b1 FAST_RATE below tb 6. Both on (or both off) = 0x0c. */
+#define IL_TB_LIMIT   7
+#define FAST_TB_LIMIT 6
+
+static int one_channel(bool on0, bool on1)
+{
+	return on0 == on1 ? -1 : (on0 ? 0 : 1);
+}
+
+static uint8_t reg0e_for(int one, uint8_t tb)
+{
+	if (one < 0) {
+		return 0x0c;
+	}
+	return (one ? 0x28 : 0x14) | (tb < IL_TB_LIMIT ? 0x01 : 0) | (tb < FAST_TB_LIMIT ? 0x02 : 0);
+}
+
+static unsigned int il_for(int one, uint8_t tb)
+{
+	return one >= 0 && tb < IL_TB_LIMIT ? 2 : 1;
+}
+
+static int one_channel_cfg(void)
+{
+	struct scope_cfg c;
+
+	scope_cfg_get(&c);
+	return one_channel(c.ch[0].on, c.ch[1].on);
 }
 
 /* Roll: one point per 1/PAIRS of the screen, taken one at a time at the fastest rate. */
@@ -72,7 +104,9 @@ static float roll_point_s(uint8_t tb)
 
 static float stock_sample_s(uint8_t tb)
 {
-	return tb >= A2K_TB_ROLL_FIRST ? roll_point_s(tb) : (float)rate_for(tb).ns * 1e-9f;
+	const unsigned int il = il_for(one_channel_cfg(), tb);
+
+	return tb >= A2K_TB_ROLL_FIRST ? roll_point_s(tb) : (float)rate_for(tb, il).ns / (float)il * 1e-9f;
 }
 
 /* Offset-DAC refs from the stock UFM scope-cal block, int32 at kind * 0xa0 + mode * 0x50 + ch * 0x28 + step * 4:
@@ -87,6 +121,11 @@ static float stock_sample_s(uint8_t tb)
 #define KIND_NEG  2
 static int32_t s_ref[3][2][2][10];   /* [kind][mode][ch][step] */
 static bool s_zero_loaded;
+/* Interleave balance (UFM 0x1e8 phase flag per channel, int32 delta at 0x1ec): stock adds the delta to the
+ * samples on ring bytes of one parity (flag 0 odd, flag 1 even) when interleaved. */
+#define IL_PAGE 30
+static uint8_t s_il_flag[2];
+static int32_t s_il_delta[2];
 
 static void load_zero(void)
 {
@@ -116,7 +155,26 @@ static void load_zero(void)
 			s_ref[k / 40][(k % 40) / 20][(k % 20) / 10][k % 10] = v;
 		}
 	}
+	uint8_t il[2 * UFM_PAGE_BYTES];
+
+	if (ufm_read(IL_PAGE, 2, il) == 0) {
+		for (unsigned int ch = 0; ch < 2; ch++) {
+			const uint8_t *d = &il[0x1ec - IL_PAGE * UFM_PAGE_BYTES + 4 * ch];
+
+			s_il_flag[ch] = il[0x1e8 - IL_PAGE * UFM_PAGE_BYTES + ch];
+			s_il_delta[ch] = (int32_t)(d[0] | d[1] << 8 | d[2] << 16 | (uint32_t)d[3] << 24);
+		}
+	}
 #endif
+}
+
+static void il_balance(uint8_t *d, size_t n, unsigned int ch, uint16_t start)
+{
+	for (size_t i = 0; i < n; i++) {
+		if (((start + i) & 1) == (s_il_flag[ch] ? 0u : 1u)) {
+			d[i] = (uint8_t)CLAMP((int)d[i] + s_il_delta[ch], 0, 255);
+		}
+	}
 }
 
 static unsigned int vdiv_step(uint16_t mv);
@@ -131,8 +189,6 @@ static uint16_t dac_code(unsigned int mode, unsigned int ch, unsigned int step, 
 	return (uint16_t)CLAMP((int)((float)z + (float)pos * slope), 0, 0xffff);
 }
 
-#define STOCK_MODE 1   /* both channels on; one channel is gap 4 */
-
 static unsigned int vdiv_step(uint16_t mv)
 {
 	static const uint16_t mvs[] = { 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000 };
@@ -146,17 +202,19 @@ static unsigned int vdiv_step(uint16_t mv)
 }
 
 static void build_cfg(struct stock_cap *c, const struct rate *r, const struct scope_frame *f, unsigned int trig_idx,
-		      const struct fpga_afe afe[2])
+		      const struct fpga_afe afe[2], int one)
 {
+	const unsigned int cal = one < 0 ? 1 : 0;   /* UFM cal mode: 1 both channels, 0 one */
 	int l = CLAMP(f->level, TRIG_MIN, TRIG_MAX);
 
 	*c = (struct stock_cap){
 		.arm = r->arm, .div = r->div, .pre = PRE_FOR(trig_idx), .post = POST_FOR(trig_idx),
+		.mode = reg0e_for(one, f->tb),
 		.band = { l - 10, l, l + 10 },
 		.edge = f->edge <= FPGA_EDGE_ANY ? f->edge : FPGA_EDGE_RISING,
-		.off = { dac_code(STOCK_MODE, 0, vdiv_step(afe[0].mv_per_div), f->vpos[0]),
-			 dac_code(STOCK_MODE, 1, vdiv_step(afe[1].mv_per_div), f->vpos[1]) },
-		.src = f->src, .inhibit = f->src_off,
+		.off = { dac_code(cal, 0, vdiv_step(afe[0].mv_per_div), f->vpos[0]),
+			 dac_code(cal, 1, vdiv_step(afe[1].mv_per_div), f->vpos[1]) },
+		.src = one < 0 ? f->src : one, .inhibit = one < 0 && f->src_off,
 	};
 }
 
@@ -182,7 +240,7 @@ static int roll_point(const struct scope_frame *f, const struct fpga_afe afe[2],
 	uint16_t trig, end;
 	bool trigd;
 
-	build_cfg(&c, &roll_rate, f, SCOPE_ACQ_TRIG_INDEX, afe);
+	build_cfg(&c, &roll_rate, f, SCOPE_ACQ_TRIG_INDEX, afe, -1);
 	int rc = stock_fpga_cap_config(&c);
 
 	rc = rc ?: stock_fpga_cap_arm(true);
@@ -244,12 +302,15 @@ static int stock_capture(struct scope_frame *f, atomic_val_t gen)
 	struct stock_cap c;
 	uint16_t trig = 0, end = 0;
 	bool trigd = false;
-	const struct rate r = rate_for(f->tb);
-	/* poll at a quarter of the post-trigger fill, 1 ms .. one display refresh */
-	const int64_t poll_ms = CLAMP((int64_t)(POST_FOR(f->trig_idx) * r.ns / 4000000), 1, SCOPE_ACQ_POLL_MS);
 
 	scope_acq_afe(0, &afe[0]);
 	scope_acq_afe(1, &afe[1]);
+	const int one = one_channel(!afe[0].off, !afe[1].off);
+	const unsigned int il = il_for(one, f->tb);
+	const struct rate r = rate_for(f->tb, il);
+	/* poll at a quarter of the post-trigger fill, 1 ms .. one display refresh */
+	const int64_t poll_ms = CLAMP((int64_t)(POST_FOR(f->trig_idx) * r.ns / 4000000), 1, SCOPE_ACQ_POLL_MS);
+
 	if (!s_zero_loaded) {
 		load_zero();
 	}
@@ -257,7 +318,11 @@ static int stock_capture(struct scope_frame *f, atomic_val_t gen)
 		return stock_roll(f, afe, gen);
 	}
 	f->roll_primed = false;
-	build_cfg(&c, &r, f, f->trig_idx, afe);
+	if (one >= 0) {   /* stock: the trigger source follows the running channel */
+		f->src = one;
+		f->src_off = false;
+	}
+	build_cfg(&c, &r, f, f->trig_idx, afe, one);
 	int rc = stock_fpga_cap_config(&c);
 
 	rc = rc ?: stock_fpga_cap_arm(f->sweep == SCOPE_SWEEP_AUTO || f->force);
@@ -267,25 +332,37 @@ static int stock_capture(struct scope_frame *f, atomic_val_t gen)
 	}
 	f->triggered = trigd;
 	if (end >= STOCK_RING || trig >= STOCK_RING ||
-	    (end + STOCK_RING - trig) % STOCK_RING < 2 * (PAIRS - f->trig_idx)) {
+	    (end + STOCK_RING - trig) % STOCK_RING < (one < 0 ? 2 : 1) * (PAIRS - f->trig_idx)) {
 		LOG_DBG("scope_acq: ring trig 0x%04x end 0x%04x leaves too little after the trigger", trig, end);
 		return -EIO;
 	}
-	rc = stock_fpga_cap_read((trig + STOCK_RING - 2 * f->trig_idx) % STOCK_RING, f->s, f->s2, PAIRS);
+	if (one < 0) {
+		rc = stock_fpga_cap_read((trig + STOCK_RING - 2 * f->trig_idx) % STOCK_RING, f->s, f->s2, PAIRS);
+	} else {   /* one sample per ring byte */
+		uint8_t *on = one ? f->s2 : f->s;
+
+		const uint16_t start = (trig + STOCK_RING - f->trig_idx) % STOCK_RING;
+
+		rc = stock_fpga_cap_read_one(start, on, PAIRS);
+		if (rc == 0 && il > 1) {
+			il_balance(on, PAIRS, one, start);
+		}
+		memset(one ? f->s : f->s2, A2K_ZERO_CODE, PAIRS);
+	}
 	f->mv_per_div = afe[0].mv_per_div;
 	f->mv_per_div2 = afe[1].mv_per_div;
 	f->gain = scope_acq_cal_gain(1, 0, f->mv_per_div);
 	f->gain2 = scope_acq_cal_gain(1, 1, f->mv_per_div2);
 	a2k_cal_apply(f->gain, f->s, sizeof(f->s));
 	a2k_cal_apply(f->gain2, f->s2, sizeof(f->s2));
-	f->ts = (float)r.ns * 1e-9f;
+	f->ts = (float)r.ns / (float)il * 1e-9f;
 	f->decim = 0;
 	return rc;
 }
 
 #define SPI_HZ   DT_PROP(DT_NODELABEL(fpga_spi), spi_max_frequency)
 #define CFG_XACT 10   /* REG 0a 0c 02 03, arm, 0f 0e 06 08, and the re-arm 17 */
-#define UFM_XACT (1 + REF_PAGES)
+#define UFM_XACT (2 + REF_PAGES)
 
 /* V07 AUTO with no trigger edge frees itself after a fixed ~2^28 cycles of 500 MHz (awto-2000#290) */
 #define AUTO_MS 537
@@ -298,7 +375,7 @@ static uint32_t stock_worst_ms(uint8_t tb)
 	struct fpga_afe a;
 	uint32_t ms = tb >= A2K_TB_ROLL_FIRST ?
 		      (uint32_t)ceilf(roll_point_s(tb) * 1000.0f) + SCOPE_ACQ_POLL_MS :
-		      (uint32_t)ceilf(((float)STOCK_RING / 2.0f + POST_MAX) * (float)rate_for(tb).ns * 1e-6f) +
+		      (uint32_t)ceilf(((float)STOCK_RING / 2.0f + POST_MAX) * (float)rate_for(tb, 1).ns * 1e-6f) +
 		      AUTO_MS + SCOPE_ACQ_POLL_MS;
 
 	for (unsigned int ch = 0; ch < 2; ch++) {
@@ -321,7 +398,7 @@ static void stock_afe_pre(unsigned int ch, const struct fpga_afe *want)
 	scope_cfg_get(&cfg);
 	const int pos = cfg.ch[ch].vpos;
 
-	if (stock_fpga_offset_set(ch, dac_code(STOCK_MODE, ch, vdiv_step(want->mv_per_div), pos))) {
+	if (stock_fpga_offset_set(ch, dac_code(one_channel(cfg.ch[0].on, cfg.ch[1].on) < 0, ch, vdiv_step(want->mv_per_div), pos))) {
 		LOG_WRN("scope_acq: CH%u offset DAC not written", ch + 1);
 	}
 }

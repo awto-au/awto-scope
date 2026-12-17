@@ -55,6 +55,7 @@ struct stock_cap {
 	uint16_t pre;       /* REG 06: enforced pre-trigger fill, pairs (awto-2000#290) */
 	uint16_t post;      /* REG 08: post-trigger count, pairs */
 	uint16_t off[2];    /* REG 0a / 0c offset DAC */
+	uint8_t  mode;      /* REG 0e; 0 = both channels (0x0c), else single-channel / interleave value (#312 gap 4) */
 	uint8_t  src;       /* trigger source 0 CH1 / 1 CH2 (REG 02 b0 = 1 for CH1) */
 	bool     inhibit;   /* REG 02 b1: no trigger (stock: source channel off) */
 };
@@ -69,6 +70,8 @@ int stock_fpga_cap_arm(bool auto_sweep);
 int stock_fpga_cap_poll(uint16_t *trig, uint16_t *end, bool *trigd);
 /* 'pairs' CH1/CH2 samples from even ring byte 'start', wrapping at STOCK_RING. */
 int stock_fpga_cap_read(uint16_t start, uint8_t *ch1, uint8_t *ch2, size_t pairs);
+/* Single-channel ring (REG 0e one channel on): n consecutive samples from ring byte 'start', wrapping. */
+int stock_fpga_cap_read_one(uint16_t start, uint8_t *out, size_t n);
 
 /* Output: REG1c amp / REG1e offset words, hz, enable (REG02 bit6). load_table: send sample(ctx, 0..511)
  * (logical, + = positive output; negated here) before enabling; needed after boot and on a shape change. */

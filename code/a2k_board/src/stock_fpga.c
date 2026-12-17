@@ -310,7 +310,7 @@ int stock_fpga_cap_config(const struct stock_cap *c)
 	const uint8_t pre[2] = { c->pre, c->pre >> 8 };
 	const uint8_t post[2] = { c->post, c->post >> 8 };
 	const uint8_t arm[3] = { ST_CTRL, 0x07, c->arm };
-	const uint8_t both = REG0E_BOTH;
+	const uint8_t both = c->mode ?: REG0E_BOTH;
 	const uint8_t off0[2] = { c->off[0], c->off[0] >> 8 };
 	const uint8_t off1[2] = { c->off[1], c->off[1] >> 8 };
 	const uint32_t band = c->band[0] | c->band[1] << 8 | c->band[2] << 16;
@@ -334,7 +334,7 @@ int stock_fpga_cap_config(const struct stock_cap *c)
 		}
 	}
 	rc = rc ?: (!full && shadow_is(0x0f, c->div)) ? 0 : sfpga_write(0x0f, div4, 4);
-	rc = rc ?: (!full && shadow_is(0x0e, REG0E_BOTH)) ? 0 : sfpga_write(0x0e, &both, 1);
+	rc = rc ?: (!full && shadow_is(0x0e, both)) ? 0 : sfpga_write(0x0e, &both, 1);
 	rc = rc ?: (!full && shadow_is(0x06, c->pre)) ? 0 : sfpga_write(0x06, pre, 2);
 	rc = rc ?: (!full && shadow_is(0x08, c->post)) ? 0 : sfpga_write(0x08, post, 2);
 	k_mutex_unlock(&sfpga_lock);
@@ -355,7 +355,7 @@ bool stock_fpga_cap_is(const struct stock_cap *c)
 	stock_fpga_shadow(0x02, &r02);
 	return sfpga_arm_val == c->arm && shadow_is(0x02, reg02_trig(r02, c)) && shadow_is(0x0f, c->div) &&
 	       shadow_is(0x03, c->band[0] | c->band[1] << 8 | c->band[2] << 16) &&
-	       shadow_is(0x0e, REG0E_BOTH) && shadow_is(0x0a, c->off[0]) &&
+	       shadow_is(0x0e, c->mode ?: REG0E_BOTH) && shadow_is(0x0a, c->off[0]) &&
 	       shadow_is(0x0c, c->off[1]) && shadow_is(0x06, c->pre) && shadow_is(0x08, c->post);
 }
 
@@ -422,6 +422,51 @@ int stock_fpga_cap_read(uint16_t start, uint8_t *ch1, uint8_t *ch2, size_t pairs
 
 	if (rc == 0 && head < n) {
 		rc = read_part(0, n - head, ch1, ch2, head / 2);
+	}
+	k_mutex_unlock(&sfpga_lock);
+	return rc;
+}
+
+int stock_fpga_cap_read_one(uint16_t start, uint8_t *out, size_t n)
+{
+	/* burst start and length are even (stock 8-byte header shifts odd): read the enclosing even span */
+	static uint8_t tmp[MAX_RX];   /* under sfpga_lock */
+	const size_t skip = start & 1;
+	const uint16_t s0 = start - skip;
+	const size_t len = (skip + n + 1) & ~(size_t)1;
+	size_t head = MIN(len, STOCK_RING - s0);
+
+	if (len > MAX_RX || start >= STOCK_RING) {
+		return -EINVAL;
+	}
+	k_mutex_lock(&sfpga_lock, K_FOREVER);
+	int rc = 0;
+	size_t got = 0;
+
+	for (int t = 0; t < READ_TRIES; t++) {
+		rc = sfpga_burst(s0, head, false);
+		if (rc || !all_ff(head)) {
+			break;
+		}
+	}
+	if (rc == 0) {
+		memcpy(tmp, sfpga_rx, head);
+		got = head;
+	}
+	if (rc == 0 && head < len) {
+		for (int t = 0; t < READ_TRIES; t++) {
+			rc = sfpga_burst(0, len - head, false);
+			if (rc || !all_ff(len - head)) {
+				break;
+			}
+		}
+		if (rc == 0) {
+			memcpy(tmp + head, sfpga_rx, len - head);
+			got = len;
+		}
+	}
+	if (rc == 0 && got == len) {
+		memcpy(out, tmp + skip, n);
 	}
 	k_mutex_unlock(&sfpga_lock);
 	return rc;
