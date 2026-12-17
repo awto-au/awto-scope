@@ -216,7 +216,7 @@ class ClockPlan(Elaboratable):
                 i_RESETC=0, i_RESETD=0, i_ENCLKOP=1, i_ENCLKOS=1, i_ENCLKOS2=1, i_ENCLKOS3=1,
                 o_CLKOP=self.clkop, o_CLKOS=self.clkos, o_CLKOS2=self.clkos2, o_LOCK=self.lock)
             m.d.comb += ClockSignal("cap").eq(self.clkos)
-            # ODDRXE: D0 first. ENCA 0,1 and ENCB 1,0 as in the OEM bitstream (antiphase, A rising first-half low).
+            # ODDRXE: D0 first. ENCA 0,1 / ENCB 1,0 is the opposite of the benched aw2_top.v (ENCB shares the DAC clock net); see awto-2000#316.
             m.submodules.oddr_a = Instance("ODDRXE", i_D0=0, i_D1=1, i_SCLK=self.clkos, i_RST=~ena_r, o_Q=self.enca)
             m.submodules.oddr_b = Instance("ODDRXE", i_D0=1, i_D1=0, i_SCLK=self.clkos, i_RST=~enb_r, o_Q=self.encb)
         else:

@@ -59,7 +59,8 @@ module aw2_top #(
         .LOCK(pll_lock), .INTLOCK(), .REFCLK(), .CLKINTFB(clkintfb)
     ) /* synthesis FREQUENCY_PIN_CLKI="25.000000" FREQUENCY_PIN_CLKOP="250.000000" FREQUENCY_PIN_CLKOS="125.000000" FREQUENCY_PIN_CLKOS2="62.500000" FREQUENCY_PIN_CLKOS3="250.000000" ICP_CURRENT="7" LPF_RESISTOR="8" */;
 
-    // ENCA/ENCB 125 MHz, 180 deg apart (ODDR); DAC_CLK repeats ENCB (same board net)
+    // ENCA/ENCB 125 MHz, 180 deg apart (ODDR); DAC_CLK repeats ENCB (same board net), so ENCB's phase is fixed by the DAC
+    // Bench: with this phase the DB sample leads DA by 4 ns (awto-2000#316); the core's A input is DB
     ODDRXE oddr_a (.D0(1'b1), .D1(1'b0), .SCLK(clkos), .RST(1'b0), .Q(enca));
     ODDRXE oddr_b (.D0(1'b0), .D1(1'b1), .SCLK(clkos), .RST(1'b0), .Q(encb));
     ODDRXE oddr_d (.D0(1'b0), .D1(1'b1), .SCLK(clkos), .RST(1'b0), .Q(dac_clk));
@@ -93,7 +94,7 @@ module aw2_top #(
 
     aw2_gateware core (
         .clk(clkos), .rst(rst_sync), .bus_clk(bus_clk), .bus_rst(rst_bus),
-        .adc_a(da), .adc_b(db), .stb(1'b1),
+        .adc_a(db), .adc_b(da), .stb(1'b1),   // db is the earlier sample of a pair (bench awto-2000#316)
         .frame_end(frame_end), .rx_valid(rx_valid), .rx_data(rx_data),
         .tx_en(tx_en), .tx_data(tx_data), .tx_pop(tx_pop), .pll_lock(pll_lock),
         .pwm_ch1(pwm_ch1), .pwm_ch2(pwm2_v), .pwm2_oe(pwm2_oe), .fast_ch1(fast_ch1), .fast_ch2(fast_ch2),
