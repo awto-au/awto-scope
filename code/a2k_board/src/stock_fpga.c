@@ -58,6 +58,8 @@ static void note_write(uint8_t reg, const uint8_t *d, size_t n)
 	}
 	if (reg < 2 && n && (d[0] & 0x09)) {
 		s_afe_coil[reg] = d[0];
+	} else if (reg < 2 && n && s_afe_coil[reg]) {
+		s_afe_coil[reg] = d[0] | (s_afe_coil[reg] & 0x09);   /* held write: keep coil, take the rest */
 	}
 }
 
@@ -159,6 +161,20 @@ int stock_fpga_afe_set(unsigned int ch, uint8_t cfg)
 	k_msleep(RELAY_MS);
 	rc = rc ?: sfpga_write(ch, &held, 1);
 	k_msleep(RELAY_MS);
+	k_mutex_unlock(&sfpga_lock);
+	return rc;
+}
+
+int stock_fpga_afe_hold(unsigned int ch, uint8_t cfg)
+{
+	const uint8_t held = cfg & 0xf6;
+
+	if (ch > 1) {
+		return -EINVAL;
+	}
+	k_mutex_lock(&sfpga_lock, K_FOREVER);
+	int rc = sfpga_write(ch, &held, 1);
+
 	k_mutex_unlock(&sfpga_lock);
 	return rc;
 }

@@ -74,10 +74,32 @@ int fpga_afe_set(unsigned int ch, uint8_t cfg)
 	return rc;
 }
 
+/* Coil bits cleared, one write, no waits: the relay stays latched. */
+static int afe_hold(unsigned int ch, uint8_t cfg)
+{
+#ifdef CONFIG_AW2_STOCK_FPGA
+	if (!fpga_status()->ok && stock_fpga_v07()) {
+		return stock_fpga_afe_hold(ch, cfg);
+	}
+#endif
+	const uint8_t held = cfg & (uint8_t)~FPGA_AFE_COILS;
+
+	return fpga_write(FPGA_REG_AFE1 + ch, &held, 1);
+}
+
 /* Last applied settings per channel; relays latch, so the power-up state is unknown. */
 static struct fpga_afe s_afe[2];
 static bool s_afe_known[2];
 static K_MUTEX_DEFINE(s_afe_lock);
+
+/* Only the channel-off bit differs from what the relays already hold. */
+static bool only_off_changed(unsigned int ch, const struct fpga_afe *a)
+{
+	const struct fpga_afe *h = &s_afe[ch];
+
+	return s_afe_known[ch] && h->mv_per_div == a->mv_per_div && h->dc == a->dc &&
+	       h->bw_limit == a->bw_limit && h->gnd == a->gnd && h->off != a->off;
+}
 
 int fpga_afe_apply(unsigned int ch, const struct fpga_afe *a)
 {
@@ -88,8 +110,10 @@ int fpga_afe_apply(unsigned int ch, const struct fpga_afe *a)
 		return rc;
 	}
 	k_mutex_lock(&s_afe_lock, K_FOREVER);
+	const bool hold = only_off_changed(ch, a);
+
 	s_afe_known[ch] = false;   /* a failed write leaves the relays unknown */
-	rc = fpga_afe_set(ch, cfg);
+	rc = hold ? afe_hold(ch, cfg) : fpga_afe_set(ch, cfg);
 	if (rc == 0) {
 		s_afe[ch] = *a;
 		s_afe_known[ch] = true;
