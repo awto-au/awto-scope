@@ -252,58 +252,8 @@ static atomic_t s_arm_cfg = ATOMIC_INIT(-1);
 static atomic_t s_arm_awg = ATOMIC_INIT(-1);
 static atomic_t s_arm_tb = ATOMIC_INIT(-1);
 
-/* Settle by observation (awto-2000#303): after a change, capture without publishing until two
- * consecutive frames agree per enabled channel on min and max (4 codes: extremes of 256 samples at
- * ~1-2 codes rms ADC noise). No mean: it moves with trigger phase on untriggered frames. */
-#define SETTLE_TOL_MINMAX 4
-/* Physical settle after a change (relays, offset DAC, AWG filter): placeholder, awto-2000#303. A capture that
- * starts this long after the change is settled by definition; faster frames are compared until one does.
- * Worst case: this plus one capture, so slow timebases cost one frame, not several. */
-#define SETTLE_PHYS_MS 300
-
-struct chan_stats {
-	uint8_t min, max;
-};
-
-static uint32_t settle_max_ms(const struct acq_backend *be, uint8_t tb)
-{
-	return SETTLE_PHYS_MS + 2 * be->worst_ms(tb);   /* one capture may straddle SETTLE_PHYS_MS */
-}
-
-static void frame_stats(const struct scope_frame *f, const struct scope_cfg *cfg, struct chan_stats st[SCOPE_CHANNELS],
-			bool use[SCOPE_CHANNELS])
-{
-	for (unsigned int ch = 0; ch < SCOPE_CHANNELS; ch++) {
-		const uint8_t *d = ch ? f->s2 : f->s;
-		unsigned int mn = 255, mx = 0;
-
-		use[ch] = ch == 0 || (cfg->ch[ch].on && f->mv_per_div2);
-		for (size_t i = 0; i < FPGA_CAPTURE_DEPTH; i++) {
-			mn = MIN(mn, d[i]);
-			mx = MAX(mx, d[i]);
-		}
-		st[ch] = (struct chan_stats){ mn, mx };
-	}
-}
-
-/* Largest per-channel code difference between two frames' stats, and whether it is within tolerance. */
-static bool stats_agree(const struct chan_stats *a, const struct chan_stats *b, const bool use[SCOPE_CHANNELS],
-			unsigned int *delta)
-{
-	bool ok = true;
-
-	*delta = 0;
-	for (unsigned int ch = 0; ch < SCOPE_CHANNELS; ch++) {
-		if (!use[ch]) {
-			continue;
-		}
-		unsigned int dmn = abs((int)a[ch].min - b[ch].min), dmx = abs((int)a[ch].max - b[ch].max);
-
-		*delta = MAX(*delta, MAX(dmn, dmx));
-		ok = ok && dmn <= SETTLE_TOL_MINMAX && dmx <= SETTLE_TOL_MINMAX;
-	}
-	return ok;
-}
+/* After a change, the first capture that starts after the write is valid (flush). No analog settle beyond the relay
+ * delays inside fpga_afe_apply: measured flat from the first fresh frame for V/div and coupling, awto-2000#303. */
 
 /* Front end or timebase changed since the last settled frame (a stale_start backend spends a capture on it). */
 static bool afe_pending(void)
@@ -326,7 +276,7 @@ static bool armed_waiting(void)
 }
 
 /* Fresh-frame bound: 2 x (worst_ms + pending relay switching) x 1.25 (a2k_acq_limit_ms), plus for a pending change
- * 1.25 x worst_ms for the discarded capture and 1.25 x the settle max wait. */
+ * 1.25 x (worst_ms for the discarded capture + one capture straddling the change). */
 static int64_t fresh_limit_ms(const struct acq_backend *be)
 {
 	uint8_t tb = scope_acq_get_timebase();
@@ -334,7 +284,7 @@ static int64_t fresh_limit_ms(const struct acq_backend *be)
 	uint32_t afe_ms = scope_cfg_gen() != s_afe_applied ? SCOPE_CHANNELS * be->afe_ms : 0;
 
 	return a2k_acq_limit_ms(worst + afe_ms) +
-	       (change_pending() ? ((worst * 5 + 3) / 4 + settle_max_ms(be, tb) * 5 / 4) : 0);
+	       (change_pending() ? (2 * worst * 5 + 3) / 4 : 0);
 }
 
 /* Wait for a capture begun after the call: the in-flight one finishes, then a new one
@@ -548,38 +498,6 @@ static void invert(uint8_t *s, size_t n)
 	}
 }
 
-/* Keep capturing (s_work, unpublished) until two consecutive frames agree or a capture starts SETTLE_PHYS_MS
- * after the change (t0); s_work holds the first, started at 'start'. -EAGAIN if settings moved under us. */
-static int settle_frames(const struct acq_backend *be, const struct scope_cfg *cfg, atomic_val_t gen,
-			 uint32_t awg_g, int64_t t0, int64_t start)
-{
-	struct chan_stats prev[SCOPE_CHANNELS], cur[SCOPE_CHANNELS];
-	bool use[SCOPE_CHANNELS];
-	unsigned int frames = 1, delta = 0;
-
-	frame_stats(&s_work, cfg, prev, use);
-	while (start - t0 < SETTLE_PHYS_MS) {
-		if (awg_gen() != awg_g || scope_acq_cancelled(gen) || scope_cfg_gen() != s_afe_applied) {
-			return -EAGAIN;   /* settings moved under us: restart with them */
-		}
-		start = k_uptime_get();
-		int rc = be->capture(&s_work, gen);
-
-		if (rc) {
-			return rc;
-		}
-		frames++;
-		frame_stats(&s_work, cfg, cur, use);
-		if (stats_agree(prev, cur, use, &delta)) {
-			break;
-		}
-		memcpy(prev, cur, sizeof(prev));
-	}
-	LOG_INF("scope_acq: settled in %lld ms, %u frames (tb %u, %s)", k_uptime_get() - t0, frames, s_work.tb,
-		start - t0 >= SETTLE_PHYS_MS ? "after settle time" : "frames agree");
-	return 0;
-}
-
 static void acq_thread(void *a, void *b, void *c)
 {
 	ARG_UNUSED(a); ARG_UNUSED(b); ARG_UNUSED(c);
@@ -616,7 +534,6 @@ static void acq_thread(void *a, void *b, void *c)
 
 		/* first record after a change starts with samples taken under the old settings: discard */
 		bool discard = be->stale_start && !s_work.roll && afe_pending();
-		bool settle = !s_work.roll && s_work.sweep == SCOPE_SWEEP_AUTO && change_pending();
 		uint32_t awg_g = awg_gen();
 		int64_t c0 = k_uptime_get();
 
@@ -631,9 +548,6 @@ static void acq_thread(void *a, void *b, void *c)
 		if (k_uptime_get() - c1 > be->worst_ms(s_work.tb) || c1 - c0 > be->worst_ms(s_work.tb)) {
 			LOG_WRN("scope_acq: capture %lld ms, discard %lld ms (worst %u ms) rc=%d",
 				k_uptime_get() - c1, c1 - c0, be->worst_ms(s_work.tb), rc);
-		}
-		if (settle && rc == 0) {
-			rc = settle_frames(be, &cfg, gen, awg_g, c0, c1);
 		}
 		if (rc == 0) {
 			s_cap_gen = s_afe_applied;

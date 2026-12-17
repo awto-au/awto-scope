@@ -74,6 +74,7 @@ static lv_obj_t *s_curline[2];
 struct trace {
     lv_obj_t *obj;
     bool xy;
+    bool stale;   /* drawn before the last change reached a capture: dashed (awto-2000#303) */
     uint8_t lo[GRAT_W], hi[GRAT_W];   /* lo > hi: column empty */
 };
 static struct trace s_tr[2];
@@ -85,6 +86,8 @@ static struct { uint16_t x, y; } s_xy[FPGA_CAPTURE_DEPTH];
 static lv_point_precise_t s_curpts[2][2];
 static struct scope_frame *s_frame;
 static uint32_t s_seen;
+static bool s_settling;   /* scope_acq_settling() at the last render */
+#define STALE_DASH 4      /* columns on / off while the trace is stale */
 static uint32_t s_cfg_seen = UINT32_MAX;
 static bool s_recalled;   /* a stored waveform is on screen: ignore live frames until RUN */
 static bool s_dirty;
@@ -225,11 +228,12 @@ static void trace_draw(lv_event_t *e)
     for (int x = MAX(0, clip->x1 - a.x1); x <= x1;) {
         int lo = t->lo[x], hi = t->hi[x], end = x;
 
-        if (lo > hi) {
+        if (lo > hi || (t->stale && (x / STALE_DASH) % 2)) {
             x++;
             continue;
         }
-        while (end < x1 && t->lo[end + 1] == lo && t->hi[end + 1] == hi) {
+        while (end < x1 && t->lo[end + 1] == lo && t->hi[end + 1] == hi &&
+               !(t->stale && (end + 1) % STALE_DASH == 0)) {
             end++;
         }
         if (a.y1 + hi >= clip->y1 && a.y1 + lo <= clip->y2) {
@@ -387,8 +391,8 @@ static void update_status_ui(void)
 {
     enum scope_status st = scope_acq_status();
 
-    set_text(s_status, s_recalled ? "REC" : scope_status_name(st));
-    set_text_color(s_status, st == SCOPE_ST_STOP ? lv_color_make(0xFF, 0x40, 0x40) :
+    set_text(s_status, s_recalled ? "REC" : s_settling ? "SETTLE" : scope_status_name(st));
+    set_text_color(s_status, st == SCOPE_ST_STOP || s_settling ? lv_color_make(0xFF, 0x40, 0x40) :
                              st == SCOPE_ST_WAIT ? lv_color_make(0xFF, 0xA0, 0x00) :
                                                    lv_color_make(0x00, 0xFF, 0x00));
 }
@@ -703,6 +707,7 @@ static void show_ch2(const struct scope_cfg *c, int i0, int i1, float first, flo
     }
     if (!t->obj) {
         trace_create(t, s_grat, COL_CH2);
+        t->stale = s_settling;
     }
     span_begin();
     for (int i = i0; i <= i1; i++) {
@@ -785,6 +790,18 @@ void screen_waveform_render(void *ctx)
     }
     scope_menus_tick();
     uint32_t g = scope_cfg_gen();
+    bool settling = !s_recalled && scope_acq_settling();
+
+    if (settling != s_settling) {   /* old trace stays on screen until the change is captured: dash it */
+        s_settling = settling;
+        s_dirty = true;
+        for (int k = 0; k < 2; k++) {
+            s_tr[k].stale = settling;
+            if (s_tr[k].obj) {
+                lv_obj_invalidate(s_tr[k].obj);
+            }
+        }
+    }
 
     if (fresh || s_dirty || g != s_cfg_seen || scope_autoset_active()) {
         struct scope_cfg c;
