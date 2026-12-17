@@ -9,6 +9,7 @@
 #include <a2k_board/spi1.h>
 #include <zephyr/shell/shell.h>
 #include "fpga_priv.h"
+#include "a2k/dsp/dig_decode.h"
 #include "a2k/util/hexarg.h"
 
 #if defined(CONFIG_SHELL)
@@ -104,7 +105,44 @@ static int cmd_write(const struct shell *sh, size_t argc, char **argv)
 	return rc;
 }
 
-/* fpga capture [level hex] [n dec] [force] [decim dec] [mm]: rising edge, hysteresis 8, n/2 post-trigger
+/* Digital capture: the words oldest first, with the time of each run's first sample from the trigger sample. */
+static int dig_print(const struct shell *sh, const struct fpga_trigger *trig, uint8_t wp)
+{
+	static uint8_t ring[FPGA_CAPTURE_DEPTH];
+	const uint16_t oldest = (uint16_t)((wp + trig->post + 2) & (FPGA_CAPTURE_DEPTH - 1));
+	const unsigned int tw = (unsigned int)(FPGA_CAPTURE_DEPTH - trig->post - 2) / 2;   /* trigger word */
+	int rc = fpga_read(FPGA_CAPTURE_BASE + oldest, ring, sizeof(ring));
+
+	if (rc) {
+		shell_error(sh, "fpga capture: ring read rc=%d", rc);
+		return rc;
+	}
+	int32_t pos = -(int32_t)a2k_dig_samples(ring, 2 * tw);
+
+	shell_print(sh, "fpga capture dig: wp_trig=%u oldest=%u, %u words, trigger word %u; t = sample index (4 ns) from the trigger",
+		    wp, oldest, FPGA_CAPTURE_DEPTH / 2, tw);
+	for (unsigned int k = 0; k < FPGA_CAPTURE_DEPTH / 2; k++) {
+		const uint32_t clocks = (uint32_t)(ring[2 * k] | (ring[2 * k + 1] & 0x3F) << 8) + 1u;
+		const unsigned int sym = ring[2 * k + 1] >> 6;
+
+		shell_print(sh, "%3u%s t %8d  a=%u b=%u  x%u clocks", k, k == tw ? " TRIG" : "     ", (int)pos, sym & 1, sym >> 1,
+			    (unsigned int)clocks);
+		pos += (int32_t)(2 * clocks);
+	}
+	return 0;
+}
+
+/* fpga dig <on|off>: the scope backend captures in digital mode (needs image version >= 4) */
+static int cmd_dig(const struct shell *sh, size_t argc, char **argv)
+{
+	ARG_UNUSED(argc);
+	fpga_set_digital(!strcmp(argv[1], "on"));
+	shell_print(sh, "fpga dig: %s (image %s digital mode)", fpga_digital_wanted() ? "on" : "off",
+		    fpga_has_digital() ? "has" : "has no");
+	return 0;
+}
+
+/* fpga capture [level hex] [n dec] [force] [decim dec] [mm|dig]: dig = n words after the trigger word (1..120), run-length words. rising edge, hysteresis 8, n/2 post-trigger
  * samples. decim = log2: sample period 4 ns << decim; mm = MINMAX pairs (min, max), unordered. */
 static int cmd_capture(const struct shell *sh, size_t argc, char **argv)
 {
@@ -116,14 +154,19 @@ static int cmd_capture(const struct shell *sh, size_t argc, char **argv)
 	if ((argc > 1 && !a2k_parse_hex(argv[1], 0xFF, &level)) ||
 	    (argc > 2 && !a2k_parse_num(argv[2], 250, &n)) ||
 	    (argc > 4 && !a2k_parse_num(argv[4], 15, &decim))) {
-		shell_error(sh, "fpga capture: [level hex 0..ff] [n 0..250] [force] [decim 0..15] [mm]");
+		shell_error(sh, "fpga capture: [level hex 0..ff] [n 0..250] [force] [decim 0..15] [mm|dig]");
 		return -EINVAL;
 	}
 	trig.level = level;
 	trig.force = argc > 3 && !strcmp(argv[3], "force");
 	trig.decim = decim;
 	trig.minmax = argc > 5 && !strcmp(argv[5], "mm");
-	trig.post = MAX(n / 2, 1);
+	trig.digital = argc > 5 && !strcmp(argv[5], "dig");
+	trig.post = trig.digital ? 2 * MIN(MAX(n, 1), 120) : MAX(n / 2, 1);
+	if (trig.digital && !fpga_has_digital()) {
+		shell_error(sh, "fpga capture: this image has no digital mode (version < 4)");
+		return -ENOTSUP;
+	}
 	int rc = fpga_capture(&trig, &wp);
 
 	if (rc) {
@@ -131,6 +174,9 @@ static int cmd_capture(const struct shell *sh, size_t argc, char **argv)
 			    rc == -ETIMEDOUT ? " (timeout)" : "", fpga_last_status(),
 			    trig.force ? "" : "; no edge crossed the level: retry with 'force'");
 		return rc;
+	}
+	if (trig.digital) {
+		return dig_print(sh, &trig, wp);
 	}
 	uint16_t start = (uint16_t)((wp - n / 2) & (FPGA_CAPTURE_DEPTH - 1));
 
@@ -331,7 +377,8 @@ SHELL_SUBCMD_ADD((fpga), ping, NULL, "Check aw2_gateware responds on SPI1", cmd_
 SHELL_SUBCMD_ADD((fpga), ident, NULL, "Stock design ident register (REG 0x05)", cmd_ident, 0, 0);
 SHELL_SUBCMD_ADD((fpga), read, NULL, "read <addr hex> [n dec]", cmd_read, 2, 1);
 SHELL_SUBCMD_ADD((fpga), write, NULL, "write <addr hex> <byte hex>...", cmd_write, 3, 15);
-SHELL_SUBCMD_ADD((fpga), capture, NULL, "capture [level hex] [n dec] [force] [decim dec] [mm]: arm, wait, print window; decim = log2", cmd_capture, 1, 5);
+SHELL_SUBCMD_ADD((fpga), capture, NULL, "capture [level hex] [n dec] [force] [decim dec] [mm|dig]: arm, wait, print window; decim = log2", cmd_capture, 1, 5);
+SHELL_SUBCMD_ADD((fpga), dig, NULL, "dig <on|off>: scope backend captures digital run-length words (image >= 4)", cmd_dig, 2, 0);
 SHELL_SUBCMD_ADD((fpga), offset, NULL, "offset <1|2> <hex word>: front-end offset PWM, 8000 = 50 %", cmd_offset, 3, 0);
 SHELL_SUBCMD_ADD((fpga), awg, NULL, "awg <sine|square|ramp|tri|off> [hz] [peak_mV] [off_mV] [raw] [mute0] [p61=0..3]", cmd_awg, 2, 6);
 SHELL_SUBCMD_ADD((fpga), afe, NULL, "afe <1|2> <mV/div> [ac|dc|gnd] [bw]: set front end", cmd_afe, 3, 2);

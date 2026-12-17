@@ -50,6 +50,23 @@ bool fpga_has_minmax(void)
 	return s_status.ok && s_ver >= 2;
 }
 
+bool fpga_has_digital(void)
+{
+	return s_status.ok && s_ver >= 4;
+}
+
+static bool s_digital_wanted;
+
+void fpga_set_digital(bool on)
+{
+	s_digital_wanted = on;
+}
+
+bool fpga_digital_wanted(void)
+{
+	return s_digital_wanted;
+}
+
 uint8_t fpga_last_status(void)
 {
 	return s_last_status;
@@ -63,8 +80,11 @@ int fpga_capture(const struct fpga_trigger *trig, uint8_t *wp_trig)
 	const uint8_t decim = fpga_decim_byte(trig);
 	uint8_t st = 0;
 	int rc;
-	/* Fill + post at 250 MSa/s >> decim, x1.25 (aggressive limit) + 2 ms of SPI poll overhead. */
-	const int64_t limit_ms = (((((uint32_t)FPGA_CAPTURE_DEPTH + trig->post) << trig->decim) / 250u) * 5u / 4u) / 1000u + 2;
+	/* Fill + post at 250 MSa/s >> decim, x1.25 (aggressive limit) + 2 ms of SPI poll overhead.
+	 * Digital: a word ends at the latest after 16384 clocks = 131072 ns; fill + post + the trigger word. */
+	const int64_t limit_ms = trig->digital ?
+		(((int64_t)FPGA_CAPTURE_DEPTH / 2 + trig->post / 2 + 1) * 131072 * 5 / 4) / 1000000 + 2 :
+		(((((uint32_t)FPGA_CAPTURE_DEPTH + trig->post) << trig->decim) / 250u) * 5u / 4u) / 1000u + 2;
 	const int64_t end = k_uptime_get() + limit_ms;
 
 	rc = fpga_write(FPGA_REG_FORCE, &force, 1);

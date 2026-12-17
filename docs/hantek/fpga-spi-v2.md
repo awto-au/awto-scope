@@ -193,3 +193,15 @@ chip-ID, pin-status and the JTAG hooks; none of it is in `aw2_gateware` yet.
 - Kept: AWG, offset PWM, FAST, AFE shifter and its divider (`0x1D02`).
 - `0x1F08` version byte is 3. Decimator has a separate pair-compare stage (one more clock of latency; wp_trig is unaffected).
 - Position: the aw2 backend writes the CH1 offset PWM word from the stock UFM refs (single-channel cal), as the V07 backend (awto-2000#326).
+
+## aw2 evolution, step 3: 2-wide digital mode (awto-2000#316, image version 4)
+
+- `0x1C14` bit 5 = DIGITAL (set with decimation bits = 0). The ring holds run-length words instead of samples; model + sim: `rtl/scope_capture.py` (`dig_check`), `rtl/aw2_gateware.py --byte-sim`.
+- Bit stream: the trigger's Schmitt (1 above level + hyst, 0 below level - hyst, else unchanged; start 0), so the thresholds are `0x1C11` / `0x1C12` and the trigger edge `0x1C10`.
+- Word: 16 bits = ring bytes (low, high): `[15:14]` = (b, a) bit of every clock in the run, `[13:0]` = clocks - 1 (a clock = 2 samples, a first, 4 ns each).
+  - A run closes when the symbol changes, after 16384 clocks, or at a trigger-edge clock. One word per clock at worst = the raw ring's rate.
+  - Decoder: `code/lib/src/dsp/dig_decode.c` (host test `test_dig_decode.c`); shell `fpga capture ... dig`, `fpga dig on|off` (scope backend).
+- Trigger: the word opened by the trigger clock is named by `0x1C04` (even byte index = word start); it is written when its run ends. `0x1C18` post counts ring bytes, 2 per word, even.
+  Fill hold-off counts words: a flat signal fills the 128-word ring in 128 x 131 us at most.
+- Not carried over from `rtl/capture/dig_enc.py`: LIT windows and the 16-bit-count RUN word (18 bits); the one 16-bit word format needs no window logic at 2 samples per clock.
+  Compression is below the 18-bit RUN/LIT scheme (a transition inside a run costs two words, 4 B).

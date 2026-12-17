@@ -12,6 +12,7 @@
 #include <zephyr/sys/util.h>
 #include "a2k/dsp/acq_limit.h"
 #include "a2k/dsp/cal.h"
+#include "a2k/dsp/dig_decode.h"
 #include "a2k/dsp/scale.h"
 #include "a2k_board/awg.h"
 #if defined(CONFIG_AW2_UFM)
@@ -471,6 +472,14 @@ static int aw2_capture(struct scope_frame *f, atomic_val_t gen)
 		.post = FPGA_CAPTURE_DEPTH - 2 - SCOPE_ACQ_TRIG_INDEX, .decim = f->decim,
 		.minmax = f->decim >= SCOPE_ACQ_MINMAX_DECIM && fpga_has_minmax(),
 	};
+	const bool dig = fpga_digital_wanted() && fpga_has_digital();
+	static uint8_t dig_ring[FPGA_CAPTURE_DEPTH];
+
+	if (dig) {   /* run-length words: post counts ring bytes, 2 per word, even */
+		trig.digital = true;
+		trig.post = 2 * SCOPE_ACQ_DIG_POST_WORDS;
+		trig.minmax = false;
+	}
 	static struct il_state il;   /* slice B (odd ring bytes) follows slice A; offset balance is MCU-only */
 	struct fpga_afe afe;
 	uint8_t wp;
@@ -487,8 +496,13 @@ static int aw2_capture(struct scope_frame *f, atomic_val_t gen)
 	if (rc == 0) {
 		uint16_t oldest = (wp + trig.post + 2) & (FPGA_CAPTURE_DEPTH - 1);
 
-		rc = fpga_read(FPGA_CAPTURE_BASE + oldest, f->s, sizeof(f->s));
-		if (rc == 0 && trig.minmax) {
+		rc = fpga_read(FPGA_CAPTURE_BASE + oldest, dig ? dig_ring : f->s, sizeof(f->s));
+		if (rc == 0 && dig) {   /* edge words -> one level per column, trigger word at the trigger column */
+			const uint8_t hi = (uint8_t)MIN(f->level + SCOPE_ACQ_HYST, 255), lo = (uint8_t)MAX(f->level - SCOPE_ACQ_HYST, 0);
+
+			a2k_dig_render(dig_ring, sizeof(dig_ring), (FPGA_CAPTURE_DEPTH - trig.post - 2) / 2, f->s, sizeof(f->s),
+				       SCOPE_ACQ_TRIG_INDEX, f->decim, hi, lo, A2K_ZERO_CODE);
+		} else if (rc == 0 && trig.minmax) {
 			minmax_order(f->s, sizeof(f->s));
 		} else if (rc == 0 && trig.decim == 0) {   /* decim > 0 SAMPLE repeats slice A */
 			il_balance_apply(f->s, sizeof(f->s), oldest, 1, &il, 0);

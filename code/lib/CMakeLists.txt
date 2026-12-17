@@ -15,6 +15,7 @@ zephyr_library_sources(
     src/dsp/acq_limit.c
     src/dsp/waveform.c
     src/dsp/awg_wave.c
+    src/dsp/dig_decode.c
     src/proto/hantek.c
     src/util/hexarg.c
     src/util/fmt_real.c

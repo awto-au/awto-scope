@@ -15,6 +15,7 @@
 #define FPGA_REG_WPTRIG     0x1C04u   /* ring index of the trigger sample */
 #define FPGA_REG_TEDGE      0x1C10u   /* FPGA_EDGE_*; TLEVEL and THYST follow at +1, +2 */
 #define FPGA_REG_DECIM      0x1C14u   /* [3:0] log2 decimation: 250 MSa/s >> n; [4] MINMAX (image version >= 2) */
+#define FPGA_DECIM_DIGITAL  BIT(5)    /* image version >= 4: ring holds run-length words of the Schmitt bits (level +- hyst), decim must be 0 */
 #define FPGA_DECIM_MINMAX   BIT(4)    /* ring holds (min, max) per window of 2^n clocks instead of subsampled A */
 #define FPGA_REG_POSTDLY    0x1C18u   /* samples captured after the trigger */
 #define FPGA_REG_FORCE      0x1C08u   /* bit0: forced trigger, fires once the ring is full (EFB image) */
@@ -22,7 +23,7 @@
 #define FPGA_REG_AWG_FREQ   0x1E24u   /* 4 bytes LE, f = word * 125 MHz / 2^32 */
 #define FPGA_REG_AWG_AMP    0x1E28u   /* 2 bytes LE, stock REG1c scale; bits [14:11] used: gain = word / 0x8000, max 15/16 */
 #define FPGA_REG_AWG_OFF    0x1E2Au   /* 2 bytes LE, stock REG1e scale: 0x7FFF = 0 V; bits [15:4] used */
-#define FPGA_REG_VER        0x1F08u   /* image version byte: 2 = MINMAX decimation, 3 = no on-chip interleave cal, config regs write-only */
+#define FPGA_REG_VER        0x1F08u   /* image version byte: 2 = MINMAX decimation, 3 = no on-chip interleave cal, config regs write-only, 4 = digital mode */
 #define FPGA_REG_PWM1       0x1D10u   /* CH1 offset PWM word, 2 bytes LE, pad 3; CH2 at +2, pad 2 */
 #define FPGA_REG_FAST       0x1D20u   /* bit0 FAST CH1, bit1 FAST CH2, bit2 drive the CH2 offset pad (EFB image) */
 #define FPGA_FAST_CH1       BIT(0)
@@ -60,6 +61,7 @@ struct fpga_trigger {
 	uint8_t decim;   /* log2; 0 = 250 MSa/s */
 	bool    force;   /* trigger without an edge once the ring has filled (EFB image only) */
 	bool    minmax;  /* decim >= 1: (min, max) pairs; needs fpga_has_minmax() */
+	bool    digital; /* run-length words (a2k/dsp/dig_decode.h), post = bytes after the trigger word's first, even; needs fpga_has_digital() */
 };
 
 int              fpga_init(void);
@@ -68,10 +70,15 @@ const a2k_drv_t *fpga_status(void);
 void             fpga_set_efb_framing(bool efb);
 /* Loaded image implements FPGA_DECIM_MINMAX (version byte read at probe). */
 bool             fpga_has_minmax(void);
+/* Loaded image implements FPGA_DECIM_DIGITAL (version >= 4). */
+bool             fpga_has_digital(void);
+/* Digital mode requested by the user (shell `fpga dig on|off`); the scope backend follows it when the image has it. */
+void             fpga_set_digital(bool on);
+bool             fpga_digital_wanted(void);
 /* FPGA_REG_DECIM byte for *t. */
 static inline uint8_t fpga_decim_byte(const struct fpga_trigger *t)
 {
-	return t->decim | (t->minmax ? FPGA_DECIM_MINMAX : 0);
+	return t->digital ? FPGA_DECIM_DIGITAL : t->decim | (t->minmax ? FPGA_DECIM_MINMAX : 0);
 }
 int              fpga_read(uint16_t addr, uint8_t *buf, size_t n);
 int              fpga_write(uint16_t addr, const uint8_t *buf, size_t n);

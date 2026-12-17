@@ -23,6 +23,7 @@ TESTS = {
     "test_fmt_real.c": ["src/util/fmt_real.c"],
     "test_awg_wave.c": ["src/dsp/awg_wave.c"],
     "test_hantek.c": ["src/proto/hantek.c"],
+    "test_dig_decode.c": ["src/dsp/dig_decode.c"],
 }
 CFLAGS = ["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-D_DEFAULT_SOURCE"]
 # Compile + run of one test: well under 1 s each; 3x a cold gcc run as the backstop.

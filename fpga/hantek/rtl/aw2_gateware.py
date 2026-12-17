@@ -39,7 +39,8 @@ P_CMD, P_AHI, P_ALO, P_DATA = range(4)
 R_STATUS, R_CTRL   = 0x1C00, 0x1C01
 R_WPTRIG           = 0x1C04
 R_TEDGE, R_TLEVEL, R_THYST = 0x1C10, 0x1C11, 0x1C12
-R_DECIM            = 0x1C14           # [3:0] log2 decimation, [4] MINMAX (min/max pair per window), see decimate.py
+R_DECIM            = 0x1C14           # [3:0] log2 decimation, [4] MINMAX (min/max pair per window), see decimate.py,
+                                      # [5] digital mode (run-length words in the ring, decimation 0), see scope_capture.py
 R_POSTDLY          = 0x1C18
 R_AFE1, R_AFE2     = 0x1D00, 0x1D01   # CH1/CH2 front-end byte -> U7/U1 74HC595
 R_AFE_DIV          = 0x1D02           # shift step = value + 1 fabric clocks (default 31)
@@ -58,7 +59,7 @@ AWG_AMP_BITS       = 4                # gain = q / 16, q 0..15 (pipeline below i
 R_VER, R_PLL       = 0x1F08, 0x1F09   # version byte, bit0 = PLL lock
 R_IDENT            = 0x1F10           # 4 bytes "AW2G"
 IDENT = b"AW2G"
-VERSION = 3        # 2 MINMAX decimation; 3 no on-chip interleave cal (MCU balances A/B)
+VERSION = 4        # 2 MINMAX decimation; 3 no on-chip interleave cal (MCU balances A/B); 4 digital mode
 
 
 class Aw2Gateware(Elaboratable):
@@ -135,11 +136,11 @@ class Aw2Gateware(Elaboratable):
         r_level = Signal(8, init=128)
         r_hyst  = Signal(8, init=4)
         r_post  = Signal(8, init=30)
-        r_decim = Signal(5)
+        r_decim = Signal(6)
         arm_tgl = Signal()
         m.d.comb += [cap.trig_edge.eq(r_edge), cap.trig_level.eq(r_level),
                      cap.trig_hyst.eq(r_hyst), cap.post_delay.eq(r_post),
-                     dec.log2.eq(r_decim[:4]), dec.minmax.eq(r_decim[4])]
+                     dec.log2.eq(r_decim[:4]), dec.minmax.eq(r_decim[4]), cap.dig.eq(r_decim[5])]
 
         # config-domain toggle -> 2-flop sync -> one-cycle pulse in sync
         def toggle_pulse(tgl):
@@ -455,6 +456,10 @@ def simulate_byte():
     async def feeder(ctx):
         ctx.set(dut.adc_a, 60); ctx.set(dut.adc_b, 60)
         while not flags.get("done"):
+            if flags.get("sq"):          # digital mode: 7-sample plateaus 60 / 200, a 14-sample period
+                i = flags["sq_i"] = flags.get("sq_i", 0) + 1
+                ctx.set(dut.adc_a, 200 if (2 * i // 7) % 2 else 60); ctx.set(dut.adc_b, 200 if ((2 * i + 1) // 7) % 2 else 60)
+                await ctx.tick(); continue
             if not flags["go"]:
                 ctx.set(dut.adc_a, flags.get("idle", 60)); ctx.set(dut.adc_b, flags.get("idle", 60))
             if not flags["go"]:
@@ -534,6 +539,18 @@ def simulate_byte():
         await bus_tick(ctx, 700)
         res["mmst"] = (await frame(ctx, CMD_READ, 0x1C00, reads=1))[0]
         res["mmring"] = await frame(ctx, CMD_READ, 0x0000, reads=256)
+        # digital mode (0x1C14 bit 5): the ring holds run-length words of the Schmitt bits of the 14-sample square
+        flags["idle"] = 60
+        for reg, v in ((0x1C08, 0), (0x1C18, 4), (0x1C14, 0x20)):
+            await frame(ctx, CMD_WRITE, reg, data=[v])
+        flags["sq"] = True; flags["sq_i"] = 0
+        await frame(ctx, CMD_WRITE, 0x1C01, data=[1])
+        await bus_tick(ctx, 700)
+        res["dgst"] = (await frame(ctx, CMD_READ, 0x1C00, reads=1))[0]
+        res["dgwp"] = (await frame(ctx, CMD_READ, 0x1C04, reads=1))[0]
+        res["dgring"] = await frame(ctx, CMD_READ, 0x0000, reads=256)
+        flags["sq"] = False
+        await frame(ctx, CMD_WRITE, 0x1C14, data=[0x00])
         res["ident"] = await frame(ctx, CMD_READ, 0x1F08, reads=2) + await frame(ctx, CMD_READ, 0x1F10, reads=4)
         await frame(ctx, CMD_WRITE, 0x1D00, data=[0x81])
         await bus_tick(ctx, 1400)                           # default divider: 68 steps x 32 clocks
@@ -569,6 +586,18 @@ def simulate_byte():
     ok_force = bool(res.get("force", 0) & 0b100) and len(res.get("ring", [])) == 256 and 80 < min(res["ring"]) and max(res["ring"]) < 100
     mm = res.get("mmring", [])
     ok_mm = bool(res.get("mmst", 0) & 0b100) and len(mm) == 256 and set(mm) == {90}
+    dgr = res.get("dgring", [])
+    if dgr:
+        o = (res["dgwp"] + 4 + 2) % 256            # oldest ring byte: wp_trig + post + 2
+        dgr = dgr[o:] + dgr[:o]
+    dg_bits = []
+    for k in range(0, len(dgr) - 1, 2):
+        w = dgr[k] | dgr[k + 1] << 8
+        dg_bits += [w >> 14 & 1, w >> 15 & 1] * ((w & 0x3FFF) + 1)
+    pat = [1 if (i // 7) % 2 else 0 for i in range(28 + len(dg_bits))]
+    wp0 = res.get("dgwp", 1)
+    ok_dig = (bool(res.get("dgst", 0) & 0b100) and len(dgr) == 256 and wp0 % 2 == 0 and len(dg_bits) > 100
+              and any(pat[o:o + len(dg_bits)] == dg_bits for o in range(0, 28, 2)))
     ok_id = res.get("ident") == [VERSION, 0x01, *b"AW2G"]
     ok_afe = (res.get("afe_def") == 0x81 and res.get("afe_div") == 0x30)
     for name, ok, info in (("capture", ok_cap, [c[1:] for c in caps]), ("pwm/fast", ok_pwm, (res.get("cfgrd"), res.get("fast"))),
@@ -576,9 +605,10 @@ def simulate_byte():
         print(f"  byte frontend {name:<14}: {info}  {'PASS' if ok else 'FAIL'}")
     for name, ok, info in (("awg", ok_awg, (awg, st, ofs, a0, res.get("awg_off"))),
                            ("forced trig", ok_force, res.get("force")),
-                           ("minmax", ok_mm, (res.get("mmst"), sorted(set(mm))))):
+                           ("minmax", ok_mm, (res.get("mmst"), sorted(set(mm)))),
+                           ("digital", ok_dig, (res.get("dgst"), res.get("dgwp"), len(dg_bits) // 2))):
         print(f"  byte frontend {name:<14}: {info}  {'PASS' if ok else 'FAIL'}")
-    return ok_cap and ok_pwm and ok_id and ok_afe and ok_awg and ok_force and ok_mm
+    return ok_cap and ok_pwm and ok_id and ok_afe and ok_awg and ok_force and ok_mm and ok_dig
 
 
 def emit_byte(path):

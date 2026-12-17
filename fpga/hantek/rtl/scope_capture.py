@@ -8,6 +8,11 @@
 - Contract (firmware scope_acq.c): wp_trig = trigger sample index; post_delay + 1 samples
   follow it; newest = wp_trig + post + 1, oldest = wp_trig + post + 2 (mod depth).
 - Control: arm -> poll triggered/frozen -> read wp_trig -> read the frozen ring.
+- Digital mode (`dig`, awto-2000#316): the ring holds run-length words instead of samples. Per clock the Schmitt
+  bits (a, b) form a symbol; a run of equal symbols is one 16-bit word {sym[1:0] = (b, a), clocks - 1 [13:0]}
+  = ring bytes (low, high). A run also closes at the trigger edge, so the trigger clock opens the word that
+  `wp_trig` names (low byte, k = 0); the word is written when its run ends. Thresholds are level +- hyst.
+  A word per clock at worst, the raw ring's rate; post_delay counts words as 2 bytes each (use an even value).
 
 Amaranth, self-checked, emits scope_capture.v.
 """
@@ -48,6 +53,7 @@ class ScopeCapture(Elaboratable):
         self.trig_edge  = Signal(2)
         self.post_delay = Signal(pbits)
         self.pbits = pbits
+        self.dig        = Signal()         # digital mode (run-length words in the ring), set while idle
         self.force      = Signal()         # level: trigger on the next pair once the ring has filled (auto/forced)
         # status registers
         self.armed      = Signal()
@@ -125,6 +131,22 @@ class ScopeCapture(Elaboratable):
         m.d.sync += [a2.eq(a1), b2.eq(b1), v2.eq(v1), ev0.eq(0), fire.eq(0)]
         with m.If(v1):
             m.d.sync += [sch.eq(s1), ev0.eq(e0 | self.force), fire.eq(e0 | e1 | self.force)]   # fire: edge on a or b, or forced
+
+        # digital mode: run-length encode the symbol (s0, s1) per clock; the emitted word replaces the sample pair
+        cur = Signal(2); cnt = Signal(14); full = Signal(); vrun = Signal(); tmark = Signal()
+        te = Signal(); chg = Signal(); emit = Signal()
+        m.d.comb += [te.eq(e0 | e1 | self.force), chg.eq((Cat(s0, s1) != cur) | full | te)]
+        m.d.comb += emit.eq(v1 & chg & vrun)
+        with m.If(self.arm):
+            m.d.sync += [vrun.eq(0), full.eq(0), tmark.eq(0)]
+        with m.Elif(v1):
+            with m.If(chg | ~vrun):
+                m.d.sync += [cur.eq(Cat(s0, s1)), cnt.eq(0), full.eq(0), tmark.eq(te), vrun.eq(1)]
+            with m.Else():
+                m.d.sync += [cnt.eq(cnt + 1), full.eq(cnt == 0x3FFE)]
+        with m.If(self.dig):
+            m.d.sync += [a2.eq(cnt[:8]), b2.eq(Cat(cnt[8:], cur)), v2.eq(emit),
+                         fire.eq(emit & tmark), ev0.eq(emit & tmark)]
 
         # ── ring write ─────────────────────────────────────────────────────
         wr = Signal(pw)                      # pair address
@@ -256,6 +278,101 @@ def run_case(edge_at, post, depth=256, early=range(10, 20), edge=EDGE_RISING):
     return res
 
 
+def schmitt_bits(xs, lo=120, hi=136):
+    lvl, out = 0, []
+    for x in xs:
+        lvl = 1 if x >= hi else 0 if x < lo else lvl
+        out.append(lvl)
+    return out
+
+
+def dig_decode(ring):
+    """Ring bytes (oldest first) -> (bits, [clock index of each word start])."""
+    bits, starts = [], []
+    for k in range(0, len(ring), 2):
+        w = ring[k] | ring[k + 1] << 8
+        n = (w & 0x3FFF) + 1
+        starts.append(len(bits) // 2)
+        bits += [w >> 14 & 1, w >> 15 & 1] * n
+    return bits, starts
+
+
+def run_dig(xs, post, edge=EDGE_RISING, depth=256, force=False):
+    """Digital mode: feed pairs of xs, freeze, decode the ring. Returns dict with ring, wp, bits, word starts."""
+    dut = ScopeCapture(depth=depth)
+    res = {}
+
+    async def tb(ctx):
+        ctx.set(dut.trig_level, 128); ctx.set(dut.trig_hyst, 8)
+        ctx.set(dut.trig_edge, edge); ctx.set(dut.post_delay, post); ctx.set(dut.dig, 1); ctx.set(dut.force, int(force))
+        ctx.set(dut.a, xs[0]); ctx.set(dut.b, xs[1])
+        ctx.set(dut.arm, 1); await ctx.tick(); ctx.set(dut.arm, 0)
+        for k in range(1, len(xs) // 2):
+            ctx.set(dut.a, xs[2 * k]); ctx.set(dut.b, xs[2 * k + 1])
+            await ctx.tick()
+            if ctx.get(dut.frozen) and ctx.get(dut.triggered):
+                break
+        res["frozen"] = ctx.get(dut.frozen)
+        wp = res["wp"] = ctx.get(dut.wp_trig)
+        oldest = res["oldest"] = (wp + post + 2) % depth
+        ring = []
+        for i in range(depth):
+            ctx.set(dut.rd_addr, (oldest + i) % depth); await ctx.tick()
+            ring.append(ctx.get(dut.rd_data))
+        res["ring"] = ring
+
+    s = Simulator(dut); s.add_clock(8e-9); s.add_testbench(tb); s.run()
+    res["bits"], res["starts"] = dig_decode(res["ring"])
+    return res
+
+
+def dig_stimulus(rng, n, plateau=(4, 300), glitch=0.15, long_every=0):
+    xs, lvl, cntp = [], 60, 0
+    while len(xs) < n:
+        cntp += 1
+        lvl = 200 if lvl == 60 else 60
+        L = rng.randint(*plateau)
+        if long_every and cntp % long_every == long_every - 1:
+            L = 40000          # > 2 x 16384 clocks: split by the run counter
+        xs += [lvl + rng.randint(-3, 3) for _ in range(L)]
+        if rng.random() < glitch:                       # 1..2 sample spike to the other level
+            xs += [(260 - lvl) + rng.randint(-3, 3)] * rng.randint(1, 2)
+    return xs[:n]
+
+
+def dig_check(out, lines):
+    import random
+    rng = random.Random(316)
+    ok = True
+    cases = [("random 4..300", dict(), 30, EDGE_RISING), ("falling", dict(), 30, EDGE_FALLING), ("any edge", dict(), 30, EDGE_ANY),
+             ("fast 2..6", dict(plateau=(2, 6)), 20, EDGE_RISING), ("post 0", dict(), 0, EDGE_RISING),
+             ("long runs", dict(long_every=25), 4, EDGE_RISING)]
+    for name, kw, post, edge in cases:
+        xs = dig_stimulus(rng, 300000 if "long" in name else 20000, **kw)
+        ref = schmitt_bits(xs)
+        r = run_dig(xs, post, edge)
+        bits = r["bits"]
+        off = None
+        for o in range(0, 2 * len(xs) // 2 - len(bits) + 1, 2):   # decoded stream starts on a clock boundary
+            if ref[o:o + len(bits)] == bits:
+                off = o
+                break
+        wp = r["wp"]
+        k_tr = ((wp - r["oldest"]) % 256) // 2                 # word index of the trigger word
+        t_clk = r["starts"][k_tr] if off is not None else None
+        sel = {EDGE_RISING: (1,), EDGE_FALLING: (0,), EDGE_ANY: (0, 1)}[edge]
+        edge_here = False
+        if off is not None:
+            c = off + 2 * t_clk
+            prev = ref[c - 1] if c else 0
+            edge_here = any(ref[c + j] != (ref[c + j - 1] if c + j else 0) and ref[c + j] in sel for j in (0, 1))
+        ok_case = r["frozen"] and off is not None and edge_here and (wp & 1) == 0 and k_tr == 127 - post // 2
+        ok &= ok_case
+        out(f"  digital {name:14s} post {post:2d}: words 128, decoded {len(bits) // 2} clocks match at clock {None if off is None else off // 2}, "
+            f"trigger word {k_tr} starts on an edge {edge_here}  {'PASS' if ok_case else 'FAIL'}")
+    return ok
+
+
 def simulate():
     lines = []
     def out(*a):
@@ -280,6 +397,8 @@ def simulate():
         out(f"  edge {'rise' if edge == EDGE_RISING else 'fall'} at {edge_at} post {post:3}: "
             f"wp_trig {r['wp']:3} (want {edge_at % DEPTH}), ring step at {steps} "
             f"(want [{trig_at}])  {'PASS' if ok else 'FAIL'}")
+
+    allok &= dig_check(out, lines)
 
     vpath = os.path.join(os.path.dirname(__file__), "scope_capture.v")
     d2 = ScopeCapture(depth=DEPTH)

@@ -13,6 +13,7 @@
 /* Trigger level range: level +/- hysteresis must stay inside the 8-bit ADC code range. */
 #define SCOPE_ACQ_HYST      8u
 #define SCOPE_ACQ_MINMAX_DECIM 2   /* aw2 decim at and above: min/max per window, not subsampled A (no aliasing) */
+#define SCOPE_ACQ_DIG_POST_WORDS 32   /* aw2 digital mode: run-length words kept after the trigger word */
 #define SCOPE_ACQ_LEVEL_MIN SCOPE_ACQ_HYST
 #define SCOPE_ACQ_LEVEL_MAX (255u - SCOPE_ACQ_HYST)
 
