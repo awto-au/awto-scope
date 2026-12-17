@@ -233,3 +233,51 @@ Assemble Phase 1: the capture top (AD9288 front-end + circular buffer + trigger
 + SPI-v2 control/readout) as one synthesizable Amaranth design, self-checked and
 co-sim'd against CAND-A, then synth-gated for LUT/EBR budget — ready for the
 first SRAM-load bring-up on the unit.
+
+## Clock plan, interleave balance, front-end control (awto-2000#324)
+
+Blocks: `fpga/hantek/rtl/capture/{clkplan,ilv_bal,afe_ctl}.py`. Counts: `fpga/hantek/scripts/capture_synth.py [--fmax]`
+(yosys 0.70, nextpnr 0.11.1, LCMXO2-1200HC-4TG100C, 2026-12-17, block alone, I/O wrapped in a shift register + XOR tree, 125 MHz target).
+
+### Clock plan
+- Crystal 25 MHz on pad 1 (inferred from the V07 bitstream PLL decode, unmeasured: awto-2000#315). Absolute time and rate accuracy follow it.
+- PLL limits (DS-02056 Table 3.29, Fig 2.7): fIN/fPFD 7-400 MHz, fVCO 200-800, fOUT 1.5625-400, CLKI/CLKFB divider 1-40, output dividers 1-128, tLOCK 15 ms (17.5 ms second column). LVTTL33 I/O toggle max 150 MHz (Table 3.26).
+- Plan = OEM, known to lock: CLKI 1, CLKFB 10, CLKOP 2 -> VCO 500 MHz. CLKOP 250 and CLKOS3 250 (AWG), CLKOS 125 = `cap`, CLKOS2 62.5 (spare).
+- `cap` (CLKOS): ENCA/ENCB ODDR SCLK and the capture fabric. ENCA D0/D1 = 0,1; ENCB = 1,0 (antiphase, as the OEM lift). Both pads: LVTTL33, drive 24, fast slew (aw2-pins.tsv).
+- ENC stays fixed at 125 MHz; rates come from decimation (`decim.py`), so ADC clock phase never changes with timebase. Not reproduced: stock arm 4/9/0x31 (100 / 50 / 10 MS/s) ENC divides.
+- Ladder (N = decimation, per ADC half; single-channel interleave is 2x): N 1, 2, 5, 10, 20, 50, 100 ... gives 125, 62.5, 25, 12.5, 6.25, 2.5, 1.25 MS/s ...; interleaved 250, 125, 50, 25, 12.5, 5, 2.5. Every step is a finite decimal.
+- Fallback if `cap` does not close at 125 MHz: CLKOS_DIV 5 = ENC 100 MHz (200 MS/s interleaved, 100 per channel); `PLAN_100` in clkplan.py.
+- Ceiling: PLL and I/O allow ENC 150 MHz (VCO 300 / 600 configs exist, `search()`), fabric does not (below).
+- Fabric Fmax at 125 MHz is the limit. Blocks alone (seed 1-2): ilv_bal 133 MHz, ilv_bal + pair outputs 110, afe_ctl 107, decim 57, dig_enc 62. decim and dig_enc need pipelining (or `cap` 62.5 MHz with 2 samples/clock) before a 125 MHz plan holds.
+- Capture-edge phase: ADC data delay vs ENC is unmeasured. PLL dynamic phase pins (`phase_sel`, `phase_dir`, `phase_pulse`) are wired so a bench scan can step the capture phase; DPHASE_SOURCE = ENABLED. PHASESEL encoding and step size are from TN-02157, which is not in /vendors: verify before use.
+- Lock: `LockMon` on the crystal clock; timeout = 1.25 x 17.5 ms = 546875 clocks at 25 MHz, `lost` is sticky. `cap` reset is held until LOCK (2-FF release).
+
+### SPI clock-domain crossing
+- `sck` runs only while CS is low and is asynchronous to `cap`.
+- sck -> cap config (`CfgXfer`): value held in the SCK domain, a toggle crosses through 2 FF, `cap` copies the held value. Needs writes >= 4 `cap` clocks apart; SPI framing gives >= 8 SCK clocks (166 ns at 48 MHz). Simulated with 48 / 125 MHz clocks, patterns that expose torn words.
+- cap -> sck values: single bits through a 2-FF synchroniser; the SCK domain advances them during the command bytes, so read them in the data phase. Multi-bit (skew, pointers, counters): `SnapXfer`, request in one transaction, read in a later one; the snapshot only changes on a request. No ack toggle crosses back, since SCK may be idle.
+- Early MISO launch for 48 MHz (awto-2000#322) lives in the `sck` domain; not part of these blocks.
+
+### Interleave merge and balance (`ilv_bal.py`)
+- One pair per `cap` clock, A (even) first. `ilv` = 0: A and B pass as two channels.
+- skew = mean(B_g - A) per window of 2^6/8/10/12 pairs, Q.2; B -= round(skew), clamped to 0-255. Open loop; first window after `restart` loads directly, then IIR (`mu` 0-3). Rounding residual <= 0.5 LSB.
+- Per-capture policy (Dan 2026-12-17): `track` is high while armed and drops at the trigger, so the correction is fixed over the record; `restart` at arm keeps the previous skew until the first window finishes (new window 64 pairs = 0.5 us at W 6). `one_shot` measures one window per arm. `off_set` preloads (UFM delta, manual mode).
+- Mean(B-A) of a signal with slope includes the half-sample time skew; the estimate is exact only over whole periods or flat signals. Same limit as stock `fw_cali_ch_balance_check`.
+- Gain hook, default off: B +/-= (B - 128) >> (g_s + 4), steps 6.2 / 3.1 / 1.6 / 0.8 %. Estimate from a raw capture (`ilv` = 0) on the CPU, or `pp_a` / `pp_b` (option). Final form waits for the #318 characterisation (offset vs gain, per range, vs temperature).
+- Apply delay: new skew reaches the data 7 pairs after a window's last pair (model `APPLY_DELAY`). Latency 5 clocks (6 with pair outputs).
+- Options: `with_pp` (+65 LUT4, +24 CCU2), `with_pair` pair sum / min / max for a 1-sample-per-clock decimator.
+- Counts, 1 instance: 170 LUT4, 205 FF, 57 CCU2 (about 284 LUT4 equivalents, CCU2 = 2).
+- Open: decim.py takes one sample per clock; a 250 MS/s single channel needs a 2-wide decimator or the pair outputs.
+
+### Front-end control (`afe_ctl.py`)
+- U7 = CH1 (DS 8, SRCLK 10, RCLK 9), U1 = CH2 (DS 62, SRCLK 64, RCLK 63) per aw2-pins.tsv (bench #275). DS and SRCLK are shared, RCLK per chip. A frame shifts both registers, only the chip whose RCLK rises takes it. RCLK idles high, low during the shift.
+- Write with a coil bit (0 or 3): frame(value), wait `pulse`, frame(value & ~0x09), wait `settle`. Write without: one frame. CPU polls `busy`.
+- One job at a time: the two coils never conduct together. Latest write to a queued channel wins.
+- `pulse` = `settle` = 48 ticks of 2^17 clocks (1.05 ms at 125 MHz) = 50.3 ms: stock's 50 ms (`FPGA_AFE_PULSE_MS`). The relay part is unidentified and the shortest working pulse is unbenched (#225), so no datasheet value exists to take 10 % from.
+- SRCLK 3.9 MHz (16 clocks per half): 74HC595 fmax is 6 MHz at VCC 2 V (NXP) and VCC is untraced; a byte costs 2 us against 50 ms waits.
+- Counts: 130 LUT4, 61 FF, 18 CCU2.
+
+### Overlap with existing rtl (aw2)
+- `interleave_cal.py`: same mean(B-A) estimator, continuous LMS, fixed 64-pair window, whole-LSB steps, gain only as ppA-ppB readout. `ilv_bal.py` adds Q.2 resolution, track/hold/one-shot per capture, preload, gain trim; use it as the replacement in the new design, keep `interleave_cal.py` for aw2.
+- `afe_shift.py`: one 595 shifter, firmware times the coil pulse. `afe_ctl.py` has the same pads and protocol for both chips plus the pulse sequencer; `AfeShift` stays in aw2.
+- PLL: `diamond/aw2/aw2_top.v` holds the same EHXPLLJ settings; `ClockPlan` replaces it in an Amaranth top.

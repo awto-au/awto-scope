@@ -25,8 +25,45 @@ LUT_BUDGET = 1280
 sys.path.insert(0, str(CAP))
 
 
+STUBS = """(* blackbox *) module ODDRXE(input D0, D1, SCLK, RST, output Q);
+endmodule
+(* blackbox *) module EHXPLLJ(input CLKI, CLKFB, PHASESEL1, PHASESEL0, PHASEDIR, PHASESTEP, LOADREG, STDBY,
+  PLLWAKESYNC, RST, RESETM, RESETC, RESETD, ENCLKOP, ENCLKOS, ENCLKOS2, ENCLKOS3,
+  output CLKOP, CLKOS, CLKOS2, CLKINTFB, LOCK);
+  parameter CLKI_DIV = 1, CLKFB_DIV = 1, CLKOP_DIV = 1, CLKOS_DIV = 1, CLKOS2_DIV = 1, CLKOS3_DIV = 1;
+  parameter CLKOP_ENABLE = "", CLKOS_ENABLE = "", CLKOS2_ENABLE = "", CLKOS3_ENABLE = "";
+  parameter CLKOP_CPHASE = 0, CLKOS_CPHASE = 0, CLKOS2_CPHASE = 0, CLKOS3_CPHASE = 0;
+  parameter CLKOP_FPHASE = 0, CLKOS_FPHASE = 0, CLKOS2_FPHASE = 0, CLKOS3_FPHASE = 0;
+  parameter FEEDBK_PATH = "", STDBY_ENABLE = "", PLLRST_ENA = "", MRST_ENA = "", DPHASE_SOURCE = "";
+  parameter PLL_LOCK_MODE = 0, INTFB_WAKE = "";
+endmodule
+"""
+
+
 def blocks():
     from amaranth.back import verilog
+    import ilv_bal
+    for tag, kw in (("", {}), ("_pp", dict(with_pp=True)), ("_pp_pair", dict(with_pp=True, with_pair=True))):
+        b = ilv_bal.IlvBal(**kw)
+        yield "ilv_bal" + tag, verilog.convert(b, name="ilv_bal" + tag, ports=[
+            b.ilv, b.track, b.restart, b.one_shot, b.win_sel, b.mu, b.off_set, b.off_in, b.g_en, b.g_neg, b.g_s,
+            b.a, b.b, b.stb, b.out_a, b.out_b, b.out_stb, b.pair_sum, b.pair_min, b.pair_max,
+            b.skew_q2, b.mean_q2, b.bal_valid, b.pp_a, b.pp_b])
+    import afe_ctl
+    f = afe_ctl.AfeCtl()
+    yield "afe_ctl", verilog.convert(f, name="afe_ctl", ports=[
+        f.val1, f.wr1, f.val2, f.wr2, f.pulse, f.settle, f.half, f.raw_en, f.raw,
+        f.ds, f.srclk, f.rclk1, f.rclk2, f.busy])
+    import clkplan
+    x = clkplan.CfgXfer(32)
+    yield "cfg_xfer32", verilog.convert(x, name="cfg_xfer32", ports=[x.din, x.put, x.dout, x.dstb])
+    x = clkplan.SnapXfer(32)
+    yield "snap_xfer32", verilog.convert(x, name="snap_xfer32", ports=[x.snap_req, x.live, x.snap])
+    x = clkplan.LockMon(546875)
+    yield "lock_mon", verilog.convert(x, name="lock_mon", ports=[x.lock, x.ok, x.timeout, x.lost])
+    x = clkplan.ClockPlan(hw=True)
+    yield "clock_plan", verilog.convert(x, name="clock_plan", ports=[
+        x.clk_in, x.en_a, x.en_b, x.phase_sel, x.phase_dir, x.phase_pulse, x.enca, x.encb, x.lock])
     import decim
     import rice_enc
     d = decim.Decim()
@@ -67,6 +104,66 @@ def blocks():
         p.code, p.code_len, p.code_stb, p.flush, p.word, p.word_stb])
 
 
+FM = {}
+
+
+def fmax_blocks():
+    """Single-clock blocks wrapped for P&R: inputs from one shift register, outputs XOR-reduced to one pin."""
+    from amaranth import Cat, Elaboratable, Module, Signal
+    from amaranth.back import verilog
+
+    class Wrap(Elaboratable):
+        def __init__(self, dut, ins, outs):
+            self.dut, self.ins, self.outs = dut, ins, outs
+            self.sin = Signal(); self.sout = Signal()
+
+        def elaborate(self, platform):
+            m = Module()
+            m.submodules.dut = self.dut
+            n = sum(len(x) for x in self.ins)
+            sr = Signal(n)
+            m.d.sync += sr.eq(Cat(self.sin, sr[:-1]))
+            o = 0
+            for x in self.ins:
+                m.d.comb += x.eq(sr[o:o + len(x)])
+                o += len(x)
+            bits = [b for x in self.outs for b in [x[i] for i in range(len(x))]]
+            lvl = bits
+            while len(lvl) > 1:                                   # registered XOR tree, 4 per LUT
+                nxt = []
+                for k in range(0, len(lvl), 4):
+                    r = Signal()
+                    t = lvl[k]
+                    for b in lvl[k + 1:k + 4]:
+                        t = t ^ b
+                    m.d.sync += r.eq(t)
+                    nxt.append(r)
+                lvl = nxt
+            m.d.comb += self.sout.eq(lvl[0])
+            return m
+
+    import afe_ctl
+    import decim
+    import dig_enc
+    import ilv_bal
+    for tag, kw in (("", {}), ("_pp", dict(with_pp=True)), ("_pp_pair", dict(with_pp=True, with_pair=True))):
+        b = ilv_bal.IlvBal(**kw)
+        ins = [b.ilv, b.track, b.restart, b.one_shot, b.win_sel, b.mu, b.off_set, b.off_in, b.g_en, b.g_neg, b.g_s, b.a, b.b, b.stb]
+        outs = [b.out_a, b.out_b, b.out_stb, b.pair_sum, b.pair_min, b.pair_max, b.skew_q2, b.mean_q2, b.bal_valid, b.pp_a, b.pp_b]
+        w = Wrap(b, ins, outs)
+        yield "ilv_bal" + tag, verilog.convert(w, name="ilv_bal" + tag + "_fm", ports=[w.sin, w.sout])
+    f = afe_ctl.AfeCtl()
+    w = Wrap(f, [f.val1, f.wr1, f.val2, f.wr2, f.pulse, f.settle, f.half, f.raw_en, f.raw],
+             [f.ds, f.srclk, f.rclk1, f.rclk2, f.busy])
+    yield "afe_ctl", verilog.convert(w, name="afe_ctl_fm", ports=[w.sin, w.sout])
+    d = decim.Decim()
+    w = Wrap(d, [d.x, d.stb, d.mode, d.n_m1, d.shift], [d.out, d.out_stb])
+    yield "decim", verilog.convert(w, name="decim_fm", ports=[w.sin, w.sout])
+    g = dig_enc.DigEnc()
+    w = Wrap(g, [g.x, g.stb, g.lo, g.hi], [g.word, g.word_stb])
+    yield "dig_enc", verilog.convert(w, name="dig_enc_fm", ports=[w.sin, w.sout])
+
+
 def run(cmd, log, out_file):
     """Run with output to out_file; stall timeout = file not growing for STALL_S."""
     t0 = time.monotonic()
@@ -91,6 +188,17 @@ def run(cmd, log, out_file):
     return buf
 
 
+DEVICE = "LCMXO2-1200HC-4TG100C"
+
+
+def nextpnr_cmd():
+    import shutil
+    for exe in ("nextpnr-machxo2", "yowasp-nextpnr-machxo2"):
+        if shutil.which(exe):
+            return exe
+    raise RuntimeError("no nextpnr-machxo2 (pip install yowasp-nextpnr-machxo2)")
+
+
 def cells(stat):
     """Cell counts from the last yosys `stat` block."""
     sec = stat[stat.rfind("Number of cells"):] if "Number of cells" in stat else stat[stat.rfind("cells"):]
@@ -108,6 +216,7 @@ def cells(stat):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--kill", action="store_true")
+    ap.add_argument("--fmax", action="store_true", help="also place and route single-clock blocks at 125 MHz (nextpnr, seed 1)")
     a = ap.parse_args()
     if a.kill:
         r = subprocess.run(["pgrep", "-f", Path(__file__).name], capture_output=True, text=True)
@@ -122,21 +231,41 @@ def main():
     LOG.parent.mkdir(parents=True, exist_ok=True)
     rows = []
     with LOG.open("w") as log:
+        if a.fmax:
+            for name, v in fmax_blocks():
+                src = OUT / f"{name}_fm.v"
+                src.write_text(v)
+                js = OUT / f"{name}_fm.json"
+                run(["yosys", "-p", f"read_verilog {src}; synth_lattice -family xo2 -top {name}_fm -json {js}"],
+                    log, OUT / f"{name}_fm.yosys.log")
+                for seed in (1, 2, 3, 4, 5):       # nextpnr-machxo2 0.11.1 can fail dedicated clock routing on a seed
+                    try:
+                        npr = run([nextpnr_cmd(), "--device", DEVICE, "--json", str(js), "--freq", "125",
+                                   "--timing-allow-fail", "--seed", str(seed)], log, OUT / f"{name}_fm.nextpnr.log")
+                        break
+                    except RuntimeError as e:
+                        log.write(f"{name} seed {seed}: {e}\n")
+                else:
+                    raise RuntimeError(f"{name}: no nextpnr seed routed")
+                mm = re.findall(r"Max frequency for clock\s+'?[^':]+'?: ([\d.]+) MHz", npr)
+                FM[name] = f"{mm[-1]} (seed {seed})" if mm else "n/a"
         for name, v in blocks():
             src = OUT / f"{name}.v"
             src.write_text(v)
             for tag, extra in (("", []), ("-nobram", ["-nobram"])):
                 if tag and "rice_enc" not in name:
                     continue
-                stat = run(["yosys", "-p", f"read_verilog {src}; synth_lattice -family xo2 -top {name} "
+                stub = OUT / "stubs.v"
+                stub.write_text(STUBS)
+                stat = run(["yosys", "-p", f"read_verilog {stub}; read_verilog {src}; synth_lattice -family xo2 -top {name} "
                             + " ".join(extra)], log, OUT / f"{name}{tag}.yosys.log")
                 c = cells(stat)
                 lutram = sum(n for k, n in c.items() if "PR16X4" in k)
                 ebr = sum(n for k, n in c.items() if re.search(r"(DP8K|PDPW8K|SP8K)", k))
                 ff = sum(n for k, n in c.items() if re.match(r"(FD1|TRELLIS_FF|FACADE_FF)", k))
-                rows.append((name + tag, c.get("LUT4", 0), ff, c.get("CCU2C", 0) + c.get("CCU2D", 0), lutram, ebr))
-    lines = ["| block | LUT4 | FF | CCU2 | LUT-RAM (16x4) | EBR |", "|---|---|---|---|---|---|"]
-    lines += [f"| {r[0]} | {r[1]} | {r[2]} | {r[3]} | {r[4]} | {r[5]} |" for r in rows]
+                rows.append((name + tag, c.get("LUT4", 0), ff, c.get("CCU2C", 0) + c.get("CCU2D", 0), lutram, ebr, FM.get(name + tag, "")))
+    lines = ["| block | LUT4 | FF | CCU2 | LUT-RAM (16x4) | EBR | Fmax MHz (P&R, I/O unconstrained) |", "|---|---|---|---|---|---|---|"]
+    lines += [f"| {r[0]} | {r[1]} | {r[2]} | {r[3]} | {r[4]} | {r[5]} | {r[6]} |" for r in rows]
     lines.append(f"(budget LCMXO2-1200: {LUT_BUDGET} LUT4, 7 EBR; CCU2 = 2 LUT4 each)")
     print("\n".join(lines))
     with LOG.open("a") as log:
