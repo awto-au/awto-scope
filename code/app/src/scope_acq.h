@@ -30,6 +30,7 @@ struct scope_frame {
 	bool     force;                        /* forced trigger requested for this capture */
 	bool     src_off;                      /* trigger source channel is off: no triggering */
 	bool     roll_primed;                  /* backend state: s[] already holds roll history */
+	int16_t  vpos[2];                      /* position codes used (V07: moved the trace in the offset DAC) */
 	uint16_t mv_per_div;                   /* CH1 V/div used */
 	uint16_t mv_per_div2;                  /* CH2 V/div used; 0 = no CH2 data in s2 */
 	uint16_t gain;                         /* Q15 stock gain already applied to s[] */
@@ -80,6 +81,9 @@ void scope_acq_force(void);
 bool scope_acq_trigger_50(void);
 /* Same from a given frame (a fresh capture, not the newest one that may predate a setting change). */
 bool scope_acq_trigger_50_of(const struct scope_frame *f);
+
+/* Position codes the display still has to apply: 0 on V07, where the offset DAC already moved the data. */
+int scope_acq_vpos_view(int vpos);
 
 enum scope_status { SCOPE_ST_STOP, SCOPE_ST_AUTO, SCOPE_ST_WAIT, SCOPE_ST_TRIGD, SCOPE_ST_ROLL };
 enum scope_status scope_acq_status(void);

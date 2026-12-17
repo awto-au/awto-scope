@@ -75,20 +75,27 @@ static float stock_sample_s(uint8_t tb)
 	return tb >= A2K_TB_ROLL_FIRST ? roll_point_s(tb) : (float)rate_for(tb).ns * 1e-9f;
 }
 
-/* Offset-DAC code that puts the trace at ADC 128: stock UFM scope-cal block, dual mode
- * (mode 1 = +0x50), int32 at ch * 0x28 + step * 4, valid flag at +0x2f5. Else 0x8000 (mid). */
+/* Offset-DAC refs from the stock UFM scope-cal block, int32 at kind * 0xa0 + mode * 0x50 + ch * 0x28 + step * 4:
+ * kind 0 = code for ADC 128, 1 = +100 counts, 2 = -100 counts. Mode 0 = one channel on, 1 = both.
+ * Valid flag at +0x2f5. Else 0x8000 mid with stock's fallback slope. */
 #define ZERO_MID   0x8000
-#define ZERO_PAGE0 5        /* UFM page of +0x50 */
-#define ZERO_PAGES 5        /* 2 ch x 10 steps x 4 B = 80 B */
-#define FLAG_PAGE  47       /* +0x2f0 */
-static uint16_t s_zero[2][10];
+#define FALLBACK_SPAN 32767   /* stock fallback slope 0xffff / 200 per count, x 100 */
+#define REF_PAGES  30         /* 0x1e0 / 16 */
+#define FLAG_PAGE  47         /* +0x2f0 */
+#define KIND_ZERO 0
+#define KIND_POS  1
+#define KIND_NEG  2
+static int32_t s_ref[3][2][2][10];   /* [kind][mode][ch][step] */
 static bool s_zero_loaded;
 
 static void load_zero(void)
 {
-	memset(s_zero, 0, sizeof(s_zero));
-	for (size_t i = 0; i < 2 * 10; i++) {
-		s_zero[i / 10][i % 10] = ZERO_MID;
+	for (unsigned int m = 0; m < 2; m++) {
+		for (unsigned int i = 0; i < 20; i++) {
+			s_ref[KIND_ZERO][m][i / 10][i % 10] = ZERO_MID;
+			s_ref[KIND_POS][m][i / 10][i % 10] = ZERO_MID + FALLBACK_SPAN;
+			s_ref[KIND_NEG][m][i / 10][i % 10] = ZERO_MID - FALLBACK_SPAN;
+		}
 	}
 	s_zero_loaded = true;
 #if defined(CONFIG_AW2_UFM)
@@ -98,18 +105,33 @@ static void load_zero(void)
 		LOG_WRN("scope_acq: no stock offset cal, using mid-scale DAC");
 		return;
 	}
-	for (unsigned int p = 0; p < ZERO_PAGES; p++) {
-		if (ufm_read(ZERO_PAGE0 + p, 1, pg)) {
+	for (unsigned int p = 0; p < REF_PAGES; p++) {
+		if (ufm_read(p, 1, pg)) {
 			return;
 		}
 		for (unsigned int j = 0; j < 4; j++) {
 			unsigned int k = p * 4 + j;
+			int32_t v = (int32_t)(pg[4 * j] | pg[4 * j + 1] << 8 | pg[4 * j + 2] << 16 | (uint32_t)pg[4 * j + 3] << 24);
 
-			s_zero[k / 10][k % 10] = pg[4 * j] | pg[4 * j + 1] << 8;
+			s_ref[k / 40][(k % 40) / 20][(k % 20) / 10][k % 10] = v;
 		}
 	}
 #endif
 }
+
+static unsigned int vdiv_step(uint16_t mv);
+
+/* Stock zero + pos x slope: slope from the +100 ref above the zero, from the -100 ref below. */
+static uint16_t dac_code(unsigned int mode, unsigned int ch, unsigned int step, int pos)
+{
+	const int32_t z = s_ref[KIND_ZERO][mode][ch][step];
+	const float slope = pos < 0 ? (float)(z - s_ref[KIND_NEG][mode][ch][step]) / 100.0f
+				    : (float)(s_ref[KIND_POS][mode][ch][step] - z) / 100.0f;
+
+	return (uint16_t)CLAMP((int)((float)z + (float)pos * slope), 0, 0xffff);
+}
+
+#define STOCK_MODE 1   /* both channels on; one channel is gap 4 */
 
 static unsigned int vdiv_step(uint16_t mv)
 {
@@ -132,7 +154,8 @@ static void build_cfg(struct stock_cap *c, const struct rate *r, const struct sc
 		.arm = r->arm, .div = r->div, .pre = PRE_FOR(trig_idx), .post = POST_FOR(trig_idx),
 		.band = { l - 10, l, l + 10 },
 		.edge = f->edge <= FPGA_EDGE_ANY ? f->edge : FPGA_EDGE_RISING,
-		.off = { s_zero[0][vdiv_step(afe[0].mv_per_div)], s_zero[1][vdiv_step(afe[1].mv_per_div)] },
+		.off = { dac_code(STOCK_MODE, 0, vdiv_step(afe[0].mv_per_div), f->vpos[0]),
+			 dac_code(STOCK_MODE, 1, vdiv_step(afe[1].mv_per_div), f->vpos[1]) },
 		.src = f->src, .inhibit = f->src_off,
 	};
 }
@@ -262,7 +285,7 @@ static int stock_capture(struct scope_frame *f, atomic_val_t gen)
 
 #define SPI_HZ   DT_PROP(DT_NODELABEL(fpga_spi), spi_max_frequency)
 #define CFG_XACT 10   /* REG 0a 0c 02 03, arm, 0f 0e 06 08, and the re-arm 17 */
-#define UFM_XACT (1 + ZERO_PAGES)
+#define UFM_XACT (1 + REF_PAGES)
 
 /* V07 AUTO with no trigger edge frees itself after a fixed ~2^28 cycles of 500 MHz (awto-2000#290) */
 #define AUTO_MS 537
@@ -293,7 +316,12 @@ static void stock_afe_pre(unsigned int ch, const struct fpga_afe *want)
 	if (!s_zero_loaded) {
 		load_zero();
 	}
-	if (stock_fpga_offset_set(ch, s_zero[ch][vdiv_step(want->mv_per_div)])) {
+	struct scope_cfg cfg;
+
+	scope_cfg_get(&cfg);
+	const int pos = cfg.ch[ch].vpos;
+
+	if (stock_fpga_offset_set(ch, dac_code(STOCK_MODE, ch, vdiv_step(want->mv_per_div), pos))) {
 		LOG_WRN("scope_acq: CH%u offset DAC not written", ch + 1);
 	}
 }

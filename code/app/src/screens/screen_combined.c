@@ -570,11 +570,11 @@ static void show_ch2(const struct scope_cfg *c, int i0, int n)
 	}
 	for (int i = 0; i < n; i++) {
 		s_pts2[i].x = s_pts[i].x;
-		s_pts2[i].y = code_to_y_pos(s_frame->s2[i0 + i], c->ch[1].vpos);
+		s_pts2[i].y = code_to_y_pos(s_frame->s2[i0 + i], scope_acq_vpos_view(c->ch[1].vpos));
 	}
 	lv_line_set_points(s_trace2, s_pts2, n);
 	lv_obj_set_hidden(s_trace2, false);
-	place_marker(s_mk2, code_to_y_pos(A2K_ZERO_CODE, c->ch[1].vpos));
+	place_marker(s_mk2, code_to_y_pos(A2K_ZERO_CODE, scope_acq_vpos_view(c->ch[1].vpos)));
 }
 
 /* "CHn pp <V>\nf <Hz>" for one channel of the frame; n samples from i0 are on screen */
@@ -621,11 +621,11 @@ void screen_combined_render(void *ctx)
 
 	for (int i = i0; i <= i1; i++, n++) {
 		s_pts[n].x = (lv_value_precise_t)((i - first) * (GW - 1) / w);
-		s_pts[n].y = code_to_y_pos(s_frame->s[i], c.ch[0].vpos);
+		s_pts[n].y = code_to_y_pos(s_frame->s[i], scope_acq_vpos_view(c.ch[0].vpos));
 	}
 	lv_line_set_points(s_trace1, s_pts, n);   /* re-set to invalidate */
 	lv_obj_set_hidden(s_trace1, !c.ch[0].on);
-	place_marker(s_mk1, code_to_y_pos(A2K_ZERO_CODE, c.ch[0].vpos));
+	place_marker(s_mk1, code_to_y_pos(A2K_ZERO_CODE, scope_acq_vpos_view(c.ch[0].vpos)));
 	lv_obj_set_hidden(s_mk1, !c.ch[0].on);
 	show_ch2(&c, i0, n);
 	show_meas_ch(0, &c, i0, n);

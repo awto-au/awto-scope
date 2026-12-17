@@ -53,7 +53,7 @@ float scope_view_cur_value(const struct scope_cfg *c, bool time, unsigned int ch
 	if (time) {
 		return (p * A2K_HDIV - A2K_HDIV / 2.0f + (float)c->hpos / SCOPE_HPOS_UNIT) * cur_unit(c, true, ch);
 	}
-	return ((0.5f - p) * A2K_VDIV - (float)c->ch[ch].vpos / A2K_CODES_PER_DIV) * cur_unit(c, false, ch);
+	return ((0.5f - p) * A2K_VDIV - (float)scope_acq_vpos_view(c->ch[ch].vpos) / A2K_CODES_PER_DIV) * cur_unit(c, false, ch);
 }
 
 int scope_view_cur_pos(const struct scope_cfg *c, bool time, unsigned int ch, float value)
@@ -63,7 +63,7 @@ int scope_view_cur_pos(const struct scope_cfg *c, bool time, unsigned int ch, fl
 	if (time) {
 		p = (d - (float)c->hpos / SCOPE_HPOS_UNIT + A2K_HDIV / 2.0f) / A2K_HDIV;
 	} else {
-		p = 0.5f - (d + (float)c->ch[ch].vpos / A2K_CODES_PER_DIV) / A2K_VDIV;
+		p = 0.5f - (d + (float)scope_acq_vpos_view(c->ch[ch].vpos) / A2K_CODES_PER_DIV) / A2K_VDIV;
 	}
 	if (!(p >= -0.01f && p <= 1.01f)) {   /* also NaN */
 		return -1;

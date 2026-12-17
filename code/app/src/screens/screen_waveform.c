@@ -353,7 +353,7 @@ static void update_trig_ui(const struct scope_cfg *c)
     a2k_fmt_si(v, sizeof(v), (cal - A2K_ZERO_CODE) * vpc(c, src), "V");
     snprintf(buf, sizeof(buf), "T%u %s %s", src + 1, edge_sym[MIN(edge, FPGA_EDGE_ANY)], v);
     set_text(s_tinfo, buf);
-    put_marker(s_trig, code_to_y(CLAMP(cal, 0, 255), c->ch[src].vpos));
+    put_marker(s_trig, code_to_y(CLAMP(cal, 0, 255), scope_acq_vpos_view(c->ch[src].vpos)));
 }
 
 static void update_scale_ui(const struct scope_cfg *c)
@@ -382,7 +382,7 @@ static void update_scale_ui(const struct scope_cfg *c)
         set_bg_color(s_chtag[ch], h->on ? ch_col(ch) : COL_DIM);
         lv_obj_set_hidden(s_zero[ch], !h->on);
         if (h->on) {
-            put_marker(s_zero[ch], code_to_y(A2K_ZERO_CODE, h->vpos));
+            put_marker(s_zero[ch], code_to_y(A2K_ZERO_CODE, scope_acq_vpos_view(h->vpos)));
         }
     }
 }
@@ -711,7 +711,7 @@ static void show_ch2(const struct scope_cfg *c, int i0, int i1, float first, flo
     }
     span_begin();
     for (int i = i0; i <= i1; i++) {
-        span_pt(col_x(i, first, w), code_to_y(s_frame->s2[i], c->ch[1].vpos));
+        span_pt(col_x(i, first, w), code_to_y(s_frame->s2[i], scope_acq_vpos_view(c->ch[1].vpos)));
     }
     lv_obj_set_hidden(t->obj, false);
     trace_commit(t);
@@ -721,10 +721,10 @@ static void show_ch2(const struct scope_cfg *c, int i0, int i1, float first, flo
 static void show_xy(const struct scope_cfg *c)
 {
     for (int i = 0; i < FPGA_CAPTURE_DEPTH; i++) {
-        int x = GRAT_W / 2 + (s_frame->s[i] - A2K_ZERO_CODE + c->ch[0].vpos) * GRAT_H / CODES_FULL;
+        int x = GRAT_W / 2 + (s_frame->s[i] - A2K_ZERO_CODE + scope_acq_vpos_view(c->ch[0].vpos)) * GRAT_H / CODES_FULL;
 
         s_xy[i].x = (uint16_t)CLAMP(x, 0, GRAT_W - 1);
-        s_xy[i].y = (uint16_t)(s_frame->mv_per_div2 ? code_to_y(s_frame->s2[i], c->ch[1].vpos) :
+        s_xy[i].y = (uint16_t)(s_frame->mv_per_div2 ? code_to_y(s_frame->s2[i], scope_acq_vpos_view(c->ch[1].vpos)) :
                                                       code_to_y(A2K_ZERO_CODE, 0));
     }
     s_tr[0].xy = true;
@@ -756,7 +756,7 @@ static void draw(const struct scope_cfg *c)
         i0 = MAX(0, (int)ceilf(first));
         span_begin();
         for (int i = i0; i <= i1; i++, n++) {
-            span_pt(col_x(i, first, w), code_to_y(s_frame->s[i], c->ch[0].vpos));
+            span_pt(col_x(i, first, w), code_to_y(s_frame->s[i], scope_acq_vpos_view(c->ch[0].vpos)));
         }
         lv_obj_set_hidden(s_tr[0].obj, !c->ch[0].on);
         trace_commit(&s_tr[0]);

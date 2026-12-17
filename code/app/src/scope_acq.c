@@ -92,6 +92,11 @@ void scope_acq_force(void)
 	atomic_inc(&s_trig_gen);
 }
 
+int scope_acq_vpos_view(int vpos)
+{
+	return s_be == &acq_stock ? 0 : vpos;
+}
+
 enum scope_status scope_acq_status(void)
 {
 	return atomic_get(&s_running) ? (enum scope_status)atomic_get(&s_state) : SCOPE_ST_STOP;
@@ -456,14 +461,21 @@ static const struct acq_backend *pick(void)
 	return NULL;
 }
 
+/* Offset DAC (PWM + RC) settle after a position-only change, no relay delay to hide it under (awto-2000#312 gap 6). */
+#define VPOS_SETTLE_MS 100
+static int s_vpos_applied[SCOPE_CHANNELS] = { INT16_MAX, INT16_MAX };
+
 /* Push the scope_cfg front end to the relays when the configuration changed; CH2 only on V07. */
 static void afe_sync(const struct acq_backend *be, bool dual)
 {
 	uint32_t g = scope_cfg_gen();
+	struct scope_cfg cfg;
+	bool dac_moved = false;
 
 	if (g == s_afe_applied) {
 		return;
 	}
+	scope_cfg_get(&cfg);
 	for (unsigned int ch = 0; ch < (dual ? 2u : 1u); ch++) {
 		struct fpga_afe want, have;
 
@@ -476,7 +488,14 @@ static void afe_sync(const struct acq_backend *be, bool dual)
 			if (fpga_afe_apply(ch, &want)) {
 				LOG_WRN("scope_acq: CH%u front end not applied", ch + 1);
 			}
+		} else if (be->afe_pre && s_vpos_applied[ch] != cfg.ch[ch].vpos) {
+			be->afe_pre(ch, &want);
+			dac_moved = true;
 		}
+		s_vpos_applied[ch] = cfg.ch[ch].vpos;
+	}
+	if (dac_moved) {
+		k_sleep(K_MSEC(VPOS_SETTLE_MS));
 	}
 	s_afe_applied = g;
 }
@@ -528,6 +547,8 @@ static void acq_thread(void *a, void *b, void *c)
 		s_work.sweep = be == &acq_stock ? cfg.sweep : SCOPE_SWEEP_AUTO;
 		s_work.src = cfg.trig_src;
 		s_work.src_off = !cfg.ch[cfg.trig_src ? 1 : 0].on;
+		s_work.vpos[0] = cfg.ch[0].vpos;
+		s_work.vpos[1] = cfg.ch[1].vpos;
 		s_work.force = atomic_get(&s_force) != 0;
 		s_work.triggered = s_work.sweep != SCOPE_SWEEP_AUTO;   /* the stock backend reads STATUS b0 */
 		s_work.roll = be == &acq_stock && s_work.tb >= A2K_TB_ROLL_FIRST;
