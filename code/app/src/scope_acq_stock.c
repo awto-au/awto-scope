@@ -286,7 +286,18 @@ static uint32_t stock_worst_ms(uint8_t tb)
 	return ms + 2 * 3 * a2k_spi_ms(6 + 2 * PAIRS, SPI_HZ);
 }
 
+/* Offset DAC for the new range before the relays switch: its RC settles under the relay delays (stock order). */
+static void stock_afe_pre(unsigned int ch, const struct fpga_afe *want)
+{
+	if (!s_zero_loaded) {
+		load_zero();
+	}
+	if (stock_fpga_offset_set(ch, s_zero[ch][vdiv_step(want->mv_per_div)])) {
+		LOG_WRN("scope_acq: CH%u offset DAC not written", ch + 1);
+	}
+}
+
 const struct acq_backend acq_stock = {
 	.capture = stock_capture, .sample_s = stock_sample_s, .worst_ms = stock_worst_ms,
-	.afe_ms = 2 * STOCK_FPGA_RELAY_MS, .stale_start = true,
+	.afe_pre = stock_afe_pre, .afe_ms = 2 * STOCK_FPGA_RELAY_MS, .stale_start = true,
 };

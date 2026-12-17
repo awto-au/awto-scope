@@ -252,8 +252,8 @@ static atomic_t s_arm_cfg = ATOMIC_INIT(-1);
 static atomic_t s_arm_awg = ATOMIC_INIT(-1);
 static atomic_t s_arm_tb = ATOMIC_INIT(-1);
 
-/* After a change, the first capture that starts after the write is valid (flush). No analog settle beyond the relay
- * delays inside fpga_afe_apply: measured flat from the first fresh frame for V/div and coupling, awto-2000#303. */
+/* After a change, the first capture that starts after the write is valid (flush). The offset DAC is written before
+ * the relays (backend afe_pre), so its RC settles under the relay delays, awto-2000#303. */
 
 /* Front end or timebase changed since the last settled frame (a stale_start backend spends a capture on it). */
 static bool afe_pending(void)
@@ -457,7 +457,7 @@ static const struct acq_backend *pick(void)
 }
 
 /* Push the scope_cfg front end to the relays when the configuration changed; CH2 only on V07. */
-static void afe_sync(bool dual)
+static void afe_sync(const struct acq_backend *be, bool dual)
 {
 	uint32_t g = scope_cfg_gen();
 
@@ -470,6 +470,9 @@ static void afe_sync(bool dual)
 		scope_cfg_afe(ch, &want);
 		if (fpga_afe_get(ch, &have) || have.mv_per_div != want.mv_per_div || have.dc != want.dc ||
 		    have.bw_limit != want.bw_limit || have.gnd != want.gnd) {
+			if (be->afe_pre) {
+				be->afe_pre(ch, &want);
+			}
 			if (fpga_afe_apply(ch, &want)) {
 				LOG_WRN("scope_acq: CH%u front end not applied", ch + 1);
 			}
@@ -514,7 +517,7 @@ static void acq_thread(void *a, void *b, void *c)
 		struct scope_cfg cfg;
 		atomic_val_t gen = atomic_get(&s_trig_gen);
 
-		afe_sync(be == &acq_stock);
+		afe_sync(be, be == &acq_stock);
 		scope_cfg_get(&cfg);
 		k_mutex_lock(&s_lock, K_FOREVER);
 		trig = s_trig;

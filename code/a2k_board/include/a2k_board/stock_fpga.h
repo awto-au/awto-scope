@@ -38,6 +38,8 @@ int stock_fpga_live(struct stock_live *l);
 bool stock_fpga_v07(void);
 /* Front end for channel 0/1: stock relay double-write (coil bits cleared on the second). */
 int stock_fpga_afe_set(unsigned int ch, uint8_t cfg);
+/* Offset DAC REG 0x0a (ch 0) / 0x0c (ch 1), skipped if unchanged; written before the relays, as stock. */
+int stock_fpga_offset_set(unsigned int ch, uint16_t code);
 
 /* Capture settings: dual channel (REG 0e both on), trigger source CH1. */
 struct stock_cap {

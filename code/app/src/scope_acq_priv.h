@@ -14,6 +14,8 @@ struct acq_backend {
 	uint32_t (*worst_ms)(uint8_t tb);
 	/* ms to switch one channel's front end (relay pulse + settle), before the next capture. */
 	uint32_t afe_ms;
+	/* Optional: called before channel ch's relays switch to *want (stock: offset DAC first). */
+	void (*afe_pre)(unsigned int ch, const struct fpga_afe *want);
 	/* AUTO can freeze before the pre-trigger part refills (V07): drop the first record after a change. */
 	bool stale_start;
 };

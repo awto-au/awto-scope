@@ -163,6 +163,24 @@ int stock_fpga_afe_set(unsigned int ch, uint8_t cfg)
 	return rc;
 }
 
+static bool shadow_is(uint8_t reg, uint32_t want);
+
+int stock_fpga_offset_set(unsigned int ch, uint16_t code)
+{
+	const uint8_t v[2] = { code, code >> 8 };
+	int rc = 0;
+
+	if (ch > 1) {
+		return -EINVAL;
+	}
+	k_mutex_lock(&sfpga_lock, K_FOREVER);
+	if (!shadow_is(0x0a + 2 * ch, code)) {
+		rc = sfpga_write(0x0a + 2 * ch, v, 2);
+	}
+	k_mutex_unlock(&sfpga_lock);
+	return rc;
+}
+
 /* 1-based channel wrapper (relay test screen). */
 int stock_fpga_afe_write(unsigned int ch, uint8_t cfg)
 {
@@ -238,7 +256,6 @@ bool stock_fpga_v07(void)
 #define REG0E_BOTH    0x0c   /* bit2 CH1 on, bit3 CH2 on: ring is CH1/CH2 byte pairs */
 #define REG02_TRIG_CH1 0x01
 
-static bool shadow_is(uint8_t reg, uint32_t want);
 
 /* Writes only the registers whose last value differs; a new arm pre-divider rewrites everything
  * after it (the divider restart is assumed to clear them), as stock does. */
