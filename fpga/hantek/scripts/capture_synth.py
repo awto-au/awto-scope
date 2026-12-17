@@ -37,7 +37,22 @@ def blocks():
             e.x, e.stb, e.force_raw, e.code, e.code_len, e.code_stb])
     import dig_enc
     g = dig_enc.DigEnc()
-    yield "dig_enc", verilog.convert(g, name="dig_enc", ports=[g.x, g.stb, g.lo, g.hi, g.word, g.word_stb])
+    yield "dig_enc", verilog.convert(g, name="dig_enc", ports=[
+        g.x, g.stb, g.lo, g.hi, g.trig, g.flush, g.clr, g.word, g.word_stb, g.hit, g.trig_off, g.trig_at_start,
+        g.partial])
+    import trigger
+    t = trigger.Trigger()
+    yield "trigger", verilog.convert(t, name="trigger", ports=[
+        t.xa, t.xb, t.stb, t.cnt_stb, t.phase, t.src, t.slope, t.level, t.lo, t.hi, t.pre, t.post,
+        t.auto_en, t.auto_to, t.arm, t.force, t.stop, t.fire, t.cap_en, t.wr_en, t.flush, t.state,
+        t.trig_valid, t.trig_real, t.trig_phase, t.done])
+    c = trigger.CaptureDig()
+    yield "capture_dig", verilog.convert(c, name="capture_dig", ports=[
+        c.trig.xa, c.trig.xb, c.trig.stb, c.trig.phase, c.trig.src, c.trig.slope, c.trig.level, c.trig.lo, c.trig.hi,
+        c.trig.pre, c.trig.post, c.trig.auto_en, c.trig.auto_to, c.trig.arm, c.trig.force, c.trig.stop,
+        c.dig.lo, c.dig.hi, c.trig.cap_en, c.trig.wr_en, c.trig.state, c.trig.trig_valid, c.trig.trig_real,
+        c.trig.trig_phase, c.trig.done, c.dig.word, c.dig.word_stb, c.dig.hit, c.dig.trig_off,
+        c.dig.trig_at_start, c.dig.partial])
     p = rice_enc.BitPack()
     yield "bitpack", verilog.convert(p, name="bitpack", ports=[
         p.code, p.code_len, p.code_stb, p.flush, p.word, p.word_stb])

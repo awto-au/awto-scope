@@ -40,6 +40,7 @@ class Decim(Elaboratable):
         m = Module()
         sw = self.sw
         cnt = Signal(self.CNT_W)
+        self.win_left = cnt         # trigger phase source: raw index in window = 0 if win_left == 0 else n_m1 - win_left + 1
         acc = Signal(sw + self.MAX_SHIFT)
         first = Signal(sw)
         mn = Signal(sw); mx = Signal(sw)
