@@ -401,7 +401,24 @@ static int cmd_stats(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+/* stock caplog: last cap_config calls (REG02, REG03, REG0e as written) */
+static int cmd_caplog(const struct shell *sh, size_t argc, char **argv)
+{
+	struct caplog_ent e;
+
+	for (unsigned int i = 0; stock_fpga_caplog(i, &e); i++) {
+		if (e.kind != 'c') {
+			OUT(sh, "%lld %c trig %04x end %04x", e.ms, e.kind, e.trig, e.end);
+			continue;
+		}
+		OUT(sh, "%lld c r02 %02x r03 %02x %02x %02x r0e %02x wr %x%s", e.ms, e.r02, e.band & 0xff, (e.band >> 8) & 0xff,
+		    e.band >> 16, e.mode, e.wrote, e.full ? " full" : "");
+	}
+	return 0;
+}
+
 SHELL_STATIC_SUBCMD_SET_CREATE(sub_stock,
+	SHELL_CMD_ARG(caplog, NULL, "caplog: last capture configs", cmd_caplog, 1, 0),
 	SHELL_CMD_ARG(stats, NULL, "stats [clear]: read retry counters", cmd_stats, 1, 1),
 	SHELL_CMD_ARG(rd, NULL, "rd <reg hex> [n dec]: [a0][reg][a0] + n", cmd_rd, 2, 1),
 	SHELL_CMD_ARG(wr, NULL, "wr <reg hex> <byte hex>...: [a8][reg][bytes]", cmd_wr, 3, 7),

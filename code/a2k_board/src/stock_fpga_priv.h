@@ -30,6 +30,16 @@ extern uint8_t sfpga_dummy_val;
 extern int16_t sfpga_arm_val;   /* last CTRL 07 byte */
 extern uint32_t sfpga_reads, sfpga_retries, sfpga_noanswer;
 
+struct caplog_ent {
+	int64_t  ms;
+	uint32_t band;
+	uint8_t  r02, mode, wrote;   /* wrote: bit0 REG02, bit1 REG03 actually sent */
+	bool     full;
+	char     kind;               /* 'c' config, 'a' arm, 'd' done */
+	uint16_t trig, end;
+};
+unsigned int stock_fpga_caplog(unsigned int i, struct caplog_ent *e);
+
 /* Call with sfpga_lock held. */
 int sfpga_xfer(const uint8_t *hdr, size_t hlen, size_t n);
 int sfpga_write(uint8_t reg, const uint8_t *d, size_t n);

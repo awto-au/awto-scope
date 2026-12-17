@@ -60,6 +60,7 @@ struct stock_cap {
 	bool     inhibit;   /* REG 02 b1: no trigger (stock: source channel off) */
 };
 #define STOCK_RING 0x1800u   /* ring bytes: even = CH1, odd = CH2 */
+void stock_fpga_caplog_mark(char kind, uint16_t trig, uint16_t end);   /* event ring, shell `stock caplog` */
 int stock_fpga_cap_config(const struct stock_cap *c);
 /* True if the last writes (shell commands included) already match c. */
 bool stock_fpga_cap_is(const struct stock_cap *c);

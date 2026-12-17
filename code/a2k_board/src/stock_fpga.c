@@ -302,6 +302,27 @@ static uint8_t reg02_trig(uint32_t r02, const struct stock_cap *c)
 }
 
 
+#define CAPLOG_N 32
+static struct caplog_ent s_caplog[CAPLOG_N];
+static unsigned int s_caplog_n;
+
+void stock_fpga_caplog_mark(char kind, uint16_t trig, uint16_t end)
+{
+	s_caplog[s_caplog_n++ % CAPLOG_N] = (struct caplog_ent){ .ms = k_uptime_get(), .kind = kind, .trig = trig, .end = end };
+}
+
+/* Last CAPLOG_N config / arm / done / read events, newest last (shell `stock caplog`, awto-2000#320). */
+unsigned int stock_fpga_caplog(unsigned int i, struct caplog_ent *e)
+{
+	const unsigned int n = MIN(s_caplog_n, CAPLOG_N);
+
+	if (i >= n) {
+		return 0;
+	}
+	*e = s_caplog[(s_caplog_n - n + i) % CAPLOG_N];
+	return n;
+}
+
 /* Writes only the registers whose last value differs; a new arm pre-divider rewrites everything
  * after it (the divider restart is assumed to clear them), as stock does. */
 int stock_fpga_cap_config(const struct stock_cap *c)
@@ -322,6 +343,10 @@ int stock_fpga_cap_config(const struct stock_cap *c)
 	const uint8_t trig = reg02_trig(r02, c);
 	const bool full = sfpga_arm_val != c->arm;
 
+	s_caplog[s_caplog_n++ % CAPLOG_N] = (struct caplog_ent){
+		.ms = k_uptime_get(), .band = band, .r02 = trig, .mode = both, .full = full, .kind = 'c',
+		.wrote = (shadow_is(0x02, trig) ? 0 : 1) | (shadow_is(0x03, band) ? 0 : 2),
+	};
 	rc = shadow_is(0x0a, c->off[0]) ? 0 : sfpga_write(0x0a, off0, 2);
 	rc = rc ?: shadow_is(0x0c, c->off[1]) ? 0 : sfpga_write(0x0c, off1, 2);
 	rc = rc ?: shadow_is(0x02, trig) ? 0 : sfpga_write(0x02, &trig, 1);
@@ -366,6 +391,8 @@ int stock_fpga_cap_arm(bool auto_sweep)
 	k_mutex_lock(&sfpga_lock, K_FOREVER);
 	int rc = sfpga_write(0x17, &edge, 1);
 
+	stock_fpga_caplog_mark('a', 0, 0);
+
 	k_mutex_unlock(&sfpga_lock);
 	return rc;
 }
@@ -387,6 +414,9 @@ int stock_fpga_cap_poll(uint16_t *trig, uint16_t *end, bool *trigd)
 	*trig = (sfpga_rx[0] | (sfpga_rx[1] << 8)) * 2;
 	rc = rc ?: sfpga_read(0x03, 2);
 	*end = (sfpga_rx[0] | (sfpga_rx[1] << 8)) * 2;
+	if (rc == 0) {
+		stock_fpga_caplog_mark('d', *trig, *end);
+	}
 	k_mutex_unlock(&sfpga_lock);
 	return rc;
 }

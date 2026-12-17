@@ -362,6 +362,7 @@ static int stock_capture(struct scope_frame *f, atomic_val_t gen)
 		return rc;
 	}
 	f->triggered = trigd;
+	stock_fpga_caplog_mark('r', trig, end);
 	if (end >= STOCK_RING || trig >= STOCK_RING ||
 	    (end + STOCK_RING - trig) % STOCK_RING < (one < 0 ? 2 : 1) * (PAIRS - f->trig_idx)) {
 		LOG_DBG("scope_acq: ring trig 0x%04x end 0x%04x leaves too little after the trigger", trig, end);
