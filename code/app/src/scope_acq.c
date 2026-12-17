@@ -256,11 +256,10 @@ static atomic_t s_arm_tb = ATOMIC_INIT(-1);
  * consecutive frames agree per enabled channel on min and max (4 codes: extremes of 256 samples at
  * ~1-2 codes rms ADC noise). No mean: it moves with trigger phase on untriggered frames. */
 #define SETTLE_TOL_MINMAX 4
-/* Max wait per change: base + frames x worst_ms, or SETTLE_MAX_FRAMES captures once past the base (physical
- * settle: relays, offset DAC, AWG filter). The frame cap bounds slow timebases, where worst_ms is loose
- * (awto-2000#303). On expiry: publish the last frame, LOG_WRN. */
-#define SETTLE_MAX_BASE_MS   300
-#define SETTLE_MAX_FRAMES    4
+/* Physical settle after a change (relays, offset DAC, AWG filter): placeholder, awto-2000#303. A capture that
+ * starts this long after the change is settled by definition; faster frames are compared until one does.
+ * Worst case: this plus one capture, so slow timebases cost one frame, not several. */
+#define SETTLE_PHYS_MS 300
 
 struct chan_stats {
 	uint8_t min, max;
@@ -268,7 +267,7 @@ struct chan_stats {
 
 static uint32_t settle_max_ms(const struct acq_backend *be, uint8_t tb)
 {
-	return SETTLE_MAX_BASE_MS + SETTLE_MAX_FRAMES * be->worst_ms(tb);
+	return SETTLE_PHYS_MS + 2 * be->worst_ms(tb);   /* one capture may straddle SETTLE_PHYS_MS */
 }
 
 static void frame_stats(const struct scope_frame *f, const struct scope_cfg *cfg, struct chan_stats st[SCOPE_CHANNELS],
@@ -549,28 +548,21 @@ static void invert(uint8_t *s, size_t n)
 	}
 }
 
-/* Keep capturing (s_work, unpublished) until two consecutive frames agree; the frame in s_work
- * is the first. -EAGAIN if cancelled or the AWG changed under us (restart with the new settings). */
+/* Keep capturing (s_work, unpublished) until two consecutive frames agree or a capture starts SETTLE_PHYS_MS
+ * after the change (t0); s_work holds the first, started at 'start'. -EAGAIN if settings moved under us. */
 static int settle_frames(const struct acq_backend *be, const struct scope_cfg *cfg, atomic_val_t gen,
-			 uint32_t awg_g, int64_t t0)
+			 uint32_t awg_g, int64_t t0, int64_t start)
 {
 	struct chan_stats prev[SCOPE_CHANNELS], cur[SCOPE_CHANNELS];
 	bool use[SCOPE_CHANNELS];
-	const uint32_t limit = settle_max_ms(be, s_work.tb);
 	unsigned int frames = 1, delta = 0;
 
 	frame_stats(&s_work, cfg, prev, use);
-	while (true) {
-		int64_t el = k_uptime_get() - t0;
-
-		if (el > limit || (frames >= SETTLE_MAX_FRAMES && el > SETTLE_MAX_BASE_MS)) {
-			LOG_WRN("scope_acq: settle expired after %lld ms, %u frames (limit %u ms / %u frames, last delta %u codes)",
-				el, frames, limit, SETTLE_MAX_FRAMES, delta);
-			return 0;
-		}
+	while (start - t0 < SETTLE_PHYS_MS) {
 		if (awg_gen() != awg_g || scope_acq_cancelled(gen) || scope_cfg_gen() != s_afe_applied) {
 			return -EAGAIN;   /* settings moved under us: restart with them */
 		}
+		start = k_uptime_get();
 		int rc = be->capture(&s_work, gen);
 
 		if (rc) {
@@ -579,12 +571,13 @@ static int settle_frames(const struct acq_backend *be, const struct scope_cfg *c
 		frames++;
 		frame_stats(&s_work, cfg, cur, use);
 		if (stats_agree(prev, cur, use, &delta)) {
-			LOG_INF("scope_acq: settled in %lld ms, %u frames (tb %u)", k_uptime_get() - t0, frames,
-				s_work.tb);
-			return 0;
+			break;
 		}
 		memcpy(prev, cur, sizeof(prev));
 	}
+	LOG_INF("scope_acq: settled in %lld ms, %u frames (tb %u, %s)", k_uptime_get() - t0, frames, s_work.tb,
+		start - t0 >= SETTLE_PHYS_MS ? "after settle time" : "frames agree");
+	return 0;
 }
 
 static void acq_thread(void *a, void *b, void *c)
@@ -640,7 +633,7 @@ static void acq_thread(void *a, void *b, void *c)
 				k_uptime_get() - c1, c1 - c0, be->worst_ms(s_work.tb), rc);
 		}
 		if (settle && rc == 0) {
-			rc = settle_frames(be, &cfg, gen, awg_g, c0);
+			rc = settle_frames(be, &cfg, gen, awg_g, c0, c1);
 		}
 		if (rc == 0) {
 			s_cap_gen = s_afe_applied;
