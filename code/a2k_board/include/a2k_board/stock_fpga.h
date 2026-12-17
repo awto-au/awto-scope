@@ -50,7 +50,8 @@ int stock_fpga_offset_set(unsigned int ch, uint16_t code);
 struct stock_cap {
 	uint8_t  arm;       /* [c8][07] clock pre-divider */
 	uint32_t div;       /* REG 0f; rate = 500 MHz / (arm + 1) / (div + 1) */
-	uint8_t  band[3];   /* REG 03 trigger band; byte order sets the edge (awto-2000#237) */
+	uint8_t  band[3];   /* REG 03 trigger band (level - 10, level, level + 10), stock's rising order */
+	uint8_t  edge;      /* REG 02 [4:3]: 0 rising, 1 falling, 2 both (awto-2000#312 gap 5) */
 	uint16_t pre;       /* REG 06: enforced pre-trigger fill, pairs (awto-2000#290) */
 	uint16_t post;      /* REG 08: post-trigger count, pairs */
 	uint16_t off[2];    /* REG 0a / 0c offset DAC */

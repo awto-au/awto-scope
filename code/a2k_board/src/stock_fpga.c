@@ -286,11 +286,13 @@ bool stock_fpga_v07(void)
 #define REG0E_BOTH    0x0c   /* bit2 CH1 on, bit3 CH2 on: ring is CH1/CH2 byte pairs */
 #define REG02_TRIG_CH1     0x01
 #define REG02_TRIG_INHIBIT 0x02   /* awto-2000#314 */
+#define REG02_EDGE_SHIFT   3
+#define REG02_EDGE         (0x03 << REG02_EDGE_SHIFT)
 
 static uint8_t reg02_trig(uint32_t r02, const struct stock_cap *c)
 {
-	return (r02 & ~(REG02_TRIG_CH1 | REG02_TRIG_INHIBIT)) | (c->src ? 0 : REG02_TRIG_CH1) |
-	       (c->inhibit ? REG02_TRIG_INHIBIT : 0);
+	return (r02 & ~(REG02_TRIG_CH1 | REG02_TRIG_INHIBIT | REG02_EDGE)) | (c->src ? 0 : REG02_TRIG_CH1) |
+	       (c->inhibit ? REG02_TRIG_INHIBIT : 0) | ((c->edge << REG02_EDGE_SHIFT) & REG02_EDGE);
 }
 
 

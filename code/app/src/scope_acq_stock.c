@@ -27,8 +27,8 @@ LOG_MODULE_DECLARE(scope_acq);
 #define PRE_FOR(idx)  ((idx) + 8)
 #define POST_FOR(idx) ((PAIRS - (idx)) + 8)
 #define POST_MAX      POST_FOR(SCOPE_ACQ_TRIG_MIN)
-#define TRIG_MIN 10      /* band is level -10 .. +10 (rising) or +20 .. 0 (falling), 8-bit */
-#define TRIG_MAX 235
+#define TRIG_MIN 10      /* band is level -10 .. +10, 8-bit: clamp so it never wraps */
+#define TRIG_MAX 245
 
 struct rate {
 	uint8_t  arm;
@@ -124,13 +124,14 @@ static unsigned int vdiv_step(uint16_t mv)
 }
 
 static void build_cfg(struct stock_cap *c, const struct rate *r, const struct scope_frame *f, unsigned int trig_idx,
-		      const struct fpga_afe afe[2], bool fall)
+		      const struct fpga_afe afe[2])
 {
 	int l = CLAMP(f->level, TRIG_MIN, TRIG_MAX);
 
 	*c = (struct stock_cap){
 		.arm = r->arm, .div = r->div, .pre = PRE_FOR(trig_idx), .post = POST_FOR(trig_idx),
-		.band = { fall ? l + 20 : l - 10, fall ? l + 10 : l, fall ? l : l + 10 },
+		.band = { l - 10, l, l + 10 },
+		.edge = f->edge <= FPGA_EDGE_ANY ? f->edge : FPGA_EDGE_RISING,
 		.off = { s_zero[0][vdiv_step(afe[0].mv_per_div)], s_zero[1][vdiv_step(afe[1].mv_per_div)] },
 		.src = f->src, .inhibit = f->src_off,
 	};
@@ -157,7 +158,7 @@ static int roll_point(const struct scope_frame *f, const struct fpga_afe afe[2],
 	struct stock_cap c;
 	uint16_t trig, end;
 
-	build_cfg(&c, &roll_rate, f, SCOPE_ACQ_TRIG_INDEX, afe, false);
+	build_cfg(&c, &roll_rate, f, SCOPE_ACQ_TRIG_INDEX, afe);
 	int rc = stock_fpga_cap_config(&c);
 
 	rc = rc ?: stock_fpga_cap_arm(true);
@@ -218,7 +219,6 @@ static int stock_capture(struct scope_frame *f, atomic_val_t gen)
 	struct fpga_afe afe[2];
 	struct stock_cap c;
 	uint16_t trig = 0, end = 0;
-	static bool any_fall;   /* slope "both": alternate the REG 03 band polarity per capture */
 	const struct rate r = rate_for(f->tb);
 	/* poll at a quarter of the post-trigger fill, 1 ms .. one display refresh */
 	const int64_t poll_ms = CLAMP((int64_t)(POST_FOR(f->trig_idx) * r.ns / 4000000), 1, SCOPE_ACQ_POLL_MS);
@@ -232,10 +232,7 @@ static int stock_capture(struct scope_frame *f, atomic_val_t gen)
 		return stock_roll(f, afe, gen);
 	}
 	f->roll_primed = false;
-	if (f->edge == FPGA_EDGE_ANY) {
-		any_fall = !any_fall;
-	}
-	build_cfg(&c, &r, f, f->trig_idx, afe, f->edge == FPGA_EDGE_FALLING || (f->edge == FPGA_EDGE_ANY && any_fall));
+	build_cfg(&c, &r, f, f->trig_idx, afe);
 	int rc = stock_fpga_cap_config(&c);
 
 	rc = rc ?: stock_fpga_cap_arm(f->sweep == SCOPE_SWEEP_AUTO || f->force);
