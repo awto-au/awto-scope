@@ -3,7 +3,7 @@
 
   il_vpos_bench.py [--n N]     aw2 image loaded, AWG wired to CH1
 
-- Signal: AWG sine 250 MHz / 24 (24 samples per period: 96- and 240-sample windows hold whole periods), 1.6 Vpp, CH1 1 V/div, 100 ns/div (decim 0, 250 MS/s).
+- Signal: AWG sine 250 MHz / 24 (24 samples per period: 96- and 240-sample windows hold whole periods), 1.6 Vpp, CH1 1 V/div, 50 ns/div (decim 0, 250 MS/s; 100 ns/div is decim 1).
 - Per record: mean(odd) - mean(even) in ADC codes; raw shell capture vs the SCPI frame (balanced by the firmware).
 - Position: frame mean code at :CHAN1:OFFS 0 / +1 div / -1 div; the offset DAC moves the data by the code step.
 - Log: <repo>/tmp/logs/il_vpos_bench.log
@@ -72,6 +72,8 @@ def odd_minus_even(c):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--n", type=int, default=4)
+    ap.add_argument("--mm", action="store_true", help="MINMAX frame (1 ms/div) mean code before / after a decim 0 balance on the range")
+    ap.add_argument("--scale", type=float, default=1, help="CH1 V/div for --mm (use a range not used since the firmware booted)")
     ap.add_argument("--kill", action="store_true")
     a = ap.parse_args()
     if a.kill:
@@ -88,7 +90,28 @@ def main():
         if not pids:
             print("no running instances found")
         return 0
-    scpi(":SOUR:FUNC SIN", f":SOUR:FREQ {F_SIG}", ":SOUR:VOLT 1.6", ":OUTP ON", ":CHAN1:SCAL 1", ":TIM:SCAL 1e-7", ":CHAN1:OFFS 0", ":RUN")
+    if a.mm:
+        scpi(":SOUR:FUNC SIN", f":SOUR:FREQ {F_SIG}", ":SOUR:VOLT 1.6", ":OUTP ON", f":CHAN1:SCAL {a.scale:g}", ":CHAN1:OFFS 0", ":TIM:SCAL 1e-3", ":RUN")
+
+        def mm_mean(tag):
+            scpi(":TIM:SCAL 1e-3", ":RUN")
+            time.sleep(SETTLE_S)
+            m = [sum(f) / len(f) for f in (frame_codes() for _ in range(a.n)) if f]
+            log(f"MINMAX 1 ms/div {tag}: frame mean code {sum(m) / len(m):.2f} (n {len(m)}, min {min(m):.2f}, max {max(m):.2f})")
+
+        mm_mean("before a decim 0 capture on this range")
+        for rep in range(2):   # same range, state valid: correction off / on
+            for on in ("off", "on"):
+                run("uart_seq.py", f"fpga il {on}")
+                mm_mean(f"MCU correction {on}, round {rep}")
+        run("uart_seq.py", "fpga il on")
+        scpi(":TIM:SCAL 5e-8", ":RUN")
+        time.sleep(SETTLE_S)
+        log(f"decim 0 record: raw odd-even {odd_minus_even(raw_codes()[:240]):+.2f} codes")
+        mm_mean("after")
+        scpi(":OUTP OFF", ":RUN")
+        return 0
+    scpi(":SOUR:FUNC SIN", f":SOUR:FREQ {F_SIG}", ":SOUR:VOLT 1.6", ":OUTP ON", ":CHAN1:SCAL 1", ":TIM:SCAL 5e-8", ":CHAN1:OFFS 0", ":RUN")
     time.sleep(SETTLE_S)
     for i in range(a.n):
         raw, fr = raw_codes()[:240], frame_codes()

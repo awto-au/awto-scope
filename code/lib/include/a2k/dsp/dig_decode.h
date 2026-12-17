@@ -11,6 +11,12 @@
 void a2k_dig_render(const uint8_t *w, size_t n_bytes, unsigned trig_word, uint8_t *out, size_t ncols,
 		    unsigned trig_col, unsigned shift, uint8_t hi, uint8_t lo, uint8_t unknown);
 
+/* Same time axis as a2k_dig_render, but one (min, max) pair per window of 2 << shift samples: out[2j] = lowest, out[2j + 1] =
+ * highest level in the window, so a pulse shorter than a column still shows. ncols is the byte count (even); the window of
+ * pair j starts at sample (2j - trig_col) << shift. A window with no word in it gives (unknown, unknown). */
+void a2k_dig_render_mm(const uint8_t *w, size_t n_bytes, unsigned trig_word, uint8_t *out, size_t ncols,
+		       unsigned trig_col, unsigned shift, uint8_t hi, uint8_t lo, uint8_t unknown);
+
 /* Samples covered by words [0, n_bytes / 2). */
 uint32_t a2k_dig_samples(const uint8_t *w, size_t n_bytes);
 

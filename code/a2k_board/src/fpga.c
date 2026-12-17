@@ -62,6 +62,18 @@ void fpga_set_digital(bool on)
 	s_digital_wanted = on;
 }
 
+static bool s_il_off;
+
+void fpga_set_il(bool on)
+{
+	s_il_off = !on;
+}
+
+bool fpga_il_enabled(void)
+{
+	return !s_il_off;
+}
+
 bool fpga_digital_wanted(void)
 {
 	return s_digital_wanted;

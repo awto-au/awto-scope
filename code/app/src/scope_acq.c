@@ -480,11 +480,12 @@ static int aw2_capture(struct scope_frame *f, atomic_val_t gen)
 		trig.post = 2 * SCOPE_ACQ_DIG_POST_WORDS;
 		trig.minmax = false;
 	}
-	static struct il_state il;   /* slice B (odd ring bytes) follows slice A; offset balance is MCU-only */
+	static struct il_state il[10];   /* per range: slice B (odd ring bytes) follows slice A; offset balance is MCU-only */
 	struct fpga_afe afe;
 	uint8_t wp;
 
 	scope_acq_afe(0, &afe);
+	struct il_state *st = &il[CLAMP(a2k_cal_step(afe.mv_per_div), 0, 9)];
 	int rc = fpga_fast_set(FPGA_FAST_CH1, true);   /* both ADCs on CH1: aw2 pairs are one channel */
 
 	if (aw2_offset(afe.mv_per_div)) {
@@ -500,12 +501,28 @@ static int aw2_capture(struct scope_frame *f, atomic_val_t gen)
 		if (rc == 0 && dig) {   /* edge words -> one level per column, trigger word at the trigger column */
 			const uint8_t hi = (uint8_t)MIN(f->level + SCOPE_ACQ_HYST, 255), lo = (uint8_t)MAX(f->level - SCOPE_ACQ_HYST, 0);
 
-			a2k_dig_render(dig_ring, sizeof(dig_ring), (FPGA_CAPTURE_DEPTH - trig.post - 2) / 2, f->s, sizeof(f->s),
-				       SCOPE_ACQ_TRIG_INDEX, f->decim, hi, lo, A2K_ZERO_CODE);
+			const unsigned tw = (FPGA_CAPTURE_DEPTH - trig.post - 2) / 2;
+
+			if (f->decim >= 1) {   /* (min, max) per column pair: short pulses stay visible */
+				a2k_dig_render_mm(dig_ring, sizeof(dig_ring), tw, f->s, sizeof(f->s), SCOPE_ACQ_TRIG_INDEX, f->decim,
+						  hi, lo, A2K_ZERO_CODE);
+				minmax_order(f->s, sizeof(f->s));
+			} else {
+				a2k_dig_render(dig_ring, sizeof(dig_ring), tw, f->s, sizeof(f->s), SCOPE_ACQ_TRIG_INDEX, f->decim, hi, lo,
+					       A2K_ZERO_CODE);
+			}
 		} else if (rc == 0 && trig.minmax) {
 			minmax_order(f->s, sizeof(f->s));
-		} else if (rc == 0 && trig.decim == 0) {   /* decim > 0 SAMPLE repeats slice A */
-			il_balance_apply(f->s, sizeof(f->s), oldest, 1, &il, 0);
+			/* B's offset from the last decim 0 record of this range; which slice made an extreme is unknown: half of it */
+			if (st->valid && fpga_il_enabled()) {
+				const int32_t h = st->bal / 2;
+
+				for (size_t i = 0; i < sizeof(f->s); i++) {
+					f->s[i] = (uint8_t)CLAMP((((int32_t)f->s[i] << IL_FRAC_BITS) + h + (1 << (IL_FRAC_BITS - 1))) >> IL_FRAC_BITS, 0, 255);
+				}
+			}
+		} else if (rc == 0 && trig.decim == 0 && fpga_il_enabled()) {   /* decim > 0 SAMPLE repeats slice A, the reference: nothing to correct */
+			il_balance_apply(f->s, sizeof(f->s), oldest, 1, st, 0);
 		}
 	}
 	f->mv_per_div = afe.mv_per_div;

@@ -74,6 +74,9 @@ bool             fpga_has_minmax(void);
 bool             fpga_has_digital(void);
 /* Digital mode requested by the user (shell `fpga dig on|off`); the scope backend follows it when the image has it. */
 void             fpga_set_digital(bool on);
+/* MCU even/odd offset correction of aw2 captures (default on; shell `fpga il on|off`, for A/B benches). */
+void             fpga_set_il(bool on);
+bool             fpga_il_enabled(void);
 bool             fpga_digital_wanted(void);
 /* FPGA_REG_DECIM byte for *t. */
 static inline uint8_t fpga_decim_byte(const struct fpga_trigger *t)

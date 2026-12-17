@@ -205,3 +205,11 @@ chip-ID, pin-status and the JTAG hooks; none of it is in `aw2_gateware` yet.
   Fill hold-off counts words: a flat signal fills the 128-word ring in 128 x 131 us at most.
 - Not carried over from `rtl/capture/dig_enc.py`: LIT windows and the 16-bit-count RUN word (18 bits); the one 16-bit word format needs no window logic at 2 samples per clock.
   Compression is below the 18-bit RUN/LIT scheme (a transition inside a run costs two words, 4 B).
+
+### Digital mode follow-ups (awto-2000#316)
+
+- 18-bit RUN/LIT (`capture/dig_enc.py` v2) at 2 samples/clock was not ported: the 1-wide encoder alone is 71 LUT4 + 16 CCU2D + 78 FF in yosys (own comparators, 18-bit output and trigger-offset registers included),
+  a 2-wide port plus the 18-bit packing into the 16-bit ring needs several times the 66 free slices of image version 4; the 16-bit run words stay.
+- Frames at decim >= 1 render one (min, max) pair per window of 2 << decim samples (`a2k_dig_render_mm`), ordered along the waveform like MINMAX frames.
+- MCU offset for MINMAX frames (decim >= 2): half of the last decim-0 balance of the same range is added to every byte (an extreme may come from either slice); SAMPLE frames repeat slice A, the reference.
+  Shell `fpga il on|off` switches the MCU correction for A/B benches.

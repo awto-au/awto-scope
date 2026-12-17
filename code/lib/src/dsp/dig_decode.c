@@ -42,3 +42,45 @@ void a2k_dig_render(const uint8_t *w, size_t n_bytes, unsigned trig_word, uint8_
 		out[j] = bit ? hi : lo;
 	}
 }
+
+void a2k_dig_render_mm(const uint8_t *w, size_t n_bytes, unsigned trig_word, uint8_t *out, size_t ncols,
+		       unsigned trig_col, unsigned shift, uint8_t hi, uint8_t lo, uint8_t unknown)
+{
+	const size_t nw = n_bytes / 2;
+	int32_t pos = 0;   /* sample index of word k's first sample, from the trigger sample */
+
+	for (size_t k = 0; k < nw && k < trig_word; k++) {
+		pos -= (int32_t)word_samples(&w[2 * k]);
+	}
+	size_t k = 0;
+
+	for (size_t j = 0; j + 1 < ncols; j += 2) {
+		const int32_t s0 = (int32_t)(((int32_t)j - (int32_t)trig_col) * (1 << shift));
+		const int32_t s1 = s0 + (2 << shift);
+		unsigned seen = 0;   /* bit 0: a low sample seen, bit 1: a high one */
+
+		while (k < nw && s0 >= pos + (int32_t)word_samples(&w[2 * k])) {
+			pos += (int32_t)word_samples(&w[2 * k]);
+			k++;
+		}
+		int32_t p = pos;
+
+		for (size_t i = k; i < nw && p < s1; i++) {
+			const int32_t len = (int32_t)word_samples(&w[2 * i]);
+			const int32_t from = s0 > p ? s0 : p, to = s1 < p + len ? s1 : p + len;
+
+			if (to > from) {
+				const unsigned a = (w[2 * i + 1] >> 6) & 1u, b = (w[2 * i + 1] >> 7) & 1u;
+
+				if (to - from >= 2) {
+					seen |= 1u << a | 1u << b;
+				} else {
+					seen |= 1u << (((from - p) & 1) ? b : a);
+				}
+			}
+			p += len;
+		}
+		out[j] = seen ? (seen & 1 ? lo : hi) : unknown;
+		out[j + 1] = seen ? (seen & 2 ? hi : lo) : unknown;
+	}
+}

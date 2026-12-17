@@ -142,6 +142,15 @@ static int cmd_dig(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+/* fpga il <on|off>: MCU even/odd offset correction of the scope backend's aw2 captures */
+static int cmd_il(const struct shell *sh, size_t argc, char **argv)
+{
+	ARG_UNUSED(argc);
+	fpga_set_il(!strcmp(argv[1], "on"));
+	shell_print(sh, "fpga il: %s", fpga_il_enabled() ? "on" : "off");
+	return 0;
+}
+
 /* fpga capture [level hex] [n dec] [force] [decim dec] [mm|dig]: dig = n words after the trigger word (1..120), run-length words. rising edge, hysteresis 8, n/2 post-trigger
  * samples. decim = log2: sample period 4 ns << decim; mm = MINMAX pairs (min, max), unordered. */
 static int cmd_capture(const struct shell *sh, size_t argc, char **argv)
@@ -378,6 +387,7 @@ SHELL_SUBCMD_ADD((fpga), ident, NULL, "Stock design ident register (REG 0x05)", 
 SHELL_SUBCMD_ADD((fpga), read, NULL, "read <addr hex> [n dec]", cmd_read, 2, 1);
 SHELL_SUBCMD_ADD((fpga), write, NULL, "write <addr hex> <byte hex>...", cmd_write, 3, 15);
 SHELL_SUBCMD_ADD((fpga), capture, NULL, "capture [level hex] [n dec] [force] [decim dec] [mm|dig]: arm, wait, print window; decim = log2", cmd_capture, 1, 5);
+SHELL_SUBCMD_ADD((fpga), il, NULL, "il <on|off>: MCU even/odd offset correction of scope captures", cmd_il, 2, 0);
 SHELL_SUBCMD_ADD((fpga), dig, NULL, "dig <on|off>: scope backend captures digital run-length words (image >= 4)", cmd_dig, 2, 0);
 SHELL_SUBCMD_ADD((fpga), offset, NULL, "offset <1|2> <hex word>: front-end offset PWM, 8000 = 50 %", cmd_offset, 3, 0);
 SHELL_SUBCMD_ADD((fpga), awg, NULL, "awg <sine|square|ramp|tri|off> [hz] [peak_mV] [off_mV] [raw] [mute0] [p61=0..3]", cmd_awg, 2, 6);

@@ -43,6 +43,19 @@ int main(void)
 	a2k_dig_render(w, 10, 1, out, 8, 2, 1, 200, 50, 128);
 	CHECK(out[2] == 50 && out[3] == 200 && out[4] == 200 && out[5] == 200 && out[6] == 50 && out[7] == 128,
 	      "shift 1: %u %u %u %u %u %u", out[2], out[3], out[4], out[5], out[6], out[7]);
+	/* min/max: a 1-clock pulse (word 1: a=0, b=1 is a single high sample) inside wide low runs shows at any shift */
+	put(w, 0, 0, 100);
+	put(w, 1, 2, 1);
+	put(w, 2, 0, 100);
+	memset(out, 0, sizeof(out));
+	a2k_dig_render_mm(w, 6, 1, out, 40, 20, 4, 200, 50, 128);   /* pair j window = 32 samples from (2j - 20) * 16 */
+	int nhi = 0;
+
+	for (int j = 0; j < 40; j += 2) {
+		nhi += out[j + 1] == 200;
+	}
+	CHECK(nhi == 1 && out[20] == 50 && out[21] == 200, "narrow pulse: %d windows high, pair 10 = %u %u", nhi, out[20], out[21]);
+	CHECK(out[0] == 128 && out[1] == 128, "before the words");
 	printf("test_dig_decode: %s\n", s_fail ? "FAIL" : "PASS");
 	return s_fail != 0;
 }
