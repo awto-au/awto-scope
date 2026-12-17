@@ -213,6 +213,9 @@ int stock_fpga_ident(uint8_t id[8])
 	return rc;
 }
 
+/* Stock waits 10 ms after the REG02 b6 clear; -10 % = 9 ms (#312 gap 7). */
+#define AWG_OFF_WAIT_MS 9
+
 int stock_fpga_awg_present(void)
 {
 	uint8_t st = 0xFF;
@@ -224,6 +227,9 @@ int stock_fpga_awg_present(void)
 	const uint8_t off = r02 & ~BIT(6);
 	int rc = sfpga_write(0x02, &off, 1);
 
+	if (rc == 0) {
+		k_msleep(AWG_OFF_WAIT_MS);
+	}
 	rc = rc ?: sfpga_status(&st);
 
 	k_mutex_unlock(&sfpga_lock);
@@ -364,7 +370,7 @@ int stock_fpga_cap_arm(bool auto_sweep)
 	return rc;
 }
 
-int stock_fpga_cap_poll(uint16_t *trig, uint16_t *end)
+int stock_fpga_cap_poll(uint16_t *trig, uint16_t *end, bool *trigd)
 {
 	uint8_t st;
 
@@ -376,6 +382,7 @@ int stock_fpga_cap_poll(uint16_t *trig, uint16_t *end)
 	} else if (rc == 0 && !(st & ST_DONE)) {
 		rc = -EAGAIN;
 	}
+	*trigd = rc == 0 && (st & ST_TRIGD);
 	rc = rc ?: sfpga_read(0x01, 2);
 	*trig = (sfpga_rx[0] | (sfpga_rx[1] << 8)) * 2;
 	rc = rc ?: sfpga_read(0x03, 2);
@@ -434,10 +441,9 @@ int stock_fpga_awg_set(const struct stock_awg *a)
 	const bool table = a->on && a->load_table && a->sample;
 	uint32_t r02 = 0;
 
+	k_mutex_lock(&sfpga_lock, K_FOREVER);
 	stock_fpga_shadow(0x02, &r02);
 	const uint8_t en = a->on ? (r02 | 0x40) : (r02 & ~0x40u);
-
-	k_mutex_lock(&sfpga_lock, K_FOREVER);
 	int rc = sfpga_write(0x1c, table ? mute : amp_le, 2);
 
 	rc = rc ?: sfpga_write(0x1e, off_le, 2);

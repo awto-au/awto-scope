@@ -138,11 +138,11 @@ static void build_cfg(struct stock_cap *c, const struct rate *r, const struct sc
 }
 
 /* Wait for the armed capture; -EAGAIN on cancel. Normal / single wait for a real trigger. */
-static int wait_done(uint16_t *trig, uint16_t *end, int64_t poll_ms, atomic_val_t gen)
+static int wait_done(uint16_t *trig, uint16_t *end, bool *trigd, int64_t poll_ms, atomic_val_t gen)
 {
 	int rc;
 
-	while ((rc = stock_fpga_cap_poll(trig, end)) == -EAGAIN) {
+	while ((rc = stock_fpga_cap_poll(trig, end, trigd)) == -EAGAIN) {
 		if (scope_acq_cancelled(gen)) {
 			return -EAGAIN;
 		}
@@ -157,12 +157,13 @@ static int roll_point(const struct scope_frame *f, const struct fpga_afe afe[2],
 {
 	struct stock_cap c;
 	uint16_t trig, end;
+	bool trigd;
 
 	build_cfg(&c, &roll_rate, f, SCOPE_ACQ_TRIG_INDEX, afe);
 	int rc = stock_fpga_cap_config(&c);
 
 	rc = rc ?: stock_fpga_cap_arm(true);
-	rc = rc ?: wait_done(&trig, &end, 1, gen);
+	rc = rc ?: wait_done(&trig, &end, &trigd, 1, gen);
 	return rc ?: stock_fpga_cap_read(trig, a, b, 1);
 }
 
@@ -219,6 +220,7 @@ static int stock_capture(struct scope_frame *f, atomic_val_t gen)
 	struct fpga_afe afe[2];
 	struct stock_cap c;
 	uint16_t trig = 0, end = 0;
+	bool trigd = false;
 	const struct rate r = rate_for(f->tb);
 	/* poll at a quarter of the post-trigger fill, 1 ms .. one display refresh */
 	const int64_t poll_ms = CLAMP((int64_t)(POST_FOR(f->trig_idx) * r.ns / 4000000), 1, SCOPE_ACQ_POLL_MS);
@@ -236,10 +238,11 @@ static int stock_capture(struct scope_frame *f, atomic_val_t gen)
 	int rc = stock_fpga_cap_config(&c);
 
 	rc = rc ?: stock_fpga_cap_arm(f->sweep == SCOPE_SWEEP_AUTO || f->force);
-	rc = rc ?: wait_done(&trig, &end, poll_ms, gen);
+	rc = rc ?: wait_done(&trig, &end, &trigd, poll_ms, gen);
 	if (rc) {
 		return rc;
 	}
+	f->triggered = trigd;
 	if (end >= STOCK_RING || trig >= STOCK_RING ||
 	    (end + STOCK_RING - trig) % STOCK_RING < 2 * (PAIRS - f->trig_idx)) {
 		LOG_DBG("scope_acq: ring trig 0x%04x end 0x%04x leaves too little after the trigger", trig, end);

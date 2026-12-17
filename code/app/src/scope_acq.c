@@ -529,6 +529,7 @@ static void acq_thread(void *a, void *b, void *c)
 		s_work.src = cfg.trig_src;
 		s_work.src_off = !cfg.ch[cfg.trig_src ? 1 : 0].on;
 		s_work.force = atomic_get(&s_force) != 0;
+		s_work.triggered = s_work.sweep != SCOPE_SWEEP_AUTO;   /* the stock backend reads STATUS b0 */
 		s_work.roll = be == &acq_stock && s_work.tb >= A2K_TB_ROLL_FIRST;
 		s_work.trig_idx = trig_index(be, s_work.tb, cfg.hpos);
 		s_work.decim = (uint8_t)MAX(a2k_tb_decim(a2k_tb_ns[s_work.tb], FPGA_CAPTURE_DEPTH), 0);
@@ -583,7 +584,7 @@ static void acq_thread(void *a, void *b, void *c)
 			}
 		}
 		k_mutex_unlock(&s_lock);
-		if (!s_work.roll && s_work.sweep != SCOPE_SWEEP_AUTO) {
+		if (!s_work.roll && s_work.triggered) {
 			atomic_set(&s_state, SCOPE_ST_TRIGD);
 		}
 		if (s_work.sweep == SCOPE_SWEEP_SINGLE && !s_work.roll) {

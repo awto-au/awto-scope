@@ -26,6 +26,7 @@ struct scope_frame {
 	uint8_t  sweep;                        /* enum scope_sweep used */
 	uint8_t  src;                          /* trigger source channel used */
 	bool     roll;                         /* roll mode: s[] is a scrolling history, newest last */
+	bool     triggered;                    /* a trigger event ended the capture (V07 STATUS b0); AUTO timeout = false */
 	bool     force;                        /* forced trigger requested for this capture */
 	bool     src_off;                      /* trigger source channel is off: no triggering */
 	bool     roll_primed;                  /* backend state: s[] already holds roll history */

@@ -19,6 +19,7 @@
 BUILD_ASSERT(MAX_RX >= 2 * 256, "capture burst must fit");
 #define AWG_PTS    512      /* stock fw_awg_build_table: 512 x BE int16, negated */
 
+#define ST_TRIGD   BIT(0)   /* REG 00: 1 = a trigger event ended the capture (not the AUTO timeout) */
 #define ST_DONE    BIT(1)   /* REG 00: 1 = capture done / data ready; 0xFF = no answer */
 
 #define RELAY_MS   STOCK_FPGA_RELAY_MS
