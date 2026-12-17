@@ -194,6 +194,45 @@ static int cmd_status(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+/* stock autotime <r17> <gap_us> [limit_ms]: write REG17 (re-arm), poll status every gap_us until done;
+ * times the AUTO timeout and tests whether it counts polls (awto-2000#290, #312). */
+static int cmd_autotime(const struct shell *sh, size_t argc, char **argv)
+{
+	diag_log_show();
+	uint32_t r17, gap_us, limit_ms = 2000;
+
+	if (!arg_hex(sh, argv[1], 0xFF, &r17) || !arg_num(sh, argv[2], 1000000, &gap_us) ||
+	    (argc > 3 && !arg_num(sh, argv[3], 60000, &limit_ms))) {
+		return -EINVAL;
+	}
+	const uint8_t v = r17;
+	uint32_t polls = 0;
+	uint8_t st = 0;
+
+	k_mutex_lock(&sfpga_lock, K_FOREVER);
+	int rc = sfpga_write(0x17, &v, 1);
+	const uint32_t c0 = k_cycle_get_32();
+
+	k_mutex_unlock(&sfpga_lock);
+	while (rc == 0) {
+		k_mutex_lock(&sfpga_lock, K_FOREVER);
+		rc = sfpga_status(&st);
+		k_mutex_unlock(&sfpga_lock);
+		polls++;
+		if (rc || (st != 0xff && (st & ST_DONE)) ||
+		    k_cyc_to_us_floor32(k_cycle_get_32() - c0) / 1000 > limit_ms) {
+			break;
+		}
+		if (gap_us) {
+			k_busy_wait(gap_us);
+		}
+	}
+	OUT(sh, "autotime: 17=%02x gap %u us: %s after %u us, %u polls, status 0x%02x rc %d", v, gap_us,
+	    (st != 0xff && (st & ST_DONE)) ? "done" : "NOT done", k_cyc_to_us_floor32(k_cycle_get_32() - c0),
+	    polls, st, rc);
+	return rc;
+}
+
 /* stock burst <addr> <n> [8] [x]: ring read, 6-byte header (read_samples_full) or 8 (live view);
  * x = print all n bytes (host parsers), not just the first 64 */
 static int cmd_burst(const struct shell *sh, size_t argc, char **argv)
@@ -358,6 +397,7 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sub_stock,
 	SHELL_CMD_ARG(ctl, NULL, "ctl <b1 hex> <b2 hex>: [c8][b1][b2] (arm = 07 <tbl>)", cmd_ctl, 3, 0),
 	SHELL_CMD_ARG(afe, NULL, "afe <1|2> <cfg hex>: relay double-write", cmd_afe, 3, 0),
 	SHELL_CMD_ARG(status, NULL, "status [count dec] [ms dec]", cmd_status, 1, 2),
+	SHELL_CMD_ARG(autotime, NULL, "autotime <r17 hex> <gap us> [limit ms]: re-arm, time to done", cmd_autotime, 3, 1),
 	SHELL_CMD_ARG(burst, NULL, "burst <addr hex> <n dec> [8] [x]: ring read; x = all bytes", cmd_burst, 3, 2),
 	SHELL_CMD_ARG(cap, NULL, "cap [div dec] [tbl hex] [n dec]: set rate, arm, wait, read", cmd_cap, 1, 3),
 	SHELL_CMD_ARG(awgsine, NULL, "awgsine [amp hex] [hz dec]: REG1c amp (6665 = 2.0 V peak x 1/cal; ~2.21 V on a unit with cal 0.905), REG1e 0 V, REG18 freq (1000), sine, on", cmd_awgsine, 1, 2),
