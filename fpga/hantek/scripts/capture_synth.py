@@ -35,6 +35,9 @@ def blocks():
         e = rice_enc.RiceEnc(K)
         yield f"rice_enc_k{K}", verilog.convert(e, name=f"rice_enc_k{K}", ports=[
             e.x, e.stb, e.force_raw, e.code, e.code_len, e.code_stb])
+    import dig_enc
+    g = dig_enc.DigEnc()
+    yield "dig_enc", verilog.convert(g, name="dig_enc", ports=[g.x, g.stb, g.lo, g.hi, g.word, g.word_stb])
     p = rice_enc.BitPack()
     yield "bitpack", verilog.convert(p, name="bitpack", ports=[
         p.code, p.code_len, p.code_stb, p.flush, p.word, p.word_stb])
