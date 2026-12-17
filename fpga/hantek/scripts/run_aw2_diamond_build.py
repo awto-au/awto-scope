@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build the aw2 gateware with Diamond (headless): emit Verilog, generate LPF, run diamondc.
 
-  run_aw2_diamond_build.py [--out DIR] [--iomap V07.iomap.tsv] [--bus-from-pll 0|1]
+  run_aw2_diamond_build.py [--out DIR] [--iomap V07.iomap.tsv] [--bus-from-pll 0|1] [--par-cost N]
 
 Stall guard: kill on 60 s without output. Log: --log (default <repo>/tmp/logs/aw2_diamond_build.log).
 """
@@ -36,6 +36,7 @@ def main() -> int:
     ap.add_argument("--log", default=str(ROOT / "tmp" / "logs" / "aw2_diamond_build.log"))
     ap.add_argument("--iomap", help="V07 iomap: check pins while generating the LPF")
     ap.add_argument("--bus-from-pll", default="1", choices=["0", "1"])
+    ap.add_argument("--par-cost", help="PAR cost table (placement seed); default: AW2_PAR_COST env, else Diamond default")
     a = ap.parse_args()
 
     out = Path(a.out)
@@ -51,6 +52,8 @@ def main() -> int:
 
     bindir = f"{a.diamond}/bin/lin64"
     env = dict(os.environ, AW2_OUT=str(out), bindir=bindir, AW2_BUS_FROM_PLL=a.bus_from_pll)
+    if a.par_cost:
+        env["AW2_PAR_COST"] = a.par_cost
     cmd = f"source {bindir}/diamond_env && exec diamondc {DIA / 'build.tcl'}"
     p = subprocess.Popen(["bash", "-c", cmd], cwd=out, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     start = last = time.time()

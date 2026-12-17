@@ -380,9 +380,10 @@ static int arm(const struct fpga_trigger *t)
 {
 	const uint8_t tcfg[] = { t->edge, t->level, t->hyst };
 	const uint8_t go = 1;
+	const uint8_t decim = fpga_decim_byte(t);
 	int rc = fpga_write(FPGA_REG_TEDGE, tcfg, sizeof(tcfg));
 
-	rc = rc ?: fpga_write(FPGA_REG_DECIM, &t->decim, 1);
+	rc = rc ?: fpga_write(FPGA_REG_DECIM, &decim, 1);
 	rc = rc ?: fpga_write(FPGA_REG_POSTDLY, &t->post, 1);
 	return rc ?: fpga_write(FPGA_REG_CTRL, &go, 1);
 }
@@ -407,11 +408,28 @@ static int capture(const struct fpga_trigger *t, atomic_val_t gen, uint8_t *wp)
 	return rc;
 }
 
+/* MINMAX ring: (min, max) per window. Order each pair so the line from the previous pair's last value is shortest. */
+static void minmax_order(uint8_t *s, size_t n)
+{
+	int prev = (s[0] + s[1]) / 2;
+
+	for (size_t i = 0; i + 1 < n; i += 2) {
+		if (abs(prev - s[i]) > abs(prev - s[i + 1])) {
+			uint8_t t = s[i];
+
+			s[i] = s[i + 1];
+			s[i + 1] = t;
+		}
+		prev = s[i + 1];
+	}
+}
+
 static int aw2_capture(struct scope_frame *f, atomic_val_t gen)
 {
 	struct fpga_trigger trig = {
 		.edge = f->edge, .level = f->level, .hyst = SCOPE_ACQ_HYST,
 		.post = FPGA_CAPTURE_DEPTH - 2 - SCOPE_ACQ_TRIG_INDEX, .decim = f->decim,
+		.minmax = f->decim >= SCOPE_ACQ_MINMAX_DECIM && fpga_has_minmax(),
 	};
 	struct fpga_afe afe;
 	uint8_t wp;
@@ -423,6 +441,9 @@ static int aw2_capture(struct scope_frame *f, atomic_val_t gen)
 		uint16_t oldest = (wp + trig.post + 2) & (FPGA_CAPTURE_DEPTH - 1);
 
 		rc = fpga_read(FPGA_CAPTURE_BASE + oldest, f->s, sizeof(f->s));
+		if (rc == 0 && trig.minmax) {
+			minmax_order(f->s, sizeof(f->s));
+		}
 	}
 	f->mv_per_div = afe.mv_per_div;
 	f->mv_per_div2 = 0;

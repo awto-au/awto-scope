@@ -14,13 +14,15 @@
 #define FPGA_REG_CTRL       0x1C01u   /* any write arms a capture */
 #define FPGA_REG_WPTRIG     0x1C04u   /* ring index of the trigger sample */
 #define FPGA_REG_TEDGE      0x1C10u   /* FPGA_EDGE_*; TLEVEL and THYST follow at +1, +2 */
-#define FPGA_REG_DECIM      0x1C14u   /* [3:0] log2 decimation: 250 MSa/s >> n */
+#define FPGA_REG_DECIM      0x1C14u   /* [3:0] log2 decimation: 250 MSa/s >> n; [4] MINMAX (image version >= 2) */
+#define FPGA_DECIM_MINMAX   BIT(4)    /* ring holds (min, max) per window of 2^n clocks instead of subsampled A */
 #define FPGA_REG_POSTDLY    0x1C18u   /* samples captured after the trigger */
 #define FPGA_REG_FORCE      0x1C08u   /* bit0: forced trigger, fires once the ring is full (EFB image) */
 #define FPGA_REG_AWG_CTRL   0x1E20u   /* [0] run, [2:1] wave, [3] pin 60 level (EFB image) */
 #define FPGA_REG_AWG_FREQ   0x1E24u   /* 4 bytes LE, f = word * 125 MHz / 2^32 */
 #define FPGA_REG_AWG_AMP    0x1E28u   /* 2 bytes LE, stock REG1c scale; bits [14:11] used: gain = word / 0x8000, max 15/16 */
 #define FPGA_REG_AWG_OFF    0x1E2Au   /* 2 bytes LE, stock REG1e scale: 0x7FFF = 0 V; bits [15:4] used */
+#define FPGA_REG_VER        0x1F08u   /* image version byte: 2 = MINMAX decimation */
 #define FPGA_REG_MEASOFF    0x1F04u   /* interleave-cal measured B-slice offset */
 #define FPGA_REG_PWM1       0x1D10u   /* CH1 offset PWM word, 2 bytes LE, pad 3; CH2 at +2, pad 2 */
 #define FPGA_REG_FAST       0x1D20u   /* bit0 FAST CH1, bit1 FAST CH2, bit2 drive the CH2 offset pad (EFB image) */
@@ -57,12 +59,20 @@ struct fpga_trigger {
 	uint8_t post;
 	uint8_t decim;   /* log2; 0 = 250 MSa/s */
 	bool    force;   /* trigger without an edge once the ring has filled (EFB image only) */
+	bool    minmax;  /* decim >= 1: (min, max) pairs; needs fpga_has_minmax() */
 };
 
 int              fpga_init(void);
 const a2k_drv_t *fpga_status(void);
 /* true after loading the AW2G (EFB) image: reads use the SDBRE marker framing; false = V07/fabric. */
 void             fpga_set_efb_framing(bool efb);
+/* Loaded image implements FPGA_DECIM_MINMAX (version byte read at probe). */
+bool             fpga_has_minmax(void);
+/* FPGA_REG_DECIM byte for *t. */
+static inline uint8_t fpga_decim_byte(const struct fpga_trigger *t)
+{
+	return t->decim | (t->minmax ? FPGA_DECIM_MINMAX : 0);
+}
 int              fpga_read(uint16_t addr, uint8_t *buf, size_t n);
 int              fpga_write(uint16_t addr, const uint8_t *buf, size_t n);
 /* Set the trigger, arm, wait for the freeze; *wp_trig = ring index of the trigger sample. */

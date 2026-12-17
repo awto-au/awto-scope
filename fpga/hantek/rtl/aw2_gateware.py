@@ -4,7 +4,7 @@
 Integrates the redesign spine into one synthesizable module and drives the whole
 flow over SPI-v2:
 
-    ADC pair (A, B) → interleave-cal → clamp → decimate → capture core (trigger+freeze)
+    ADC pair (A, B) → interleave-cal → clamp → decimate (SAMPLE / MINMAX) → capture core (trigger+freeze)
                                                           ↕ SPI-v2 register bridge
     STM32:  config trigger → arm → poll status → read wp_trig → read window
 
@@ -41,7 +41,7 @@ P_CMD, P_AHI, P_ALO, P_DATA = range(4)
 R_STATUS, R_CTRL   = 0x1C00, 0x1C01
 R_WPTRIG           = 0x1C04
 R_TEDGE, R_TLEVEL, R_THYST = 0x1C10, 0x1C11, 0x1C12
-R_DECIM            = 0x1C14           # [3:0] log2 decimation
+R_DECIM            = 0x1C14           # [3:0] log2 decimation, [4] MINMAX (min/max pair per window), see decimate.py
 R_POSTDLY          = 0x1C18
 R_MEASOFF          = 0x1F04
 R_AFE1, R_AFE2     = 0x1D00, 0x1D01   # CH1/CH2 front-end byte -> U7/U1 74HC595
@@ -145,11 +145,11 @@ class Aw2Gateware(Elaboratable):
         r_level = Signal(8, init=128)
         r_hyst  = Signal(8, init=4)
         r_post  = Signal(8, init=30)
-        r_decim = Signal(4)
+        r_decim = Signal(5)
         arm_tgl = Signal()
         m.d.comb += [cap.trig_edge.eq(r_edge), cap.trig_level.eq(r_level),
                      cap.trig_hyst.eq(r_hyst), cap.post_delay.eq(r_post),
-                     dec.log2.eq(r_decim)]
+                     dec.log2.eq(r_decim[:4]), dec.minmax.eq(r_decim[4])]
 
         # config-domain toggle -> 2-flop sync -> one-cycle pulse in sync
         def toggle_pulse(tgl):
@@ -279,7 +279,7 @@ class Aw2Gateware(Elaboratable):
             r = [(R_STATUS, Cat(cap.armed, cap.triggered, cap.frozen)), (R_WPTRIG, cap.wp_trig),
                  (R_MEASOFF, ical.meas_offset[:8]), (0x1FFF, 0xA5)]
             if bm:
-                r += [(R_DBG_WR, cap.wr_dbg[:8]), (R_VER, 0x01), (R_PLL, pll_s)]
+                r += [(R_DBG_WR, cap.wr_dbg[:8]), (R_VER, 0x02), (R_PLL, pll_s)]
                 r += [(R_IDENT + i, ch) for i, ch in enumerate(IDENT)]
                 m.d.comb += sh_r.addr.eq(a[:10])
                 m.d[frmd] += use_shadow.eq(a[10:] == 0x07)
@@ -554,6 +554,12 @@ def simulate_byte():
         res["force"] = (await frame(ctx, CMD_READ, 0x1C00, reads=1))[0]
         # a word lost at the freeze keeps its old level (60/200)
         res["ring"] = await frame(ctx, CMD_READ, 0x0000, reads=256)
+        # MINMAX (0x1C14 bit 4), n = 2: ring filled through the min/max path (B is offset-corrected to A, so min == max)
+        await frame(ctx, CMD_WRITE, 0x1C14, data=[0x12])
+        await frame(ctx, CMD_WRITE, 0x1C01, data=[1])
+        await bus_tick(ctx, 700)
+        res["mmst"] = (await frame(ctx, CMD_READ, 0x1C00, reads=1))[0]
+        res["mmring"] = await frame(ctx, CMD_READ, 0x0000, reads=256)
         # debug: ring pair write address low byte reads back
         res["dbg"] = (True, [], await frame(ctx, CMD_READ, 0x1F28, reads=1))
         res["ident"] = await frame(ctx, CMD_READ, 0x1F08, reads=2) + await frame(ctx, CMD_READ, 0x1F10, reads=4)
@@ -601,16 +607,19 @@ def simulate_byte():
     ok_force = bool(res.get("force", 0) & 0b100) and len(res.get("ring", [])) == 256 and 80 < min(res["ring"]) and max(res["ring"]) < 100
     dbg = res.get("dbg", (False, [], []))
     ok_dbg = dbg[0] and len(dbg[2]) == 1
-    ok_id = res.get("ident") == [0x01, 0x01, *b"AW2G"]
+    mm = res.get("mmring", [])
+    ok_mm = bool(res.get("mmst", 0) & 0b100) and len(mm) == 256 and set(mm) == {90}
+    ok_id = res.get("ident") == [0x01, 0x02, *b"AW2G"]
     ok_afe = (res.get("afe_def") == 0x81 and res.get("afe_div") == [3] and res.get("afe_div0") == [AFE_DIV_INIT] and res.get("afe_cfg") == 0xF3
               and res.get("afe_raw") == 0xA5)
     for name, ok, info in (("capture", ok_cap, [c[1:] for c in caps]), ("pwm/fast", ok_pwm, (res.get("pwm"), res.get("fast"))),
                            ("ver/pll/ident", ok_id, res.get("ident")), ("afe", ok_afe, (res.get("afe_def"), res.get("afe_div"), res.get("afe_cfg"), res.get("afe_raw")))):
         print(f"  byte frontend {name:<14}: {info}  {'PASS' if ok else 'FAIL'}")
     for name, ok, info in (("awg", ok_awg, (awg, st, ofs, a0, res.get("awg_rb"), res.get("awg_off"))),
-                           ("forced trig", ok_force, res.get("force")), ("debug regs", ok_dbg, dbg)):
+                           ("forced trig", ok_force, res.get("force")), ("debug regs", ok_dbg, dbg),
+                           ("minmax", ok_mm, (res.get("mmst"), sorted(set(mm))))):
         print(f"  byte frontend {name:<14}: {info}  {'PASS' if ok else 'FAIL'}")
-    return ok_cap and ok_pwm and ok_id and ok_afe and ok_awg and ok_force and ok_dbg
+    return ok_cap and ok_pwm and ok_id and ok_afe and ok_awg and ok_force and ok_dbg and ok_mm
 
 
 def emit_byte(path):

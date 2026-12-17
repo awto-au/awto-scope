@@ -104,8 +104,8 @@ static int cmd_write(const struct shell *sh, size_t argc, char **argv)
 	return rc;
 }
 
-/* fpga capture [level hex] [n dec] [force] [decim dec]: rising edge, hysteresis 8, n/2 post-trigger
- * samples. decim = log2: sample period 4 ns << decim. */
+/* fpga capture [level hex] [n dec] [force] [decim dec] [mm]: rising edge, hysteresis 8, n/2 post-trigger
+ * samples. decim = log2: sample period 4 ns << decim; mm = MINMAX pairs (min, max), unordered. */
 static int cmd_capture(const struct shell *sh, size_t argc, char **argv)
 {
 	struct fpga_trigger trig = { .edge = FPGA_EDGE_RISING, .level = 128, .hyst = 8 };
@@ -116,12 +116,13 @@ static int cmd_capture(const struct shell *sh, size_t argc, char **argv)
 	if ((argc > 1 && !a2k_parse_hex(argv[1], 0xFF, &level)) ||
 	    (argc > 2 && !a2k_parse_num(argv[2], 250, &n)) ||
 	    (argc > 4 && !a2k_parse_num(argv[4], 15, &decim))) {
-		shell_error(sh, "fpga capture: [level hex 0..ff] [n 0..250] [force] [decim 0..15]");
+		shell_error(sh, "fpga capture: [level hex 0..ff] [n 0..250] [force] [decim 0..15] [mm]");
 		return -EINVAL;
 	}
 	trig.level = level;
 	trig.force = argc > 3 && !strcmp(argv[3], "force");
 	trig.decim = decim;
+	trig.minmax = argc > 5 && !strcmp(argv[5], "mm");
 	trig.post = MAX(n / 2, 1);
 	int rc = fpga_capture(&trig, &wp);
 
@@ -356,7 +357,7 @@ SHELL_SUBCMD_ADD((fpga), ping, NULL, "Check aw2_gateware responds on SPI1", cmd_
 SHELL_SUBCMD_ADD((fpga), ident, NULL, "Stock design ident register (REG 0x05)", cmd_ident, 0, 0);
 SHELL_SUBCMD_ADD((fpga), read, NULL, "read <addr hex> [n dec]", cmd_read, 2, 1);
 SHELL_SUBCMD_ADD((fpga), write, NULL, "write <addr hex> <byte hex>...", cmd_write, 3, 15);
-SHELL_SUBCMD_ADD((fpga), capture, NULL, "capture [level hex] [n dec] [force] [decim dec]: arm, wait, print window; decim = log2", cmd_capture, 1, 4);
+SHELL_SUBCMD_ADD((fpga), capture, NULL, "capture [level hex] [n dec] [force] [decim dec] [mm]: arm, wait, print window; decim = log2", cmd_capture, 1, 5);
 SHELL_SUBCMD_ADD((fpga), offset, NULL, "offset <1|2> <hex word>: front-end offset PWM, 8000 = 50 %", cmd_offset, 3, 0);
 SHELL_SUBCMD_ADD((fpga), awg, NULL, "awg <sine|square|ramp|tri|off> [hz] [peak_mV] [off_mV] [raw] [mute0] [p61=0..3]", cmd_awg, 2, 6);
 SHELL_SUBCMD_ADD((fpga), dbg, NULL, "dbg: ring write address moves = ADC clock domain running", cmd_dbg, 1, 0);

@@ -20,6 +20,7 @@ LOG_MODULE_REGISTER(a2k_fpga, LOG_LEVEL_INF);
 
 static a2k_drv_t s_status = { .name = "fpga" };
 static uint8_t s_last_status;
+static uint8_t s_ver;   /* FPGA_REG_VER at the last probe */
 
 static int fpga_probe(bool quiet);
 
@@ -43,6 +44,11 @@ void fpga_set_efb_framing(bool efb)
 	}
 }
 
+bool fpga_has_minmax(void)
+{
+	return s_status.ok && s_ver >= 2;
+}
+
 uint8_t fpga_last_status(void)
 {
 	return s_last_status;
@@ -53,6 +59,7 @@ int fpga_capture(const struct fpga_trigger *trig, uint8_t *wp_trig)
 	const uint8_t tcfg[] = { trig->edge, trig->level, trig->hyst };
 	const uint8_t arm = 1;
 	const uint8_t force = trig->force;
+	const uint8_t decim = fpga_decim_byte(trig);
 	uint8_t st = 0;
 	int rc;
 	/* Fill + post at 250 MSa/s >> decim, x1.25 (aggressive limit) + 2 ms of SPI poll overhead. */
@@ -61,7 +68,7 @@ int fpga_capture(const struct fpga_trigger *trig, uint8_t *wp_trig)
 
 	rc = fpga_write(FPGA_REG_FORCE, &force, 1);
 	rc = rc ?: fpga_write(FPGA_REG_TEDGE, tcfg, sizeof(tcfg));
-	rc = rc ?: fpga_write(FPGA_REG_DECIM, &trig->decim, 1);
+	rc = rc ?: fpga_write(FPGA_REG_DECIM, &decim, 1);
 	rc = rc ?: fpga_write(FPGA_REG_POSTDLY, &trig->post, 1);
 	rc = rc ?: fpga_write(FPGA_REG_CTRL, &arm, 1);
 	for (int i = 0; rc == 0 && (i < CAPTURE_POLLS || k_uptime_get() < end); i++) {
@@ -100,8 +107,10 @@ static int fpga_probe(bool quiet)
 		}
 		return rc ? rc : -ENODEV;
 	}
+	s_ver = 0;
+	(void)fpga_read(FPGA_REG_VER, &s_ver, 1);
 	s_status.ok = true;
-	LOG_INF("fpga: aw2_gateware alive on SPI1 (status=0x%02x)", st);
+	LOG_INF("fpga: aw2_gateware alive on SPI1 (status=0x%02x, version %u)", st, s_ver);
 	return 0;
 }
 

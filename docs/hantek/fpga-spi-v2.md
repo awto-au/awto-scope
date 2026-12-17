@@ -167,3 +167,17 @@ Distilled from ScopeFun, BitScope, LiteScope, SUMP/OLS and enxor
 
 The private `spi_debug.py` exploration block (2026-07) prototyped STATUS, temp,
 chip-ID, pin-status and the JTAG hooks; none of it is in `aw2_gateware` yet.
+
+## aw2 evolution, step 1: 2-wide MINMAX decimation (awto-2000#316)
+
+- `0x1C14` bit 4 = MINMAX (image version >= 2, read `0x1F08`). Bits [3:0] unchanged.
+  - n = 0: pairs pass through, either mode.
+  - SAMPLE: slice A of the first clock of each 2^(n-1)-clock window, two kept samples per pair (as before).
+  - MINMAX: one pair (min, max) over both slices per 2^n-clock window; same time per pair as SAMPLE at the same n.
+    Ring bytes: even address = min, odd = max; the CPU orders each pair along the waveform (`scope_acq.c minmax_order`).
+- Window counter is 15 bits (n up to 15); no shifter, adder or division on the data path. Rtl: `rtl/decimate.py` (model + sim self-check).
+- Pair order: slice A is the earlier sample. `aw2_top.v` connects DB to the core's A input; ENCB shares the DAC clock net, so the ODDR phase stays.
+  Bench `scripts/enc_phase_bench.py`: DB leads DA by 4 ns before the swap, after it t_B - t_A = +3.97 ns (sd 0.08 ns, AWG sine 10 MHz).
+- `0x1F08` version byte is 2.
+- Build: `run_aw2_diamond_build.py --par-cost 3` closes 125 MHz (the default cost table leaves 5 paths 0.03-0.4 ns short).
+  The ODDR clock minimum-pulse-width item on `encb` (104 MHz) is in the baseline image as well.

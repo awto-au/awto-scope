@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
-"""Power-of-two decimation of the 2-wide sample stream, before the capture ring.
+"""Decimation of the 2-wide sample stream (A earlier, B later per clock), before the capture ring.
 
-- `log2` = n: keep 1 of every 2^n samples. n=0: pairs pass through (250 MSa/s).
-  n>=1: keep slice A every 2^(n-1) clocks and pack two kept samples per output pair.
-- Subsampling only; hres/min-max (SPI-v2 0x1C14 bits) come later.
-- Output registered; `out_stb` marks a valid pair.
+- `log2` = n, `minmax` = mode. Output is one (out_a, out_b) pair per `out_stb`.
+- n = 0: pairs pass through (250 MSa/s), either mode.
+- SAMPLE (minmax = 0): slice A of the first clock of every 2^(n-1)-clock window; two kept samples per pair.
+- MINMAX (minmax = 1): per window of 2^n clocks (2^(n+1) samples) one pair (min, max) over both slices.
+  Same time per pair as SAMPLE at the same n. The CPU orders each pair along the waveform.
+- Windows are counted by a 15-bit down counter with a registered "first clock" flag; no shifter or adder
+  on the data path. Stages: input, pair sort (lo, hi), compare flags one clock ahead, min/max accumulate (also the output register).
+- `out_stb` is combinational from stage flags; (out_a, out_b) is valid in that cycle only.
 
-Amaranth, self-checked.
+Amaranth, self-checked against a Python model: python3 decimate.py  (log <repo>/tmp/decimate.log)
 """
 import os
-from amaranth import Elaboratable, Module, Signal
+import random
+from amaranth import Elaboratable, Module, Signal, Mux
 from amaranth.sim import Simulator
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -18,80 +23,165 @@ LOG = os.path.join(REPO, "tmp", "decimate.log")
 
 class Decimate(Elaboratable):
     MAX_LOG2 = 15
+    CW = 15
 
     def __init__(self, sw=8):
         self.sw = sw
         self.a = Signal(sw); self.b = Signal(sw); self.stb = Signal(init=1)
         self.log2 = Signal(4)
+        self.minmax = Signal()
         self.out_a = Signal(sw); self.out_b = Signal(sw); self.out_stb = Signal()
 
     def elaborate(self, platform):
         m = Module()
-        cw = self.MAX_LOG2 - 1
-        # clocks between kept samples - 1; registered: log2 changes only on a config write
-        mask = Signal(cw)
+        sw = self.sw
+        # clocks per window - 1; registered: log2 / minmax change only on a config write
+        mask = Signal(self.CW)
+        mm = Signal(); bypass = Signal(); mask0 = Signal()
         with m.Switch(self.log2):
             for n in range(1, self.MAX_LOG2 + 1):
                 with m.Case(n):
-                    m.d.sync += mask.eq((1 << (n - 1)) - 1)
+                    m.d.sync += mask.eq(Mux(self.minmax, (1 << n) - 1, (1 << (n - 1)) - 1))
             with m.Default():
                 m.d.sync += mask.eq(0)
-        # down-counter with a registered "keep this clock" flag: no compare tree feeds the CEs
-        cnt = Signal(cw); keep = Signal(); mask0 = Signal(); bypass = Signal()
-        half = Signal(); lo = Signal(self.sw)
-        m.d.sync += [mask0.eq(mask == 0), bypass.eq(self.log2 == 0)]
+        m.d.sync += [mm.eq(self.minmax), bypass.eq(self.log2 == 0), mask0.eq(mask == 0)]
 
-        m.d.sync += self.out_stb.eq(0)
+        # stage 0: window counter. `keep` = this clock opens a window (registered).
+        cnt = Signal(self.CW); keep = Signal(init=1)
+        a0 = Signal(sw); b0 = Signal(sw); f0 = Signal(); v0 = Signal()
+        m.d.sync += [a0.eq(self.a), b0.eq(self.b), f0.eq(keep), v0.eq(self.stb)]
         with m.If(bypass):
-            m.d.sync += [self.out_a.eq(self.a), self.out_b.eq(self.b),
-                         self.out_stb.eq(self.stb), half.eq(0), cnt.eq(0), keep.eq(1)]
+            m.d.sync += [cnt.eq(0), keep.eq(1)]
         with m.Elif(self.stb):
             with m.If(keep):
                 m.d.sync += [cnt.eq(mask), keep.eq(mask0)]
             with m.Else():
                 m.d.sync += [cnt.eq(cnt - 1), keep.eq(cnt == 1)]
-            with m.If(keep):
-                m.d.sync += half.eq(~half)
-                with m.If(half):
-                    m.d.sync += [self.out_a.eq(lo), self.out_b.eq(self.a), self.out_stb.eq(1)]
-                with m.Else():
-                    m.d.sync += lo.eq(self.a)
+
+        # stage 1: sort the pair (MINMAX), or pass a / a (SAMPLE), or a / b (bypass)
+        gt = Signal()
+        m.d.comb += gt.eq(a0 > b0)
+        lo1 = Signal(sw); hi1 = Signal(sw); f1 = Signal(); v1 = Signal()
+        sel_lo = Signal(); sel_hi = Signal()
+        m.d.comb += [sel_lo.eq(mm & ~bypass & gt), sel_hi.eq(bypass | (mm & ~gt))]
+        m.d.sync += [lo1.eq(Mux(sel_lo, b0, a0)), hi1.eq(Mux(sel_hi, b0, a0)), f1.eq(f0), v1.eq(v0)]
+
+        # stage 2: accumulate into mn / mx (the output registers). The compares have no feedback path:
+        # stage 1 holds x[k] while mn / mx hold the result through x[k-2], so
+        #   x[k] < min(x[0..k-1])  =  (x[k] < mn) & (x[k] < x[k-1])      (x[k-1] opens the window: only the 2nd term)
+        # is computed one clock ahead into flag registers. Needs a continuous `stb`.
+        mn = Signal(sw); mx = Signal(sw)
+        lo2 = Signal(sw); hi2 = Signal(sw); f2 = Signal(); v2 = Signal(); fp2 = Signal()
+        lt_a = Signal(); lt_b = Signal(); gt_a = Signal(); gt_b = Signal()
+        m.d.sync += [lo2.eq(lo1), hi2.eq(hi1), f2.eq(f1), v2.eq(v1), fp2.eq(f2),
+                     lt_a.eq(lo1 < mn), lt_b.eq(lo1 < lo2), gt_a.eq(hi1 > mx), gt_b.eq(hi1 > hi2)]
+        half = Signal(); started = Signal(); emit_s = Signal()
+        take_mn = Signal(); take_mx = Signal()
+        new = Signal()
+        m.d.comb += new.eq(v2 & f2)
+        with m.If(bypass):
+            m.d.comb += [take_mn.eq(v2), take_mx.eq(v2)]
+        with m.Elif(mm):
+            m.d.comb += [take_mn.eq(v2 & (f2 | (lt_b & (fp2 | lt_a)))),
+                         take_mx.eq(v2 & (f2 | (gt_b & (fp2 | gt_a))))]
+        with m.Else():
+            m.d.comb += [take_mn.eq(new & ~half), take_mx.eq(new & half)]
+        with m.If(take_mn):
+            m.d.sync += mn.eq(lo2)
+        with m.If(take_mx):
+            m.d.sync += mx.eq(hi2)
+        m.d.sync += emit_s.eq(Mux(bypass, v2, new & half & ~mm))
+        with m.If(bypass | mm):
+            m.d.sync += half.eq(0)
+        with m.Elif(new):
+            m.d.sync += half.eq(~half)
+        with m.If(bypass | ~mm):
+            m.d.sync += started.eq(0)
+        with m.Elif(new):
+            m.d.sync += started.eq(1)
+        m.d.comb += [self.out_a.eq(mn), self.out_b.eq(mx),
+                     self.out_stb.eq(Mux(bypass | ~mm, emit_s, new & started))]
         return m
+
+
+def model(clocks, n, minmax, phase):
+    """Expected (a, b) pairs for a stream of (a, b) clocks; windows start at clock `phase`."""
+    if n == 0:
+        return list(clocks)
+    out = []
+    if minmax:
+        w = 1 << n
+        for s in range(phase, len(clocks) - w + 1, w):
+            v = [x for c in clocks[s:s + w] for x in c]
+            out.append((min(v), max(v)))
+    else:
+        w = 1 << (n - 1)
+        kept = [clocks[s][0] for s in range(phase, len(clocks), w)]
+        out = [(kept[i], kept[i + 1]) for i in range(0, len(kept) - 1, 2)]
+    return out
 
 
 def simulate():
     lines = []
+
     def out(*a):
         s = " ".join(str(x) for x in a); print(s); lines.append(s)
 
     dut = Decimate()
     res = {}
+    rnd = random.Random(316)
+    cases = [(0, 0), (0, 1), (1, 0), (2, 0), (4, 0), (1, 1), (2, 1), (3, 1), (5, 1)]
+
+    def stream(k, n):
+        # noise 100..110 plus one single-sample spike per ~2 windows, on either slice
+        w = 1 << max(n, 1)
+        s = [(rnd.randint(100, 110), rnd.randint(100, 110)) for _ in range(k)]
+        for i in range(0, k - w, 2 * w + 3):
+            j = i + rnd.randrange(w)
+            s[j] = (255, s[j][1]) if rnd.random() < 0.5 else (s[j][0], rnd.choice((0, 255)))
+        return s
 
     async def tb(ctx):
-        for n in (0, 1, 2, 4):
-            ctx.set(dut.log2, n)
-            for _ in range(3):
+        for n, mmode in cases:
+            ctx.set(dut.log2, 0); ctx.set(dut.minmax, 0)
+            for _ in range(4):
                 await ctx.tick()
+            ctx.set(dut.log2, n); ctx.set(dut.minmax, mmode)
+            for _ in range(4):
+                await ctx.tick()
+            data = stream(24 * (1 << max(n, 1)) + 40, n)
             got = []
-            for k in range(200):
-                ctx.set(dut.a, (2 * k) & 0xFF); ctx.set(dut.b, (2 * k + 1) & 0xFF)
+            for a, b in data:
+                ctx.set(dut.a, a); ctx.set(dut.b, b)
                 await ctx.tick()
                 if ctx.get(dut.out_stb):
-                    got += [ctx.get(dut.out_a), ctx.get(dut.out_b)]
-            res[n] = got[2:]          # first pair may hold a sample from before the switch
+                    got.append((ctx.get(dut.out_a), ctx.get(dut.out_b)))
+            res[(n, mmode)] = (data, got)
 
     s = Simulator(dut); s.add_clock(8e-9); s.add_testbench(tb); s.run()
 
-    out("═"*70); out(" DECIMATE (2-wide, power of two) — self-check"); out("═"*70)
+    out("═" * 70); out(" DECIMATE (2-wide, SAMPLE + MINMAX) — self-check"); out("═" * 70)
     allok = True
-    for n, got in res.items():
-        steps = {(got[i + 1] - got[i]) & 0xFF for i in range(len(got) - 1)}
-        want = (1 << n) & 0xFF
-        rate = (len(got) + 2) / 400
-        ok = steps == {want} and abs(rate - 1 / (1 << n)) < 0.02
+    for (n, mmode), (data, got) in res.items():
+        w = (1 << n) if mmode else (1 << max(n - 1, 0))
+        period = 1 if n == 0 else (w if mmode else 2 * w)
+        ok, found = False, None
+        if n == 0:
+            core = got[6:]
+            ok = len(core) > 20 and any(model(data, 0, 0, 0)[k:k + len(core)] == core for k in range(0, 12))
+            found = "pass"
+        else:
+            core = got[2:-1]
+            for ph in range(period):
+                exp = model(data, n, mmode, ph)
+                for lag in range(0, 6):
+                    if len(core) > 4 and exp[lag:lag + len(core)] == core:
+                        ok, found = True, f"phase {ph}"
+                        break
+                if ok:
+                    break
         allok &= ok
-        out(f"  log2={n}: {len(got)} of 400 samples, step {sorted(steps)} (want {want})  "
-            f"{'PASS' if ok else 'FAIL'}")
+        out(f"  n={n} {'MINMAX' if mmode else 'SAMPLE'}: {len(got)} outputs, {found}  {'PASS' if ok else 'FAIL'}")
     out(""); out(f"OVERALL: {'PASS' if allok else 'FAIL'}")
     os.makedirs(os.path.dirname(LOG), exist_ok=True)
     with open(LOG, "w") as fh: fh.write("\n".join(lines) + "\n")
