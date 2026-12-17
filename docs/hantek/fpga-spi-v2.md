@@ -1,5 +1,7 @@
 # SPI-v2 — the redesign host interface (supersedes the OEM SPI)
 
+> The new capture gateware uses [SPI-v3](fpga-spi-v3.md) (48 MHz, CRC, word frames). This page stays the aw2 / V07 reference.
+
 The clean, extensible SPI protocol between the STM32 (master) and the redesigned
 MachXO2 scope FPGA (slave). It replaces the OEM's fixed capture/AWG protocol
 (`0xa4` raw-ring burst + cal/AWG writes, which exposes nothing else) with a

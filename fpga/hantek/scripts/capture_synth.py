@@ -53,6 +53,15 @@ def blocks():
         c.dig.lo, c.dig.hi, c.trig.cap_en, c.trig.wr_en, c.trig.state, c.trig.trig_valid, c.trig.trig_real,
         c.trig.trig_phase, c.trig.done, c.dig.word, c.dig.word_stb, c.dig.hit, c.dig.trig_off,
         c.dig.trig_at_start, c.dig.partial])
+    import spi_slave
+    t = spi_slave.SpiTop()
+    spi_ports = [t.sck, t.cs_n, t.mosi, t.miso, t.miso_oe, t.ext_rd_req, t.ext_addr, t.ext_rd_ack,
+                 t.ext_rd_data, t.ext_wr_stb, t.ext_wdata, *t.regs.q.values(), *t.regs.ro.values()]
+    yield "spi_slave", verilog.convert(t, name="spi_slave", ports=spi_ports)
+    k = spi_slave.SpiCore()
+    yield "spi_core", verilog.convert(k, name="spi_core", ports=[
+        k.sck, k.cs_n, k.mosi, k.miso, k.miso_oe, k.addr, k.dat, k.req_tog, k.wr_tog, k.crcerr_tog, k.late_tog,
+        k.start_tog, k.done_tog, k.hold, k.hold_bad, k.ack_tog])
     p = rice_enc.BitPack()
     yield "bitpack", verilog.convert(p, name="bitpack", ports=[
         p.code, p.code_len, p.code_stb, p.flush, p.word, p.word_stb])
