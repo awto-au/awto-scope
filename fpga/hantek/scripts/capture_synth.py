@@ -21,6 +21,21 @@ LOG = ROOT / "tmp" / "logs" / "capture_synth.log"
 STALL_S = 60          # yosys prints continuously; 60 s of silence = hung (host-tool stall rule)
 LIMIT_S = 600         # backstop: a block synthesises in seconds
 LUT_BUDGET = 1280
+EBR_BUDGET = 7
+# Blocks in the capture design: (row name, instances, what). Rice / bitpack are superseded (Dan 2026-12-17), not counted.
+DESIGN = [
+    ("decim", 2, "decimator per channel (#189)"),
+    ("trigger", 1, "trigger engine (#323)"),
+    ("dig_enc", 2, "digital-mode encoder per channel"),
+    ("raw_pack", 2, "raw 9 -> 4 word packer per channel"),
+    ("region", 2, "ring / segments / roll / header per channel"),
+    ("write_arb", 1, "pool write arbiter, FIFO depth 1"),
+    ("pool_mem", 1, "pool, 3584 x 18 b"),
+    ("timebase", 1, "40-bit timebase"),
+    ("freq_gate", 1, "shared frequency gate"),
+    ("freq_cnt", 2, "reciprocal frequency counter per channel"),
+]
+PENDING = [("SPI slave + register map", "#322"), ("clock / interleave merge / front-end 595", "#324")]
 
 sys.path.insert(0, str(CAP))
 
@@ -102,6 +117,38 @@ def blocks():
     p = rice_enc.BitPack()
     yield "bitpack", verilog.convert(p, name="bitpack", ports=[
         p.code, p.code_len, p.code_stb, p.flush, p.word, p.word_stb])
+    import freqcnt
+    import raw_pack
+    import region
+    r = raw_pack.RawPack()
+    yield "raw_pack", verilog.convert(r, name="raw_pack", ports=ports_of(r))
+    g = region.Region()
+    yield "region", verilog.convert(g, name="region", ports=ports_of(g))
+    for tag, kw in (("nocrc", dict(crc=False)), ("nocrc_noroll", dict(crc=False, roll=False))):
+        v = region.Region(0, **kw)
+        yield f"region_{tag}", verilog.convert(v, name=f"region_{tag}", ports=ports_of(v))
+    a = region.WriteArb(2, 1)
+    yield "write_arb", verilog.convert(a, name="write_arb", ports=ports_of(a))
+    pm = region.PoolMem()
+    yield "pool_mem", verilog.convert(pm, name="pool_mem", ports=ports_of(pm))
+    t = freqcnt.Timebase()
+    yield "timebase", verilog.convert(t, name="timebase", ports=[t.ts])
+    f = freqcnt.FreqGate()
+    yield "freq_gate", verilog.convert(f, name="freq_gate", ports=ports_of(f))
+    c = freqcnt.FreqCnt()
+    yield "freq_cnt", verilog.convert(c, name="freq_cnt", ports=ports_of(c))
+
+
+def ports_of(obj):
+    """All Signal attributes (and lists of them) of a block, as Verilog ports."""
+    from amaranth import Signal
+    out = []
+    for v in vars(obj).values():
+        if isinstance(v, Signal):
+            out.append(v)
+        elif isinstance(v, list) and v and all(isinstance(e, Signal) for e in v):
+            out += v
+    return out
 
 
 FM = {}
@@ -267,6 +314,19 @@ def main():
     lines = ["| block | LUT4 | FF | CCU2 | LUT-RAM (16x4) | EBR | Fmax MHz (P&R, I/O unconstrained) |", "|---|---|---|---|---|---|---|"]
     lines += [f"| {r[0]} | {r[1]} | {r[2]} | {r[3]} | {r[4]} | {r[5]} | {r[6]} |" for r in rows]
     lines.append(f"(budget LCMXO2-1200: {LUT_BUDGET} LUT4, 7 EBR; CCU2 = 2 LUT4 each)")
+    by = {r[0]: r for r in rows}
+    lines += ["", "Whole design, blocks that exist (LUT4 eq = LUT4 + 2 x CCU2; slices >= max(LUT4 eq, FF) / 2, 640 available):", "",
+              "| block | n | LUT4 eq each | FF each | EBR each | LUT4 eq total | FF total | what |", "|---|---|---|---|---|---|---|---|"]
+    tl = tf = te = 0
+    for name, n, what in DESIGN:
+        r = by[name]
+        eq = r[1] + 2 * r[3] + 4 * r[4]       # a 16x4 LUT-RAM (DPR16X4) uses 4 LUT4 of the slice it sits in
+        lines.append(f"| {name} | {n} | {eq} | {r[2]} | {r[5]} | {eq * n} | {r[2] * n} | {what} |")
+        tl, tf, te = tl + eq * n, tf + r[2] * n, te + r[5] * n
+    lines.append(f"| **total (existing blocks)** | | | | | **{tl}** | **{tf}** | EBR {te} of {EBR_BUDGET}; "
+                 f"LUT4 {tl} of {LUT_BUDGET} ({100 * tl / LUT_BUDGET:.0f} %), left {LUT_BUDGET - tl} |")
+    lines.append("")
+    lines.append("Not built yet (no counts): " + "; ".join(f"{n} ({i})" for n, i in PENDING))
     print("\n".join(lines))
     with LOG.open("a") as log:
         log.write("\n".join(lines) + "\n")
