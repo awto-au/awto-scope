@@ -304,29 +304,18 @@ static int32_t reading_mv(const struct dmm_reading *r)
 	return v > INT32_MAX ? INT32_MAX : (int32_t)v;
 }
 
-/* Settle by observation (awto-2000#303): after a switch, frames match the function and two
- * consecutive readings agree. Tolerance: last-digit flicker of a 4-digit display, +-2 counts.
- * Max wait: the guard's frame budget (SETTLE_FRAMES to switch + AC skip) + 2 agreeing frames, x1.25;
- * a placeholder until measured on a full function sweep, awto-2000#303. */
-#define SETTLE_TOL_COUNTS 3
-#define SETTLE_AGREE_FRAMES 2
-#define SETTLE_MAX_MS ((SETTLE_FRAMES + AC_SKIP_FRAMES + SETTLE_AGREE_FRAMES) * FRAME_MS * 5 / 4)
+/* Fixed settle (Dan, awto-2000#313): frame 1 after the sequence may straddle the input change, frame 2
+ * is a whole conversion with the new inputs. Autorange stepping after that is the operator's to judge.
+ * Cap: 1 frame (the next comes only when a capacitor charges). Limit: measured slowest frame 2 x1.25. */
+#define SETTLE_FLUSH_FRAMES 2
+#define FLUSH_WORST_MS      1403   /* Diode, awto-2000#313 */
+#define SETTLE_MAX_MS       (FLUSH_WORST_MS * 5 / 4)
 
-static bool readings_agree(const struct dmm_reading *a, const struct dmm_reading *b)
+/* Blocks the dmm_front queue for SETTLE_FLUSH_FRAMES new frames, expiry, or a superseding request. */
+static void settle_flush(enum dmm_func f, int64_t t0)
 {
-	if (a->status != b->status) {
-		return false;
-	}
-	return a->status == DMM_OVERLOAD ||
-	       (a->exp10 == b->exp10 && abs(a->count - b->count) <= SETTLE_TOL_COUNTS);
-}
-
-/* Blocks the dmm_front queue until settled, expired, or a new request supersedes this one. */
-static void settle_observe(enum dmm_func f, int64_t t0)
-{
-	struct dmm_reading r, prev;
+	struct dmm_reading r;
 	uint32_t seq, last = 0;
-	bool have_prev = false;
 	unsigned int frames = 0;
 	int64_t t1 = k_uptime_get();
 
@@ -337,26 +326,18 @@ static void settle_observe(enum dmm_func f, int64_t t0)
 		}
 		int rc = dmm_reading_get(&r, &seq);
 
-		if ((rc && rc != -EOVERFLOW) || seq == last || r.status == DMM_INVALID) {
+		if ((rc && rc != -EOVERFLOW) || seq == last) {
 			k_msleep(FRAME_POLL_MS);
 			continue;
 		}
 		last = seq;
-		if (!frame_matches(f, &r)) {
-			have_prev = false;
-			continue;
-		}
-		frames++;
-		if (f == DMM_FN_CAP || (have_prev && readings_agree(&prev, &r))) {   /* cap: the operator judges (Dan) */
-			LOG_INF("dmm: settled %s in %lld ms (%u frames)", dmm_func_name(f), k_uptime_get() - t0,
-				frames);
+		if (++frames == (f == DMM_FN_CAP ? 1 : SETTLE_FLUSH_FRAMES)) {
+			LOG_INF("dmm: %s ready in %lld ms", dmm_func_name(f), k_uptime_get() - t0);
 			return;
 		}
-		prev = r;
-		have_prev = true;
 	}
-	LOG_WRN("dmm: %s not settled after %lld ms, %u matching frames (limit %d ms)", dmm_func_name(f),
-		k_uptime_get() - t1, frames, SETTLE_MAX_MS);
+	LOG_WRN("dmm: %s: %u of %d frames after %lld ms (limit %d ms)", dmm_func_name(f), frames,
+		SETTLE_FLUSH_FRAMES, k_uptime_get() - t1, SETTLE_MAX_MS);
 }
 
 /* Switch to volts function f and read it. Returns false on timeout (mv unchanged). */
@@ -458,7 +439,7 @@ static void front_work_fn(struct k_work *w)
 		}
 		s_func = (enum dmm_func)f;
 		s_func_seq_done = s_seq;
-		settle_observe(s_func, t0);
+		settle_flush(s_func, t0);
 		atomic_set(&s_switching, -1);
 		LOG_INF("dmm: %s (SR1 0x%02x SR2 0x%02x)", dmm_func_name(s_func), s_sr[0], s_sr[1]);
 	}
