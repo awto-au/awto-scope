@@ -142,7 +142,7 @@ void fpga_awg_volts(int32_t peak_mv, int32_t off_mv, uint16_t *amp, uint16_t *of
 	float a = peak_mv / 1000.0f * cal / 2.5f * 32767.0f;
 	float o = 32767.0f - (off_mv / 1000.0f + trim) * cal / 2.5f * 32767.0f;
 
-	*amp = a < 0 ? 0 : a > 65535.0f ? 65535 : (uint16_t)a;
+	*amp = a < 0 ? 0 : a > 32767.0f ? 32767 : (uint16_t)a;   /* 1C is a signed word, as stock */
 	*off = o < 0 ? 0 : o > 65535.0f ? 65535 : (uint16_t)o;
 }
 

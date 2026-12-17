@@ -43,7 +43,7 @@ uint32_t a2k_awg_freq_move(unsigned type, uint32_t hz, int dir, unsigned mult)
 
 uint32_t a2k_awg_dds_word(uint32_t hz)
 {
-	return (uint32_t)((((uint64_t)hz << 32) + DDS_HZ / 2) / DDS_HZ);
+	return (uint32_t)(((uint64_t)hz << 32) / DDS_HZ);   /* truncates, as stock */
 }
 
 bool a2k_awg_duty_ok(const struct a2k_awg_shape *s)

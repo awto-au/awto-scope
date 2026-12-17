@@ -22,8 +22,8 @@ int main(void)
 	CHECK(a2k_awg_freq_max(A2K_AWG_TRAP) == 5000000u, "trap max");
 	CHECK(a2k_awg_freq_max(A2K_AWG_ARB3) == 25000000u, "arb max");
 
-	CHECK(a2k_awg_dds_word(1000) == 17180, "1 kHz word %u", a2k_awg_dds_word(1000));
-	CHECK(a2k_awg_dds_word(25000000u) == 429496730u, "25 MHz word %u", a2k_awg_dds_word(25000000u));
+	CHECK(a2k_awg_dds_word(1000) == 17179, "1 kHz word %u", a2k_awg_dds_word(1000));
+	CHECK(a2k_awg_dds_word(25000000u) == 429496729u, "25 MHz word %u", a2k_awg_dds_word(25000000u));
 
 	CHECK(a2k_awg_freq_step(999) == 1 && a2k_awg_freq_step(1000) == 10, "step 1k");
 	CHECK(a2k_awg_freq_step(100000) == 10 && a2k_awg_freq_step(100001) == 100, "step 100k");
