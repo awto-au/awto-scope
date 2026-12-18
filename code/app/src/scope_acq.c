@@ -13,6 +13,7 @@
 #include "a2k/dsp/acq_limit.h"
 #include "a2k/dsp/cal.h"
 #include "a2k/dsp/dig_decode.h"
+#include "a2k/dsp/ring_reduce.h"
 #include "a2k/dsp/scale.h"
 #include "a2k_board/awg.h"
 #if defined(CONFIG_AW2_UFM)
@@ -385,13 +386,15 @@ static int arm(const struct fpga_trigger *t)
 	int rc = fpga_write(FPGA_REG_TEDGE, tcfg, sizeof(tcfg));
 
 	rc = rc ?: fpga_write(FPGA_REG_DECIM, &decim, 1);
-	rc = rc ?: fpga_write(FPGA_REG_POSTDLY, &t->post, 1);
+	const uint8_t post[2] = { t->post, t->post >> 8 };
+
+	rc = rc ?: fpga_write(FPGA_REG_POSTDLY, post, fpga_ring_depth() > FPGA_CAPTURE_DEPTH ? 2 : 1);
 	return rc ?: fpga_write(FPGA_REG_CTRL, &go, 1);
 }
 
 /* Arm, then wait for the freeze. Returns 0 with *wp set, -EAGAIN if cancelled
  * (caller re-arms), or an SPI error. */
-static int capture(const struct fpga_trigger *t, atomic_val_t gen, uint8_t *wp)
+static int capture(const struct fpga_trigger *t, atomic_val_t gen, uint16_t *wp)
 {
 	uint8_t st = 0;
 	int rc = arm(t);
@@ -399,7 +402,11 @@ static int capture(const struct fpga_trigger *t, atomic_val_t gen, uint8_t *wp)
 	while (rc == 0) {
 		rc = fpga_read(FPGA_REG_STATUS, &st, 1);
 		if (rc == 0 && (st & FPGA_STATUS_FROZEN)) {
-			return fpga_read(FPGA_REG_WPTRIG, wp, 1);
+			uint8_t w[2] = { 0, 0 };
+
+			rc = fpga_read(FPGA_REG_WPTRIG, w, fpga_ring_depth() > FPGA_CAPTURE_DEPTH ? 2 : 1);
+			*wp = w[0] | w[1] << 8;
+			return rc;
 		}
 		if (scope_acq_cancelled(gen)) {
 			return -EAGAIN;
@@ -445,6 +452,20 @@ void il_balance_apply(uint8_t *d, size_t n, uint16_t start, unsigned int corr, s
 	}
 }
 
+/* End of a streamed record: the balance of the parity sums, as il_balance_apply (corr = 1). */
+static void il_acc_finish(const struct a2k_il_acc *a, struct il_state *st)
+{
+	if (!a->clipped && a->cnt[0] && a->cnt[1]) {
+		const int64_t diff = ((int64_t)a->sum[0] * a->cnt[1] - (int64_t)a->sum[1] * a->cnt[0]) * (1 << IL_FRAC_BITS) /
+				     ((int64_t)a->cnt[0] * a->cnt[1]);
+
+		if (diff > -IL_MAX_DIFF && diff < IL_MAX_DIFF) {
+			st->bal = (int32_t)diff;
+			st->valid = true;
+		}
+	}
+}
+
 /* MINMAX ring: (min, max) per window. Order each pair so the line from the previous pair's last value is shortest. */
 static void minmax_order(uint8_t *s, size_t n)
 {
@@ -465,15 +486,114 @@ static void minmax_order(uint8_t *s, size_t n)
 #define VPOS_SETTLE_MS 100
 static bool aw2_offset(uint16_t mv_per_div);
 
+/* Ring decimation and ring bytes per frame byte for timebase tb. Frame = 256 bytes around the trigger.
+ * Fast steps (old decim < MINMAX_DECIM) and digital mode: one ring byte per frame byte. Else the deepest ring that
+ * covers the screen at the lowest decim; k ring bytes per frame byte, (min, max) of 2k bytes per frame byte pair. */
+struct aw2_plan {
+	uint8_t decim;
+	uint8_t k;
+};
+
+static struct aw2_plan aw2_plan_for(uint8_t tb, bool dig)
+{
+	const uint64_t ns = a2k_tb_ns[tb];
+	const uint8_t d256 = (uint8_t)MAX(a2k_tb_decim(ns, FPGA_CAPTURE_DEPTH), 0);
+	const uint16_t depth = fpga_ring_depth();
+
+	if (dig || depth == FPGA_CAPTURE_DEPTH || d256 < SCOPE_ACQ_MINMAX_DECIM) {
+		return (struct aw2_plan){ d256, 1 };
+	}
+	const uint8_t d = (uint8_t)MAX(a2k_tb_decim(ns, depth), 0);
+	const uint64_t span = (uint64_t)A2K_HDIV * ns * 1000u / ((uint64_t)A2K_SAMPLE_PS << d);   /* ring bytes across the screen */
+
+	return (struct aw2_plan){ d, (uint8_t)CLAMP((span + FPGA_CAPTURE_DEPTH - 1) / FPGA_CAPTURE_DEPTH, 1, depth / FPGA_CAPTURE_DEPTH) };
+}
+
+static bool aw2_dig(void)
+{
+	return fpga_digital_wanted() && fpga_has_digital();
+}
+
+/* One frame from the ring, chunk by chunk (RAM holds a chunk and the frame, never the ring). */
+struct aw2_stream {
+	struct a2k_reduce red;
+	struct a2k_il_acc acc;
+	uint32_t idx;      /* ring index of the next byte */
+	uint16_t depth;
+	int32_t half;      /* MINMAX: offset added to every byte, 1 / 16 codes; 0 = none */
+	int32_t odd;       /* decim 0, k > 1: offset added to odd ring bytes, 1 / 16 codes; INT32_MIN = none */
+	bool    acc_on;
+};
+
+static void aw2_chunk(uint8_t *t, size_t n, void *ctx)
+{
+	struct aw2_stream *s = ctx;
+
+	if (s->acc_on) {
+		a2k_il_acc_add(&s->acc, t, n, s->idx);
+	}
+	for (size_t i = 0; i < n; i++) {
+		int32_t add = s->half;
+
+		if (s->odd != INT32_MIN && ((s->idx + i) & 1)) {
+			add = s->odd;
+		}
+		if (add) {
+			t[i] = (uint8_t)CLAMP((((int32_t)t[i] << IL_FRAC_BITS) + add + (1 << (IL_FRAC_BITS - 1))) >> IL_FRAC_BITS, 0, 255);
+		}
+	}
+	a2k_reduce_feed(&s->red, t, n);
+	s->idx = (s->idx + n) % s->depth;
+}
+
+static void dig_feed(uint8_t *c, size_t n, void *ctx)
+{
+	a2k_dig_stream_feed(ctx, c, n);
+}
+
+static int aw2_capture_dig(struct scope_frame *f, uint16_t oldest, unsigned tw, uint16_t depth, uint8_t decim, uint8_t *chunk)
+{
+	const uint8_t hi = (uint8_t)MIN(f->level + SCOPE_ACQ_HYST, 255), lo = (uint8_t)MAX(f->level - SCOPE_ACQ_HYST, 0);
+	const uint32_t need = (uint32_t)SCOPE_ACQ_TRIG_INDEX << decim;   /* samples before the trigger the first column needs */
+	unsigned first = tw;
+	uint32_t acc = 0;
+	int rc = 0;
+
+	/* pass 1: backwards from the trigger word until the left edge of the screen is covered */
+	while (rc == 0 && first > 0 && acc < need) {
+		const size_t end = 2u * first;
+		size_t n = (size_t)(((oldest + end - 1) & (FPGA_MAX_BURST - 1)) + 1);   /* bytes back to the page start */
+
+		n = MIN(n, end);
+		rc = fpga_ring_read((uint16_t)((oldest + end - n) % depth), chunk, n);
+		for (size_t i = n; rc == 0 && i >= 2 && acc < need; i -= 2) {
+			acc += a2k_dig_word_samples(&chunk[i - 2]);
+			first--;
+		}
+	}
+	struct a2k_dig_stream ds;
+
+	a2k_dig_stream_init(&ds, f->s, sizeof(f->s), SCOPE_ACQ_TRIG_INDEX, decim, hi, lo, A2K_ZERO_CODE, decim >= 1, -(int32_t)acc);
+	/* pass 2: forward from that word to the newest */
+	rc = rc ?: fpga_ring_stream((uint16_t)((oldest + 2u * first) % depth), (size_t)depth - 2u * first, chunk, dig_feed, &ds);
+	a2k_dig_stream_end(&ds);
+	if (rc == 0 && decim >= 1) {
+		minmax_order(f->s, sizeof(f->s));
+	}
+	return rc;
+}
+
 static int aw2_capture(struct scope_frame *f, atomic_val_t gen)
 {
+	const uint16_t depth = fpga_ring_depth();
+	const bool dig = aw2_dig();
+	const struct aw2_plan pl = aw2_plan_for(f->tb, dig);
 	struct fpga_trigger trig = {
 		.edge = f->edge, .level = f->level, .hyst = SCOPE_ACQ_HYST,
-		.post = FPGA_CAPTURE_DEPTH - 2 - SCOPE_ACQ_TRIG_INDEX, .decim = f->decim,
-		.minmax = f->decim >= SCOPE_ACQ_MINMAX_DECIM && fpga_has_minmax(),
+		.post = depth / 2 - 2, .decim = pl.decim,
+		.minmax = pl.decim >= SCOPE_ACQ_MINMAX_DECIM && fpga_has_minmax(),
 	};
-	const bool dig = fpga_digital_wanted() && fpga_has_digital();
-	static uint8_t dig_ring[FPGA_CAPTURE_DEPTH];
+	static uint8_t chunk[FPGA_MAX_BURST];
 
 	if (dig) {   /* run-length words: post counts ring bytes, 2 per word, even */
 		trig.digital = true;
@@ -482,7 +602,7 @@ static int aw2_capture(struct scope_frame *f, atomic_val_t gen)
 	}
 	static struct il_state il[10];   /* per range: slice B (odd ring bytes) follows slice A; offset balance is MCU-only */
 	struct fpga_afe afe;
-	uint8_t wp;
+	uint16_t wp;
 
 	scope_acq_afe(0, &afe);
 	struct il_state *st = &il[CLAMP(a2k_cal_step(afe.mv_per_div), 0, 9)];
@@ -495,53 +615,68 @@ static int aw2_capture(struct scope_frame *f, atomic_val_t gen)
 	rc = rc ?: capture(&trig, gen, &wp);
 
 	if (rc == 0) {
-		uint16_t oldest = (wp + trig.post + 2) & (FPGA_CAPTURE_DEPTH - 1);
+		const uint16_t oldest = (wp + trig.post + 2) % depth;
 
-		rc = fpga_read(FPGA_CAPTURE_BASE + oldest, dig ? dig_ring : f->s, sizeof(f->s));
-		if (rc == 0 && dig) {   /* edge words -> one level per column, trigger word at the trigger column */
-			const uint8_t hi = (uint8_t)MIN(f->level + SCOPE_ACQ_HYST, 255), lo = (uint8_t)MAX(f->level - SCOPE_ACQ_HYST, 0);
+		if (dig) {   /* edge words -> one level per column, trigger word at the trigger column */
+			rc = aw2_capture_dig(f, oldest, (depth - trig.post - 2) / 2, depth, pl.decim, chunk);
+		} else {
+			/* frame byte 0 sits (depth / 2 - 128 k) ring bytes after the oldest, the trigger at frame byte 128 */
+			const uint16_t first = (uint16_t)((oldest + depth / 2 - (FPGA_CAPTURE_DEPTH / 2) * pl.k) % depth);
+			const bool il_on = fpga_il_enabled() && st->valid;
+			struct aw2_stream as = { .depth = depth, .idx = first, .odd = INT32_MIN,
+						 .acc_on = pl.decim == 0 && pl.k > 1 && fpga_il_enabled() };
 
-			const unsigned tw = (FPGA_CAPTURE_DEPTH - trig.post - 2) / 2;
-
-			if (f->decim >= 1) {   /* (min, max) per column pair: short pulses stay visible */
-				a2k_dig_render_mm(dig_ring, sizeof(dig_ring), tw, f->s, sizeof(f->s), SCOPE_ACQ_TRIG_INDEX, f->decim,
-						  hi, lo, A2K_ZERO_CODE);
+			a2k_reduce_init(&as.red, f->s, sizeof(f->s), pl.k);
+			if (trig.minmax && il_on) {   /* B's offset from the last decim 0 record of this range; an extreme can come from either slice: half */
+				as.half = st->bal / 2;
+			}
+			if (as.acc_on && st->valid) {
+				as.odd = st->bal;
+			}
+			rc = fpga_ring_stream(first, (size_t)FPGA_CAPTURE_DEPTH * pl.k, chunk, aw2_chunk, &as);
+			a2k_reduce_end(&as.red, A2K_ZERO_CODE);
+			if (rc == 0 && (trig.minmax || pl.k > 1)) {
 				minmax_order(f->s, sizeof(f->s));
-			} else {
-				a2k_dig_render(dig_ring, sizeof(dig_ring), tw, f->s, sizeof(f->s), SCOPE_ACQ_TRIG_INDEX, f->decim, hi, lo,
-					       A2K_ZERO_CODE);
 			}
-		} else if (rc == 0 && trig.minmax) {
-			minmax_order(f->s, sizeof(f->s));
-			/* B's offset from the last decim 0 record of this range; which slice made an extreme is unknown: half of it */
-			if (st->valid && fpga_il_enabled()) {
-				const int32_t h = st->bal / 2;
-
-				for (size_t i = 0; i < sizeof(f->s); i++) {
-					f->s[i] = (uint8_t)CLAMP((((int32_t)f->s[i] << IL_FRAC_BITS) + h + (1 << (IL_FRAC_BITS - 1))) >> IL_FRAC_BITS, 0, 255);
-				}
+			if (rc == 0 && as.acc_on) {
+				il_acc_finish(&as.acc, st);
+			} else if (rc == 0 && pl.decim == 0 && fpga_il_enabled()) {   /* decim > 0 SAMPLE repeats slice A, the reference: nothing to correct */
+				il_balance_apply(f->s, sizeof(f->s), first, 1, st, 0);
 			}
-		} else if (rc == 0 && trig.decim == 0 && fpga_il_enabled()) {   /* decim > 0 SAMPLE repeats slice A, the reference: nothing to correct */
-			il_balance_apply(f->s, sizeof(f->s), oldest, 1, st, 0);
 		}
 	}
+	f->decim = pl.decim;
 	f->mv_per_div = afe.mv_per_div;
 	f->mv_per_div2 = 0;
 	f->gain = scope_acq_cal_gain(0, 0, afe.mv_per_div);
 	a2k_cal_apply(f->gain, f->s, sizeof(f->s));
-	f->ts = a2k_sample_s(f->decim);
+	f->ts = a2k_sample_s(pl.decim) * pl.k;
 	return rc;
 }
 
 static float aw2_sample_s(uint8_t tb)
 {
-	return a2k_sample_s(a2k_tb_decim(a2k_tb_ns[tb], FPGA_CAPTURE_DEPTH));
+	const struct aw2_plan pl = aw2_plan_for(tb, aw2_dig());
+
+	return a2k_sample_s(pl.decim) * pl.k;
 }
 
-/* <= 2 records (fill + one signal period within a record) plus one status poll. */
+/* One ring page read x 1.25 (`fpga ring`, docs/hantek/fpga-spi-v2.md step 4). Digital reads up to 3 passes. */
+#define AW2_PAGE_US 360u
+#define AW2_DIG_WORST_MS 1000u
+
+/* <= 2 records (fill + one signal period within a record), the ring read, plus one status poll. */
 static uint32_t aw2_worst_ms(uint8_t tb)
 {
-	return (uint32_t)ceilf(2.0f * FPGA_CAPTURE_DEPTH * aw2_sample_s(tb) * 1000.0f) + WAIT_POLL_MS;
+	const bool dig = aw2_dig();
+	const struct aw2_plan pl = aw2_plan_for(tb, dig);
+	const uint32_t read_us = (fpga_ring_depth() / FPGA_MAX_BURST) * AW2_PAGE_US * (dig ? 3u : 1u);
+
+	if (dig) {   /* the ring fills with edges, not samples: 3072 words need 1536 periods; 1 s = signals above 1.5 kHz */
+		return AW2_DIG_WORST_MS + read_us / 1000u;
+	}
+
+	return (uint32_t)ceilf(2.0f * fpga_ring_depth() * a2k_sample_s(pl.decim) * 1000.0f) + read_us / 1000u + 1u + WAIT_POLL_MS;
 }
 
 /* Position moves the trace in the offset PWM (CH1 only, stock single-channel cal), as the V07 backend (awto-2000#326).

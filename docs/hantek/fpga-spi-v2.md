@@ -213,3 +213,28 @@ chip-ID, pin-status and the JTAG hooks; none of it is in `aw2_gateware` yet.
 - Frames at decim >= 1 render one (min, max) pair per window of 2 << decim samples (`a2k_dig_render_mm`), ordered along the waveform like MINMAX frames.
 - MCU offset for MINMAX frames (decim >= 2): half of the last decim-0 balance of the same range is added to every byte (an extreme may come from either slice); SAMPLE frames repeat slice A, the reference.
   Shell `fpga il on|off` switches the MCU correction for A/B benches.
+
+## aw2 evolution, step 4: 6144-byte ring (awto-2000#316, image version 5)
+
+- Ring = every EBR the AWG does not need: 7 EBR on the LCMXO2-1200HC, the AWG sine table is 1 (`idx1_5__I_0`, PDPW8KC 64 x 10 in the Diamond map report), the capture ring takes 6.
+  The 4 byte-lane memories of step 1-4 were 256 B total (64 deep each, 1/16 used).
+- Layout `ScopeCapture(split_mem=True, depth=6144)`: ring address = sample index, linear, no holes.
+  - Words of 4 samples (2 pairs) are written once per 62.5 MHz bus clock as before. Words 0..1023 (ring bytes 0..4095): 4 byte-lane EBRs, 1024 x 8.
+  - Words 1024..1535 (ring bytes 4096..6143): 2 EBRs of 512 x 16, one pair each (even pair -> memb0, odd pair -> memb1).
+  - Rejected: 6 lanes (sample index mod 6 needs a divide in the read path); lanes of 1536 (1.5 EBR each, 8 EBR).
+  - Pair memories are written whole (no byte enables: LSE turned the byte-enable form into ~16 K registers in the first build). A lone last sample of a record that ends on an `a` slot therefore also overwrites the oldest ring byte when that byte lies in the upper 2 KB; byte 0 (oldest) is unreliable, the firmware frame window never includes it.
+- Ring reads: `0x0000-0x17FF` (bursts wrap inside their 256-byte page); registers start at `0x1C00`.
+- Additive registers: `0x1C05` = `wp_trig` [12:8] read, `0x1C19` = post delay [12:8] write (post is now 13 bit); `0x1F08` version = 5. Images before version 5 have a 256-byte ring and 8-bit `wp_trig` / post.
+- Write pointer wraps at depth / 2 pairs (flag `wlast`); the fill hold-off counts down `(depth - 2) / 2` pairs and is satisfied when `2 x pairs left <= post` (`post >= depth - 2`: at once); digital mode counts words as before.
+  Every value of `post_delay` is registered once in the sync domain before logic uses it.
+- Checks: `rtl/aw2_gateware.py --ring-sim` (full ring, 7 captures of both trigger lanes and odd / even post, every byte compared; digital mode over the whole ring), `--byte-sim`, `rtl/scope_capture.py`.
+- Diamond 3.14, `--par-cost 1` (measured 2026-12-18, LCMXO2-1200HC): LUT4 1107 / 1280 (incl. ripple), FF 1015, slices 611 / 640, EBR 7 / 7, clkos 125 MHz met except the ENCB ODDR min pulse item, clkos2 70 MHz.
+  - `--par-cost 3`, `7`: 2 setup errors on the existing trigger path (`ah` -> `fire`, 0.25 ns); `5`: 9 errors. Step 3 image (cost 3): 1034 LUT4, 574 slices, EBR 5 / 7.
+  - Cost of the deeper ring: +73 LUT4, +37 slices (13-bit post / pointers, bank mux, wrap logic), EBR +2.
+- Firmware (`scope_acq.c`): reads are page-bounded chunks (`fpga_ring_stream`, <= 256 B in one static buffer), never the whole ring in RAM.
+  - Frame stays 256 bytes. Fast steps (old 256-byte decimation below `SCOPE_ACQ_MINMAX_DECIM`) are unchanged: one ring byte per frame byte, window of 256 around the trigger.
+  - Otherwise the lowest decimation whose ring covers the 12 divisions; k = ceil(ring bytes per screen / 256) ring bytes per frame byte, each pair of frame bytes = (min, max) of 2k ring bytes (`a2k_reduce_*`); trigger sample at frame byte 128 (pair 64 starts on it); frame byte time = ring sample period x k.
+  - Digital: pass 1 reads word chunks backwards from the trigger word until the left screen edge is covered, pass 2 streams forward into `a2k_dig_stream_*` (same output as `a2k_dig_render` / `_mm`, host test). The ring fills with words, so a slow square takes `3072 words` of edges to fill (1.5 s at 1 kHz) before the first frame.
+  - Even/odd offset balance: decimation 0 with k > 1 corrects odd ring bytes with the last balance of the range (record statistics updated per chunk); k = 1 as before.
+- Whole-ring read at 24 MHz SCK (`fpga ring`, 24 pages of 256 B, 20 passes, 2026-12-18): 6.9 ms per pass (288 us per page; wire time of 6144 B alone is 2.05 ms).
+- Bench: `fpga/hantek/scripts/ring_bench.py` (V07 vs aw2 frames, trigger position, digital mode).

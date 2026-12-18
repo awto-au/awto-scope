@@ -55,6 +55,47 @@ bool fpga_has_digital(void)
 	return s_status.ok && s_ver >= 4;
 }
 
+uint16_t fpga_ring_depth(void)
+{
+	return s_status.ok && s_ver >= 5 ? FPGA_RING_DEPTH : FPGA_CAPTURE_DEPTH;
+}
+
+int fpga_ring_stream(uint16_t idx, size_t n, uint8_t *buf, fpga_chunk_fn fn, void *ctx)
+{
+	const uint16_t depth = fpga_ring_depth();
+	int rc = 0;
+
+	idx %= depth;
+	while (rc == 0 && n) {
+		const size_t m = MIN(n, (size_t)FPGA_MAX_BURST - (idx & (FPGA_MAX_BURST - 1)));
+
+		rc = fpga_read(FPGA_CAPTURE_BASE + idx, buf, m);
+		if (rc == 0) {
+			fn(buf, m, ctx);
+		}
+		idx = (idx + m) % depth;
+		n -= m;
+	}
+	return rc;
+}
+
+int fpga_ring_read(uint16_t idx, uint8_t *buf, size_t n)
+{
+	const uint16_t depth = fpga_ring_depth();
+	int rc = 0;
+
+	idx %= depth;
+	while (rc == 0 && n) {
+		const size_t m = MIN(n, (size_t)FPGA_MAX_BURST - (idx & (FPGA_MAX_BURST - 1)));
+
+		rc = fpga_read(FPGA_CAPTURE_BASE + idx, buf, m);
+		buf += m;
+		idx = (idx + m) % depth;
+		n -= m;
+	}
+	return rc;
+}
+
 static bool s_digital_wanted;
 
 void fpga_set_digital(bool on)
@@ -84,7 +125,7 @@ uint8_t fpga_last_status(void)
 	return s_last_status;
 }
 
-int fpga_capture(const struct fpga_trigger *trig, uint8_t *wp_trig)
+int fpga_capture(const struct fpga_trigger *trig, uint16_t *wp_trig)
 {
 	const uint8_t tcfg[] = { trig->edge, trig->level, trig->hyst };
 	const uint8_t arm = 1;
@@ -94,20 +135,27 @@ int fpga_capture(const struct fpga_trigger *trig, uint8_t *wp_trig)
 	int rc;
 	/* Fill + post at 250 MSa/s >> decim, x1.25 (aggressive limit) + 2 ms of SPI poll overhead.
 	 * Digital: a word ends at the latest after 16384 clocks = 131072 ns; fill + post + the trigger word. */
+	const uint32_t depth = fpga_ring_depth();
 	const int64_t limit_ms = trig->digital ?
-		(((int64_t)FPGA_CAPTURE_DEPTH / 2 + trig->post / 2 + 1) * 131072 * 5 / 4) / 1000000 + 2 :
-		(((((uint32_t)FPGA_CAPTURE_DEPTH + trig->post) << trig->decim) / 250u) * 5u / 4u) / 1000u + 2;
+		(((int64_t)depth / 2 + trig->post / 2 + 1) * 131072 * 5 / 4) / 1000000 + 2 :
+		(((((uint32_t)depth + trig->post) << trig->decim) / 250u) * 5u / 4u) / 1000u + 2;
+	const uint8_t post[2] = { trig->post, trig->post >> 8 };
+	const size_t pn = s_ver >= 5 ? 2 : 1;
 	const int64_t end = k_uptime_get() + limit_ms;
 
 	rc = fpga_write(FPGA_REG_FORCE, &force, 1);
 	rc = rc ?: fpga_write(FPGA_REG_TEDGE, tcfg, sizeof(tcfg));
 	rc = rc ?: fpga_write(FPGA_REG_DECIM, &decim, 1);
-	rc = rc ?: fpga_write(FPGA_REG_POSTDLY, &trig->post, 1);
+	rc = rc ?: fpga_write(FPGA_REG_POSTDLY, post, pn);
 	rc = rc ?: fpga_write(FPGA_REG_CTRL, &arm, 1);
 	for (int i = 0; rc == 0 && (i < CAPTURE_POLLS || k_uptime_get() < end); i++) {
 		rc = fpga_read(FPGA_REG_STATUS, &st, 1);
 		if (rc == 0 && (st & FPGA_STATUS_FROZEN)) {
-			return fpga_read(FPGA_REG_WPTRIG, wp_trig, 1);
+			uint8_t w[2] = { 0, 0 };
+
+			rc = fpga_read(FPGA_REG_WPTRIG, w, pn);
+			*wp_trig = w[0] | w[1] << 8;
+			return rc;
 		}
 	}
 	if (rc == 0) {

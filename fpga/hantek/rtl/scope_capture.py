@@ -3,6 +3,11 @@
 
 - Input: one (a, b) pair per valid clock; a is the earlier sample (#227).
 - Ring: depth/2 x 16 bits in one EBR, byte write enables; readback is per sample (byte).
+  split_mem (Diamond build): depth/4 words of 4 samples; words [0, 1024) in 4 byte-lane EBRs (1024 x 8),
+  the rest in 2 EBRs of 512 x 16 (one pair each); depth 6144 = 4096 + 2048 B, 6 EBR, any depth/4 <= 1536.
+  A pair memory is written whole: a lone last sample (post + trigger lane odd) also overwrites the oldest slot there,
+  so ring byte 0 (oldest) is not reliable in that case; consumers skip it.
+  Ring address = sample index (linear), the write pointer wraps at depth/2 pairs.
 - Trigger: both samples compared per clock, first crossing wins. Data is delayed to line up
   with the trigger pipeline, so wp_trig names the first sample past the threshold.
 - Contract (firmware scope_acq.c): wp_trig = trigger sample index; post_delay + 1 samples
@@ -37,7 +42,12 @@ class ScopeCapture(Elaboratable):
         self.split_mem = split_mem
         self.wr_domain = wr_domain
         assert not split_mem or sw == 8
-        assert depth & (depth - 1) == 0 and depth >= 4    # power of 2: fill saturates on its top bit
+        assert depth >= 4 and depth % 4 == 0
+        self.nwords = depth // 4
+        self.wa = min(self.nwords, 1024)                  # words in the 4 byte-lane memories
+        self.wb = self.nwords - self.wa                   # words in the 2 pair memories
+        assert split_mem or depth & (depth - 1) == 0      # single memory: power of 2
+        assert self.wa & (self.wa - 1) == 0 and self.wb in (0, 128, 256, 512, 1024)
         self.depth = depth
         self.rd_domain = rd_domain
         self.aw = (depth - 1).bit_length()
@@ -72,17 +82,30 @@ class ScopeCapture(Elaboratable):
         rd_hi = Signal()
         m.d[self.rd_domain] += rd_hi.eq(self.rd_addr[0])
         if self.split_mem:
-            mems = [Memory(shape=sw, depth=self.depth // 4, init=[]) for _ in range(4)]
+            wa, wb = self.wa, self.wb
+            abits = (wa - 1).bit_length(); bbits = (wb - 1).bit_length() if wb else 0
+            mems = [Memory(shape=sw, depth=wa, init=[]) for _ in range(4)]
             for i, mm in enumerate(mems):
                 m.submodules[f"mem{i}"] = mm
             wports = [mm.write_port(domain=self.wr_domain) for mm in mems]
             rports = [mm.read_port(domain=self.rd_domain) for mm in mems]
-            rd_sel = Signal(2)
-            m.d[self.rd_domain] += rd_sel.eq(self.rd_addr[:2])
-            m.d.comb += [r.addr.eq(self.rd_addr[2:]) for r in rports]
+            bmems = [Memory(shape=2 * sw, depth=wb, init=[]) for _ in range(2)] if wb else []
+            for i, mm in enumerate(bmems):
+                m.submodules[f"memb{i}"] = mm
+            bwports = [mm.write_port(domain=self.wr_domain) for mm in bmems]   # no byte enables: LSE does not infer them
+            brports = [mm.read_port(domain=self.rd_domain) for mm in bmems]
+            rd_sel = Signal(2); rd_b = Signal()
+            m.d[self.rd_domain] += [rd_sel.eq(self.rd_addr[:2]), rd_b.eq(self.rd_addr >= 4 * wa if wb else 0)]
+            m.d.comb += [r.addr.eq(self.rd_addr[2:2 + abits]) for r in rports]
+            m.d.comb += [r.addr.eq(self.rd_addr[2:2 + bbits]) for r in brports]
             with m.Switch(rd_sel):
                 for i in range(4):
-                    with m.Case(i): m.d.comb += self.rd_data.eq(rports[i].data)
+                    with m.Case(i):
+                        if wb:
+                            bd = brports[i >> 1].data
+                            m.d.comb += self.rd_data.eq(Mux(rd_b, bd[sw * (i & 1):sw * (i & 1) + sw], rports[i].data))
+                        else:
+                            m.d.comb += self.rd_data.eq(rports[i].data)
         else:
             m.submodules.mem = mem = Memory(shape=2 * sw, depth=self.depth // 2, init=[])
             wrp = mem.write_port(granularity=sw)
@@ -177,50 +200,56 @@ class ScopeCapture(Elaboratable):
                 m.d.sync += hc.eq(hc - 1)
             with m.If(self.arm):
                 m.d.sync += [he.eq(0), hc.eq(0)]
+            in_b = Signal()
+            m.d.comb += in_b.eq(cadr >= wa if wb else 0)
             for i, wp_ in enumerate(wports):
-                m.d.comb += [wp_.addr.eq(cadr), wp_.data.eq(cw[8 * i:8 * i + 8]),
-                             wp_.en.eq(cen[i] & (hc != 0))]
+                m.d.comb += [wp_.addr.eq(cadr[:abits]), wp_.data.eq(cw[8 * i:8 * i + 8]),
+                             wp_.en.eq(cen[i] & (hc != 0) & ~in_b)]
+            for j, wp_ in enumerate(bwports):
+                m.d.comb += [wp_.addr.eq(cadr[:bbits]), wp_.data.eq(cw[16 * j:16 * j + 16]),
+                             wp_.en.eq((hc != 0) & in_b & (cen[2 * j] | cen[2 * j + 1]))]
         else:
             m.d.comb += [wrp.addr.eq(wr), wrp.data.eq(Cat(a2, b2)),
                          wrp.en.eq(Cat(en_a & v2, en_b & v2))]
 
-        # Pre-trigger fill hold-off: a trigger counts only once this capture's samples will
-        # fill the ring (fill + 1 + post + 1 >= depth). fill_ok is one pair late: conservative.
-        fill = Signal(range(self.depth + 1))
-        need = Signal(range(self.depth))
-        fill_ok = Signal()
-        m.d.sync += [need.eq(Mux(self.post_delay >= self.depth - 2, 0,
-                                 self.depth - 2 - self.post_delay)),
-                     fill_ok.eq(fill >= need)]
-        # Post-trigger pairs, precomputed per trigger lane k (post_delay is static while armed):
-        # post + k samples remain after the trigger pair -> ceil(/2) pairs; odd -> last pair
-        # writes only a. Registered flags keep compares off the FSM's enable path.
-        npairs = [Signal(self.pbits, name=f"npairs{k}") for k in (0, 1)]
+        # Pre-trigger fill hold-off: a trigger counts only once this capture's samples will fill the ring.
+        # fp = pairs still missing from a full ring (-1 per pair, from (depth - 2) / 2); ok once 2 fp <= post
+        # (fill + 1 + post + 1 >= depth); fill_ok trails by one cycle: conservative. post >= depth - 2: ok at arm.
+        fp = Signal(range(self.depth // 2)); fp_ok = Signal(); fill_ok = Signal()
+        half = self.depth // 2
+        wlast = Signal()                     # wr == half - 1: next advance wraps
+        def advance():
+            m.d.sync += [wr.eq(Mux(wlast, 0, wr + 1)), wlast.eq(wr == half - 2)]
+        post_r = Signal(self.pbits)          # post_delay comes from the bus clock: one register before any logic
+        m.d.sync += [fill_ok.eq(fp_ok), post_r.eq(self.post_delay)]
+        # Pairs after the trigger pair: n = (post >> 1) + cin, cin = post[0] for a trigger on a, 1 on b; `left` counts from
+        # post >> 1, `last` flags the final pair. An odd (post[0] ^ k) writes only a in the last pair.
+        p2 = post_r[1:]
         nlast = [Signal(name=f"nlast{k}") for k in (0, 1)]
         nodd = [Signal(name=f"nodd{k}") for k in (0, 1)]
+        m.d.sync += [nlast[0].eq(Mux(post_r[0], p2 == 0, p2 == 1)), nlast[1].eq(p2 == 0)]
         for k in (0, 1):
-            m.d.sync += [npairs[k].eq((self.post_delay + k + 1) >> 1),
-                         nlast[k].eq(npairs[k] == 1), nodd[k].eq(self.post_delay[0] ^ k)]
+            m.d.sync += nodd[k].eq(post_r[0] ^ k)
         post_zero = Signal()
-        m.d.sync += post_zero.eq(self.post_delay == 0)
-        left = Signal(self.pbits); last = Signal(); odd = Signal()
+        m.d.sync += post_zero.eq(post_r == 0)
+        left = Signal(self.pbits - 1); last = Signal(); odd = Signal(); cin = Signal()
 
         with m.FSM():
             with m.State("IDLE"):
                 m.d.comb += self.frozen.eq(1)
                 with m.If(self.arm):
-                    m.d.sync += [wr.eq(0), fill.eq(0), fill_ok.eq(0)]   # fill_ok must not outlive the old fill
+                    m.d.sync += [wr.eq(0), wlast.eq(0), fp.eq(half - 1), fp_ok.eq(0), fill_ok.eq(0)]   # fill_ok must not outlive the old fill
                     m.next = "ARMED"
             with m.State("ARMED"):
                 m.d.comb += [self.armed.eq(1), en_a.eq(1), en_b.eq(1)]
                 with m.If(v2):
-                    m.d.sync += wr.eq(wr + 1)
-                    with m.If(~fill[-1]):                     # saturate at depth (power of 2)
-                        m.d.sync += fill.eq(fill + 2)
+                    advance()
+                    with m.If(~fp_ok):
+                        m.d.sync += [fp.eq(fp - 1), fp_ok.eq((fp << 1) <= post_r)]
                     with m.If(fire & fill_ok):
                         # trigger at a (k=0) or b (k=1); k=0 already wrote 1 post sample (b)
                         m.d.sync += [self.wp_trig.eq(Cat(~ev0, wr)),
-                                     left.eq(Mux(ev0, npairs[0], npairs[1])),
+                                     left.eq(p2), cin.eq(Mux(ev0, post_r[0], 1)),
                                      last.eq(Mux(ev0, nlast[0], nlast[1])),
                                      odd.eq(Mux(ev0, nodd[0], nodd[1]))]
                         with m.If(ev0 & post_zero):
@@ -231,13 +260,14 @@ class ScopeCapture(Elaboratable):
                 m.d.comb += [self.armed.eq(1), self.triggered.eq(1),
                              en_a.eq(1), en_b.eq(~(last & odd))]
                 with m.If(v2):
-                    m.d.sync += [wr.eq(wr + 1), left.eq(left - 1), last.eq(left == 2)]
+                    advance()
+                    m.d.sync += [left.eq(left - 1), last.eq(left == 2 - cin)]
                     with m.If(last):
                         m.next = "FROZEN"
             with m.State("FROZEN"):
                 m.d.comb += [self.triggered.eq(1), self.frozen.eq(1)]
                 with m.If(self.arm):
-                    m.d.sync += [wr.eq(0), fill.eq(0), fill_ok.eq(0)]   # fill_ok must not outlive the old fill
+                    m.d.sync += [wr.eq(0), wlast.eq(0), fp.eq(half - 1), fp_ok.eq(0), fill_ok.eq(0)]   # fill_ok must not outlive the old fill
                     m.next = "ARMED"
         return m
 
@@ -257,7 +287,9 @@ def run_case(edge_at, post, depth=256, early=range(10, 20), edge=EDGE_RISING):
         ctx.set(dut.trig_level, 128); ctx.set(dut.trig_hyst, 8)
         ctx.set(dut.trig_edge, edge); ctx.set(dut.post_delay, post)
         ctx.set(dut.a, x(0)); ctx.set(dut.b, x(1))
-        ctx.set(dut.arm, 1); await ctx.tick(); ctx.set(dut.arm, 0)
+        ctx.set(dut.stb, 0)
+        for _ in range(4): await ctx.tick()           # post_delay -> need -> fl take 2 clocks; the bus writes them long before arm
+        ctx.set(dut.stb, 1); ctx.set(dut.arm, 1); await ctx.tick(); ctx.set(dut.arm, 0)
         for k in range(1, (edge_at + 2 * depth) // 2):
             ctx.set(dut.a, x(2 * k)); ctx.set(dut.b, x(2 * k + 1))
             await ctx.tick()
@@ -306,7 +338,9 @@ def run_dig(xs, post, edge=EDGE_RISING, depth=256, force=False):
         ctx.set(dut.trig_level, 128); ctx.set(dut.trig_hyst, 8)
         ctx.set(dut.trig_edge, edge); ctx.set(dut.post_delay, post); ctx.set(dut.dig, 1); ctx.set(dut.force, int(force))
         ctx.set(dut.a, xs[0]); ctx.set(dut.b, xs[1])
-        ctx.set(dut.arm, 1); await ctx.tick(); ctx.set(dut.arm, 0)
+        ctx.set(dut.stb, 0)
+        for _ in range(4): await ctx.tick()
+        ctx.set(dut.stb, 1); ctx.set(dut.arm, 1); await ctx.tick(); ctx.set(dut.arm, 0)
         for k in range(1, len(xs) // 2):
             ctx.set(dut.a, xs[2 * k]); ctx.set(dut.b, xs[2 * k + 1])
             await ctx.tick()

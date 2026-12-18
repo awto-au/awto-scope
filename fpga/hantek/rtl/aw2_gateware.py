@@ -37,11 +37,11 @@ CMD_READ, CMD_WRITE = 0x03, 0x02
 P_CMD, P_AHI, P_ALO, P_DATA = range(4)
 # register map (SPI-v2, see fpga-spi-v2.md)
 R_STATUS, R_CTRL   = 0x1C00, 0x1C01
-R_WPTRIG           = 0x1C04
+R_WPTRIG           = 0x1C04           # wp_trig [7:0]; [12:8] at +1 (version >= 5)
 R_TEDGE, R_TLEVEL, R_THYST = 0x1C10, 0x1C11, 0x1C12
 R_DECIM            = 0x1C14           # [3:0] log2 decimation, [4] MINMAX (min/max pair per window), see decimate.py,
                                       # [5] digital mode (run-length words in the ring, decimation 0), see scope_capture.py
-R_POSTDLY          = 0x1C18
+R_POSTDLY          = 0x1C18           # post [7:0]; [12:8] at 0x1C19 (version >= 5)
 R_AFE1, R_AFE2     = 0x1D00, 0x1D01   # CH1/CH2 front-end byte -> U7/U1 74HC595
 R_AFE_DIV          = 0x1D02           # shift step = value + 1 fabric clocks (default 31)
 AFE_DIV_INIT       = 31
@@ -57,9 +57,12 @@ R_AWG_AMP          = 0x1E28           # 2 bytes LE, stock REG1c scale: gain = wo
 R_AWG_OFF          = 0x1E2A           # 2 bytes LE, stock REG1e scale: 0x7FFF = 0 V, bits [15:4] used
 AWG_AMP_BITS       = 4                # gain = q / 16, q 0..15 (pipeline below is written for 4 terms)
 R_VER, R_PLL       = 0x1F08, 0x1F09   # version byte, bit0 = PLL lock
+RING_END           = 0x1800           # ring reads below this address (6144 B); registers from 0x1C00
 R_IDENT            = 0x1F10           # 4 bytes "AW2G"
 IDENT = b"AW2G"
-VERSION = 4        # 2 MINMAX decimation; 3 no on-chip interleave cal (MCU balances A/B); 4 digital mode
+VERSION = 5        # 2 MINMAX decimation; 3 no on-chip interleave cal (MCU balances A/B); 4 digital mode; 5 ring 6144 B
+RING_DEPTH = 6144  # byte-frontend ring: 4 x 1024 B + 2 x 512 x 16 bit = 6 EBR (the sine ROM is the 7th)
+POST_BITS = 13
 
 
 class Aw2Gateware(Elaboratable):
@@ -111,7 +114,7 @@ class Aw2Gateware(Elaboratable):
         if bm:
             m.domains.bus = ClockDomain("bus")      # clock/reset come in as ports
         m.submodules.dec  = dec  = Decimate()
-        m.submodules.cap  = cap  = ScopeCapture(depth=self.depth, rd_domain=rdd, split_mem=bm, pbits=8)
+        m.submodules.cap  = cap  = ScopeCapture(depth=self.depth, rd_domain=rdd, split_mem=bm, pbits=POST_BITS if bm else 8)
 
         m.d.comb += [dec.a.eq(self.adc_a), dec.b.eq(self.adc_b), dec.stb.eq(self.stb),
                      cap.a.eq(dec.out_a), cap.b.eq(dec.out_b), cap.stb.eq(dec.out_stb)]
@@ -135,7 +138,7 @@ class Aw2Gateware(Elaboratable):
         r_edge  = Signal(2)
         r_level = Signal(8, init=128)
         r_hyst  = Signal(8, init=4)
-        r_post  = Signal(8, init=30)
+        r_post  = Signal(POST_BITS if bm else 8, init=30)
         r_decim = Signal(6)
         arm_tgl = Signal()
         m.d.comb += [cap.trig_edge.eq(r_edge), cap.trig_level.eq(r_level),
@@ -233,7 +236,7 @@ class Aw2Gateware(Elaboratable):
             """Register writes; a = address signal, data = byte, in the config domain."""
             w = [(R_CTRL, [arm_tgl.eq(~arm_tgl)]), (R_TEDGE, [r_edge.eq(data)]),
                  (R_TLEVEL, [r_level.eq(data)]), (R_THYST, [r_hyst.eq(data)]),
-                 (R_POSTDLY, [r_post.eq(data)]), (R_DECIM, [r_decim.eq(data)]),
+                 (R_POSTDLY, [r_post[:8].eq(data)]), (R_DECIM, [r_decim.eq(data)]),
                  (R_AFE1, [afe_val[1].eq(data), afe_tgl[1].eq(~afe_tgl[1])]),
                  (R_AFE2, [afe_val[0].eq(data), afe_tgl[0].eq(~afe_tgl[0])]),
                  (R_AFE_DIV, [r_afe_div.eq(data)])]
@@ -242,6 +245,7 @@ class Aw2Gateware(Elaboratable):
                       (R_PWM2L, [r_pwm[1][:8].eq(data)]), (R_PWM2H, [r_pwm[1][8:].eq(data)]),
                       (R_FAST, [r_fast.eq(data)]), (R_FORCE, [r_force.eq(data)]),
                       (R_AWG_CTRL, [r_awg.eq(data)])]
+                w += [(R_POSTDLY + 1, [r_post[8:].eq(data)])]
                 w += [(R_AWG_FREQ + i, [r_freq[8 * i:8 * i + 8].eq(data)]) for i in range(4)]
                 w += [(R_AWG_AMP + 1, [r_amp.eq(data[7 - AWG_AMP_BITS:7])]),
                       (R_AWG_OFF, [r_off[:4].eq(data[4:])]), (R_AWG_OFF + 1, [r_off[4:].eq(data)])]
@@ -254,12 +258,12 @@ class Aw2Gateware(Elaboratable):
         # sampled asynchronously: read them while stable (wp_trig only changes while armed).
         is_ring = Signal(); reg_byte = Signal(8)
         def read_mux(a):
-            m.d[frmd] += is_ring.eq(a[12:] == 0)
+            m.d[frmd] += is_ring.eq(a < RING_END if bm else a[12:] == 0)
             m.d[frmd] += reg_byte.eq(0xA5)
             r = [(R_STATUS, Cat(cap.armed, cap.triggered, cap.frozen)), (R_WPTRIG, cap.wp_trig),
                  (0x1FFF, 0xA5)]
             if bm:
-                r += [(R_VER, VERSION), (R_PLL, pll_s)]
+                r += [(R_WPTRIG + 1, cap.wp_trig[8:]), (R_VER, VERSION), (R_PLL, pll_s)]
                 r += [(R_IDENT + i, ch) for i, ch in enumerate(IDENT)]
             def do(v):
                 m.d[frmd] += reg_byte.eq(v)
@@ -611,8 +615,123 @@ def simulate_byte():
     return ok_cap and ok_pwm and ok_id and ok_afe and ok_awg and ok_force and ok_mm and ok_dig
 
 
+def simulate_ring(depth=RING_DEPTH):
+    """Full-depth byte-frontend ring: step capture at several post values, every ring byte checked.
+
+    Sample i = 10 + i % 100 before the step at E, 200 + i % 50 from E on; oldest ring byte = sample E - (depth - post - 2),
+    wp_trig = E mod depth, ring read in 256-byte pages through the byte port (page addressing as the MCU does)."""
+    dut = Aw2Gateware(depth=depth, frontend="byte")
+    res = {}
+    flags = {"go": False, "E": depth + 1000}
+
+    def x(i):
+        return 10 + i % 100 if i < flags["E"] else 200 + i % 50
+
+    async def bus_tick(ctx, n=1):
+        for _ in range(n): await ctx.tick("bus")
+
+    async def send(ctx, b):
+        ctx.set(dut.rx_data, b); ctx.set(dut.rx_valid, 1)
+        await bus_tick(ctx); ctx.set(dut.rx_valid, 0); await bus_tick(ctx, 2)
+
+    async def frame(ctx, cmd, addr, data=(), reads=0):
+        for b in (cmd, addr >> 8, addr & 0xFF, *data): await send(ctx, b)
+        got = []
+        for _ in range(reads):
+            await bus_tick(ctx, 3)
+            got.append(ctx.get(dut.tx_data))
+            ctx.set(dut.tx_pop, 1); await bus_tick(ctx); ctx.set(dut.tx_pop, 0)
+        ctx.set(dut.frame_end, 1); await bus_tick(ctx); ctx.set(dut.frame_end, 0)
+        await bus_tick(ctx, 2)
+        return got
+
+    async def feeder(ctx):
+        i = 0
+        while not flags.get("done"):
+            if flags.get("sq"):          # digital: 7-sample plateaus 60 / 200
+                i += 2
+                ctx.set(dut.adc_a, 200 if ((i - 2) // 7) % 2 else 60); ctx.set(dut.adc_b, 200 if ((i - 1) // 7) % 2 else 60)
+                await ctx.tick(); continue
+            if flags["go"]:
+                ctx.set(dut.adc_a, x(i)); ctx.set(dut.adc_b, x(i + 1)); i += 2
+            else:
+                i = 0
+                ctx.set(dut.adc_a, 10); ctx.set(dut.adc_b, 11)
+            await ctx.tick()
+            if i > flags["E"] + 2 * depth:
+                flags["go"] = False
+
+    async def tb(ctx):
+        ctx.set(dut.pll_lock, 1)
+        await bus_tick(ctx, 4)
+        for post, odd_e in ((depth // 2 - 2, 0), (depth // 2 - 3, 0), (depth // 2 - 2, 1), (depth // 2 - 3, 1), (100, 1), (0, 0), (0, 1)):
+            flags["E"] = depth + 1000 + odd_e
+            for reg, v in ((0x1C11, 128), (0x1C12, 8), (0x1C10, 0), (0x1C18, post & 0xFF), (0x1C19, post >> 8), (0x1C14, 0)):
+                await frame(ctx, CMD_WRITE, reg, data=[v])
+            await frame(ctx, CMD_WRITE, 0x1C01, data=[1])
+            await bus_tick(ctx, 8)
+            flags["go"] = True
+            while True:
+                await bus_tick(ctx, 200)
+                st = (await frame(ctx, CMD_READ, 0x1C00, reads=1))[0]
+                if st & 0b100 and st & 0b010: break
+            flags["go"] = False
+            wp = (await frame(ctx, CMD_READ, 0x1C04, reads=2))
+            wp = wp[0] | wp[1] << 8
+            oldest = (wp + post + 2) % depth
+            ring = []
+            for pos in range(0, depth, 256):
+                ring += await frame(ctx, CMD_READ, pos, reads=256)
+            res[(post, odd_e)] = (wp, oldest, ring, flags["E"])
+            await bus_tick(ctx, 20)
+        # digital mode: the whole ring holds run-length words of the Schmitt bits of a 14-sample square
+        post = 8
+        for reg, v in ((0x1C11, 128), (0x1C12, 8), (0x1C10, 0), (0x1C18, post), (0x1C19, 0), (0x1C14, 0x20)):
+            await frame(ctx, CMD_WRITE, reg, data=[v])
+        await frame(ctx, CMD_WRITE, 0x1C01, data=[1])
+        await bus_tick(ctx, 8)
+        flags["sq"] = True
+        while True:
+            await bus_tick(ctx, 400)
+            st = (await frame(ctx, CMD_READ, 0x1C00, reads=1))[0]
+            if st & 0b100 and st & 0b010: break
+        flags["sq"] = False
+        wp = await frame(ctx, CMD_READ, 0x1C04, reads=2)
+        ring = []
+        for pos in range(0, depth, 256):
+            ring += await frame(ctx, CMD_READ, pos, reads=256)
+        res["dig"] = (wp[0] | wp[1] << 8, ring, post)
+        flags["done"] = True
+
+    s = Simulator(dut)
+    s.add_clock(8e-9, phase=4e-9); s.add_clock(16e-9, phase=4e-9, domain="bus")
+    s.add_testbench(tb); s.add_testbench(feeder); s.run()
+    allok = True
+    for (post, odd_e), (wp, oldest, ring, E) in [(k, v) for k, v in res.items() if k != "dig"]:
+        lin = [ring[(oldest + j) % depth] for j in range(depth)]
+        t0 = E - (depth - post - 2)                    # sample index of the oldest ring byte
+        want = [10 + i % 100 if i < E else 200 + i % 50 for i in range(t0, t0 + depth)]
+        bad = [j for j in range(1, depth) if lin[j] != want[j]]   # byte 0 (oldest) is not reliable, see scope_capture.py
+        ok = not bad                                   # wp_trig = E + idle pairs before the feed, mod depth
+        allok &= ok
+        print(f"  ring {depth}: post {post:5} edge lane {odd_e}: wp_trig {wp}, oldest {oldest}, mismatches {len(bad)}"
+              f"{' first ' + str([(j, lin[j], want[j]) for j in bad[:3]]) if bad else ''}  {'PASS' if ok else 'FAIL'}")
+    wp, ring, post = res["dig"]
+    o = (wp + post + 2) % depth
+    lin = ring[o:] + ring[:o]
+    bits = []
+    for k in range(2, depth - 1, 2):     # skip the oldest word: byte 0 is not reliable
+        w = lin[k] | lin[k + 1] << 8
+        bits += [w >> 14 & 1, w >> 15 & 1] * ((w & 0x3FFF) + 1)
+    pat = [1 if (i // 7) % 2 else 0 for i in range(28 + len(bits))]
+    ok = len(bits) > 2 * (depth // 2 - 4) and wp % 2 == 0 and any(pat[q:q + len(bits)] == bits for q in range(0, 28, 2))
+    allok &= ok
+    print(f"  ring {depth}: digital, post {post // 2} words: wp_trig {wp}, {len(bits) // 2} clocks in {depth // 2 - 1} words match the square  {'PASS' if ok else 'FAIL'}")
+    return allok
+
+
 def emit_byte(path):
-    d = Aw2Gateware(depth=256, frontend="byte")
+    d = Aw2Gateware(depth=RING_DEPTH, frontend="byte")
     v = verilog.convert(d, name="aw2_gateware", ports=d.ports())
     # zero-init blocks of the ring memories stop LSE inferring EBR; EBR powers up zero anyway
     v = re.sub(r"  initial begin\n(?:    \w+\[\d+\] = \d+'h0+;\n)+  end\n", "", v)
@@ -624,10 +743,13 @@ if __name__ == "__main__":
     import argparse
     ap = argparse.ArgumentParser()
     ap.add_argument("--byte-sim", action="store_true", help="self-test the byte-frontend variant only")
+    ap.add_argument("--ring-sim", action="store_true", help="self-test the full-depth ring (byte frontend) only")
     ap.add_argument("--emit-byte", metavar="PATH", help="emit the byte-frontend Verilog (Diamond build) and exit")
     a = ap.parse_args()
     if a.emit_byte:
         emit_byte(a.emit_byte); raise SystemExit(0)
+    if a.ring_sim:
+        raise SystemExit(0 if simulate_ring() else 1)
     if a.byte_sim:
         raise SystemExit(0 if simulate_byte() else 1)
     raise SystemExit(0 if simulate() else 1)

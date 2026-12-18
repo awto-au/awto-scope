@@ -1,0 +1,48 @@
+#include "a2k/dsp/ring_reduce.h"
+
+void a2k_reduce_init(struct a2k_reduce *r, uint8_t *out, size_t ncols, unsigned k)
+{
+	*r = (struct a2k_reduce){ .out = out, .ncols = ncols, .k = k ? k : 1 };
+}
+
+void a2k_reduce_feed(struct a2k_reduce *r, const uint8_t *b, size_t n)
+{
+	for (size_t i = 0; i < n && r->o < r->ncols; i++) {
+		if (r->k == 1) {
+			r->out[r->o++] = b[i];
+			continue;
+		}
+		if (r->cnt == 0) {
+			r->mn = r->mx = b[i];
+		} else if (b[i] < r->mn) {
+			r->mn = b[i];
+		} else if (b[i] > r->mx) {
+			r->mx = b[i];
+		}
+		if (++r->cnt == 2 * r->k) {
+			r->cnt = 0;
+			r->out[r->o++] = r->mn;
+			if (r->o < r->ncols) {
+				r->out[r->o++] = r->mx;
+			}
+		}
+	}
+}
+
+void a2k_reduce_end(struct a2k_reduce *r, uint8_t fill)
+{
+	while (r->o < r->ncols) {
+		r->out[r->o++] = fill;
+	}
+}
+
+void a2k_il_acc_add(struct a2k_il_acc *a, const uint8_t *b, size_t n, uint32_t first_index)
+{
+	for (size_t i = 0; i < n; i++) {
+		const unsigned par = (first_index + i) & 1u;
+
+		a->sum[par] += b[i];
+		a->cnt[par]++;
+		a->clipped |= b[i] == 0 || b[i] == 255;
+	}
+}

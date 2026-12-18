@@ -8,22 +8,23 @@
 #include "a2k_board/drv.h"
 
 /* aw2_gateware SPI-v2 address map (fpga/hantek/rtl/aw2_gateware.py) */
-#define FPGA_CAPTURE_BASE   0x0000u   /* frozen capture ring; low 8 bits wrap */
-#define FPGA_CAPTURE_DEPTH  256u
+#define FPGA_CAPTURE_BASE   0x0000u   /* frozen capture ring, address = ring index; a burst wraps within its 256-byte page */
+#define FPGA_CAPTURE_DEPTH  256u      /* scope frame length (samples or (min,max) bytes) and the ring of images before version 5 */
+#define FPGA_RING_DEPTH     6144u     /* ring of image version >= 5: 6 EBR (4 x 1024 B + 2 x 512 x 16 bit), a multiple of the page */
 #define FPGA_REG_STATUS     0x1C00u   /* FPGA_STATUS_* bits */
 #define FPGA_REG_CTRL       0x1C01u   /* any write arms a capture */
-#define FPGA_REG_WPTRIG     0x1C04u   /* ring index of the trigger sample */
+#define FPGA_REG_WPTRIG     0x1C04u   /* ring index of the trigger sample, 2 bytes LE from image version 5 (1 before) */
 #define FPGA_REG_TEDGE      0x1C10u   /* FPGA_EDGE_*; TLEVEL and THYST follow at +1, +2 */
 #define FPGA_REG_DECIM      0x1C14u   /* [3:0] log2 decimation: 250 MSa/s >> n; [4] MINMAX (image version >= 2) */
 #define FPGA_DECIM_DIGITAL  BIT(5)    /* image version >= 4: ring holds run-length words of the Schmitt bits (level +- hyst), decim must be 0 */
 #define FPGA_DECIM_MINMAX   BIT(4)    /* ring holds (min, max) per window of 2^n clocks instead of subsampled A */
-#define FPGA_REG_POSTDLY    0x1C18u   /* samples captured after the trigger */
+#define FPGA_REG_POSTDLY    0x1C18u   /* samples captured after the trigger, 2 bytes LE from image version 5 (1 before) */
 #define FPGA_REG_FORCE      0x1C08u   /* bit0: forced trigger, fires once the ring is full (EFB image) */
 #define FPGA_REG_AWG_CTRL   0x1E20u   /* [0] run, [2:1] wave, [3] pin 60 level (EFB image) */
 #define FPGA_REG_AWG_FREQ   0x1E24u   /* 4 bytes LE, f = word * 125 MHz / 2^32 */
 #define FPGA_REG_AWG_AMP    0x1E28u   /* 2 bytes LE, stock REG1c scale; bits [14:11] used: gain = word / 0x8000, max 15/16 */
 #define FPGA_REG_AWG_OFF    0x1E2Au   /* 2 bytes LE, stock REG1e scale: 0x7FFF = 0 V; bits [15:4] used */
-#define FPGA_REG_VER        0x1F08u   /* image version byte: 2 = MINMAX decimation, 3 = no on-chip interleave cal, config regs write-only, 4 = digital mode */
+#define FPGA_REG_VER        0x1F08u   /* image version byte: 2 = MINMAX decimation, 3 = no on-chip interleave cal, config regs write-only, 4 = digital mode, 5 = ring 6144 B, 13-bit wp_trig / post */
 #define FPGA_REG_PWM1       0x1D10u   /* CH1 offset PWM word, 2 bytes LE, pad 3; CH2 at +2, pad 2 */
 #define FPGA_REG_FAST       0x1D20u   /* bit0 FAST CH1, bit1 FAST CH2, bit2 drive the CH2 offset pad (EFB image) */
 #define FPGA_FAST_CH1       BIT(0)
@@ -57,7 +58,7 @@ struct fpga_trigger {
 	uint8_t edge;
 	uint8_t level;
 	uint8_t hyst;
-	uint8_t post;
+	uint16_t post;   /* < ring depth - 2; the ring holds depth - post - 2 samples before the trigger */
 	uint8_t decim;   /* log2; 0 = 250 MSa/s */
 	bool    force;   /* trigger without an edge once the ring has filled (EFB image only) */
 	bool    minmax;  /* decim >= 1: (min, max) pairs; needs fpga_has_minmax() */
@@ -72,6 +73,8 @@ void             fpga_set_efb_framing(bool efb);
 bool             fpga_has_minmax(void);
 /* Loaded image implements FPGA_DECIM_DIGITAL (version >= 4). */
 bool             fpga_has_digital(void);
+/* Ring depth of the loaded image: FPGA_RING_DEPTH from version 5, else FPGA_CAPTURE_DEPTH. */
+uint16_t         fpga_ring_depth(void);
 /* Digital mode requested by the user (shell `fpga dig on|off`); the scope backend follows it when the image has it. */
 void             fpga_set_digital(bool on);
 /* MCU even/odd offset correction of aw2 captures (default on; shell `fpga il on|off`, for A/B benches). */
@@ -86,7 +89,12 @@ static inline uint8_t fpga_decim_byte(const struct fpga_trigger *t)
 int              fpga_read(uint16_t addr, uint8_t *buf, size_t n);
 int              fpga_write(uint16_t addr, const uint8_t *buf, size_t n);
 /* Set the trigger, arm, wait for the freeze; *wp_trig = ring index of the trigger sample. */
-int              fpga_capture(const struct fpga_trigger *trig, uint8_t *wp_trig);
+int              fpga_capture(const struct fpga_trigger *trig, uint16_t *wp_trig);
+/* Ring bytes [idx, idx + n) (wrapping at the ring depth) into buf; split into page-bounded bursts. */
+int              fpga_ring_read(uint16_t idx, uint8_t *buf, size_t n);
+typedef void (*fpga_chunk_fn)(uint8_t *chunk, size_t n, void *ctx);
+/* Same range streamed forward: fn gets each page-bounded chunk (<= FPGA_MAX_BURST, in buf, which must hold that; fn may change it). */
+int              fpga_ring_stream(uint16_t idx, size_t n, uint8_t *buf, fpga_chunk_fn fn, void *ctx);
 /* AWG on the aw2 DDS (EFB image): wave 0 sine, 1 square, 2 ramp, 3 triangle; hz <= 62.5 MHz.
  * amp/off use the stock REG1c/REG1e words (stock sine: amp 0x6665, off 0x7FFF = 0 V); amp is
  * rounded to the gateware's 4 bits (step 0x800, max 0x7800). pin60 = level on the amp enable/mute pin

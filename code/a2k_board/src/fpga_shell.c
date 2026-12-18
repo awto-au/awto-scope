@@ -105,13 +105,14 @@ static int cmd_write(const struct shell *sh, size_t argc, char **argv)
 	return rc;
 }
 
-/* Digital capture: the words oldest first, with the time of each run's first sample from the trigger sample. */
-static int dig_print(const struct shell *sh, const struct fpga_trigger *trig, uint8_t wp)
+/* Digital capture: the last FPGA_CAPTURE_DEPTH / 2 words (up to the newest), with the time of each run's first sample from the trigger sample. */
+static int dig_print(const struct shell *sh, const struct fpga_trigger *trig, uint16_t wp)
 {
 	static uint8_t ring[FPGA_CAPTURE_DEPTH];
-	const uint16_t oldest = (uint16_t)((wp + trig->post + 2) & (FPGA_CAPTURE_DEPTH - 1));
-	const unsigned int tw = (unsigned int)(FPGA_CAPTURE_DEPTH - trig->post - 2) / 2;   /* trigger word */
-	int rc = fpga_read(FPGA_CAPTURE_BASE + oldest, ring, sizeof(ring));
+	const uint16_t depth = fpga_ring_depth();
+	const uint16_t oldest = (uint16_t)((wp + trig->post + 2) % depth);
+	const unsigned int tw = (unsigned int)(depth - trig->post - 2) / 2 - (depth - FPGA_CAPTURE_DEPTH) / 2;   /* trigger word in the printed window */
+	int rc = fpga_ring_read((uint16_t)((oldest + depth - FPGA_CAPTURE_DEPTH) % depth), ring, sizeof(ring));
 
 	if (rc) {
 		shell_error(sh, "fpga capture: ring read rc=%d", rc);
@@ -158,7 +159,7 @@ static int cmd_capture(const struct shell *sh, size_t argc, char **argv)
 	struct fpga_trigger trig = { .edge = FPGA_EDGE_RISING, .level = 128, .hyst = 8 };
 	uint32_t n = 16, level = 128, decim = 0;
 	static uint8_t win[FPGA_CAPTURE_DEPTH];
-	uint8_t wp = 0;
+	uint16_t wp = 0;
 
 	if ((argc > 1 && !a2k_parse_hex(argv[1], 0xFF, &level)) ||
 	    (argc > 2 && !a2k_parse_num(argv[2], 250, &n)) ||
@@ -187,9 +188,10 @@ static int cmd_capture(const struct shell *sh, size_t argc, char **argv)
 	if (trig.digital) {
 		return dig_print(sh, &trig, wp);
 	}
-	uint16_t start = (uint16_t)((wp - n / 2) & (FPGA_CAPTURE_DEPTH - 1));
+	const uint16_t depth = fpga_ring_depth();
+	uint16_t start = (uint16_t)((wp + depth - n / 2) % depth);
 
-	rc = fpga_read(FPGA_CAPTURE_BASE + start, win, n);
+	rc = fpga_ring_read(start, win, n);
 	if (rc) {
 		shell_error(sh, "fpga capture: window read rc=%d", rc);
 		return rc;
@@ -198,6 +200,39 @@ static int cmd_capture(const struct shell *sh, size_t argc, char **argv)
 		    trig.level, trig.decim, 4u << trig.decim, wp, start);
 	hexdump(sh, start, win, n);
 	return 0;
+}
+
+static void ring_sum_fn(uint8_t *c, size_t n, void *ctx)
+{
+	uint32_t *sum = ctx;
+
+	for (size_t i = 0; i < n; i++) {
+		*sum += c[i];
+	}
+}
+
+/* fpga ring [reps]: read the whole ring in page-bounded bursts (frozen or not), print the time per pass */
+static int cmd_ring(const struct shell *sh, size_t argc, char **argv)
+{
+	static uint8_t page[FPGA_MAX_BURST];
+	uint32_t reps = 10, sum = 0;
+	const uint16_t depth = fpga_ring_depth();
+
+	if (argc > 1 && (!a2k_parse_num(argv[1], 1000, &reps) || reps == 0)) {
+		shell_error(sh, "fpga ring: [reps 1..1000]");
+		return -EINVAL;
+	}
+	const uint32_t t0 = k_cycle_get_32();
+	int rc = 0;
+
+	for (uint32_t i = 0; i < reps && !rc; i++) {
+		rc = fpga_ring_stream(0, depth, page, ring_sum_fn, &sum);
+	}
+	const uint32_t us = k_cyc_to_us_floor32(k_cycle_get_32() - t0);
+
+	shell_print(sh, "fpga ring: %u B x %u, %u us per pass (%u pages), byte sum %u, rc %d", depth, reps, us / reps,
+		    depth / FPGA_MAX_BURST, sum, rc);
+	return rc;
 }
 
 /* fpga offset <1|2> <hex word>: front-end offset PWM (pads 3 and 2); high fraction = 1 - word / 65536 */
@@ -387,6 +422,7 @@ SHELL_SUBCMD_ADD((fpga), ident, NULL, "Stock design ident register (REG 0x05)", 
 SHELL_SUBCMD_ADD((fpga), read, NULL, "read <addr hex> [n dec]", cmd_read, 2, 1);
 SHELL_SUBCMD_ADD((fpga), write, NULL, "write <addr hex> <byte hex>...", cmd_write, 3, 15);
 SHELL_SUBCMD_ADD((fpga), capture, NULL, "capture [level hex] [n dec] [force] [decim dec] [mm|dig]: arm, wait, print window; decim = log2", cmd_capture, 1, 5);
+SHELL_SUBCMD_ADD((fpga), ring, NULL, "ring [reps]: read the whole ring, time per pass", cmd_ring, 1, 1);
 SHELL_SUBCMD_ADD((fpga), il, NULL, "il <on|off>: MCU even/odd offset correction of scope captures", cmd_il, 2, 0);
 SHELL_SUBCMD_ADD((fpga), dig, NULL, "dig <on|off>: scope backend captures digital run-length words (image >= 4)", cmd_dig, 2, 0);
 SHELL_SUBCMD_ADD((fpga), offset, NULL, "offset <1|2> <hex word>: front-end offset PWM, 8000 = 50 %", cmd_offset, 3, 0);
