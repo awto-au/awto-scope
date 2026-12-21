@@ -32,10 +32,12 @@ static struct power_state s_st;
 static int64_t s_last_act, s_next_sample, s_cd_end, s_press;
 static uint8_t s_low_n;
 /* With VBUS the charger output is on the divider whether or not a cell is fitted (awto-2000#376). A cell reads at least
- * LOW_MV (below it stock powers off) and moves less than one gauge step in four samples; a floating output does neither. */
-#define PRESENT_SAMPLES 4
+ * LOW_MV (below it stock powers off), moves less than one gauge step and flips the charger status at most once (end of
+ * charge) over the window; a floating output charges, recharges and flips it repeatedly. */
+#define PRESENT_SAMPLES 8
 #define STEP_MV         150   /* smallest gap in s_up_mv */
 static int32_t s_win_mv[PRESENT_SAMPLES];
+static uint16_t s_win_chg;    /* charging bit of the last samples, newest in bit 0 */
 static uint8_t s_win_n;
 static bool s_low_posted, s_btn_armed;
 static void (*s_hook)(void);
@@ -129,6 +131,7 @@ static void sample(void)
 	} else {
 		memmove(s_win_mv, s_win_mv + 1, sizeof(s_win_mv) - sizeof(s_win_mv[0]));
 		s_win_mv[PRESENT_SAMPLES - 1] = bi.bat_mv;
+		s_win_chg = (uint16_t)((s_win_chg << 1) | bi.charging);
 		s_win_n = MIN(s_win_n + 1, PRESENT_SAMPLES);
 		if (s_win_n < PRESENT_SAMPLES) {
 			s_st.valid = false;   /* not decided yet */
@@ -140,7 +143,13 @@ static void sample(void)
 			lo = MIN(lo, s_win_mv[i]);
 			hi = MAX(hi, s_win_mv[i]);
 		}
-		s_st.absent = lo < LOW_MV || hi - lo > STEP_MV;
+		const unsigned int flips = (unsigned int)__builtin_popcount((s_win_chg ^ (s_win_chg >> 1)) & ((1u << (PRESENT_SAMPLES - 1)) - 1u));
+		const bool absent = lo < LOW_MV || hi - lo > STEP_MV || flips > 1;
+
+		if (absent != s_st.absent) {
+			LOG_INF("power: battery %s (lo %d hi %d mV, %u status flips)", absent ? "absent" : "present", lo, hi, flips);
+		}
+		s_st.absent = absent;
 	}
 	if (s_st.absent) {
 		s_st.valid = false;
