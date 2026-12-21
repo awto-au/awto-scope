@@ -80,7 +80,10 @@ static int64_t s_t0, s_limit_ms;
 static struct { const char *name; uint32_t ms; } s_stage[MAX_STAGES];
 static unsigned int s_nstage;
 static int64_t s_stage_t0;
-static uint32_t s_total_ms;
+static uint32_t s_total_ms, s_run_ms;
+static const char *s_cur_stage = "";
+static unsigned int s_stage_no, s_stage_n;
+static bool s_verify_only;
 
 static void msg(const char *fmt, ...) __printf_like(1, 2);
 
@@ -95,6 +98,8 @@ static void msg(const char *fmt, ...)
 
 static void stage_begin(const char *name)
 {
+	s_cur_stage = name;
+	s_stage_no++;
 	if (s_nstage < MAX_STAGES) {
 		s_stage[s_nstage].name = name;
 		s_stage[s_nstage].ms = 0;
@@ -178,6 +183,10 @@ static int dmm_uv(float *uv, float *lsb_uv)
 	LOG_WRN("cal: no dmm reading in %lld ms (limit %d ms)", k_uptime_get() - t0, DMM_READ_MAX_MS);
 	return -ETIMEDOUT;
 }
+
+/* The cal's one reference reading, uV. Today the built-in DMM; #334: a value the host supplies over SCPI
+ * (:CALibrate:REFerence <V>) after the firmware sets the level and reports "waiting for reference". */
+static int ref_uv(float *uv, float *lsb_uv) { return dmm_uv(uv, lsb_uv); }
 
 /* ---- AWG ---- */
 
@@ -270,12 +279,12 @@ static int stage_awg(struct persist_cal_awg *out)
 
 	persist_cal_awg()->valid = 0;   /* nominal maths while measuring */
 	for (size_t i = 0; rc == 0 && i < ARRAY_SIZE(dcv_mv); i++) {
-		rc = dmm_select(DMM_FN_DCV) ?: awg_dc(dcv_mv[i], &tr, &eq) ?: dmm_uv(&uv, &lsb);
+		rc = dmm_select(DMM_FN_DCV) ?: awg_dc(dcv_mv[i], &tr, &eq) ?: ref_uv(&uv, &lsb);
 		fit_add(&f, eq, uv, 1.0f);
 		LOG_INF("cal: awg dcv %d mV: eq %d uV dmm %d uV", dcv_mv[i], (int)eq, (int)uv);
 	}
 	for (size_t i = 0; rc == 0 && i < ARRAY_SIZE(mv_mv); i++) {
-		rc = dmm_select(DMM_FN_MV) ?: awg_dc(mv_mv[i], &tr, &eq) ?: dmm_uv(&uv, &lsb);
+		rc = dmm_select(DMM_FN_MV) ?: awg_dc(mv_mv[i], &tr, &eq) ?: ref_uv(&uv, &lsb);
 		fit_add(&f, eq, uv, 100.0f);   /* 0.1 mV digits: weight = (1 mV / 0.1 mV)^2 */
 		LOG_INF("cal: awg mV %d mV: eq %d uV dmm %d uV", mv_mv[i], (int)eq, (int)uv);
 	}
@@ -510,7 +519,7 @@ static int verify_awg(void)
 	int rc = dmm_select(DMM_FN_DCV), worst = 0;
 
 	for (int i = 0; rc == 0 && i < AWG_VER_POINTS; i++) {
-		rc = awg_dc(pts[i], &tr, &eq) ?: dmm_uv(&uv[i], &lsb);
+		rc = awg_dc(pts[i], &tr, &eq) ?: ref_uv(&uv[i], &lsb);
 		tru[i] = tr;
 		lsb_max = MAX(lsb_max, lsb);
 		fit_add(&f, tr, uv[i], 1.0f);
@@ -721,6 +730,305 @@ static int verify_all(void)
 	return 0;
 }
 
+/* ---- text views: stored record, what the last run changed, last verify (screen, shell and SCPI share these) ---- */
+
+/* v is scaled by 10^dec (dec >= 1) */
+static const char *sfx(char *b, size_t n, int32_t v, unsigned int dec, bool plus)
+{
+	static const int32_t p10[] = { 1, 10, 100, 1000, 10000 };
+	const int32_t a = labs(v);
+
+	snprintf(b, n, "%s%d.%0*d", v < 0 ? "-" : (plus ? "+" : ""), (int)(a / p10[dec]), (int)dec, (int)(a % p10[dec]));
+	return b;
+}
+
+static const char *vdiv_txt(char *b, size_t n, unsigned int step)
+{
+	const unsigned int mv = scope_vdiv_mv(step);
+
+	if (mv >= 1000) {
+		snprintf(b, n, "%uV", mv / 1000);
+	} else {
+		snprintf(b, n, "%umV", mv);
+	}
+	return b;
+}
+
+/* Record before the last successful cal run; with none, the nominal values (stock typical words, unity gain). */
+static struct { struct persist_cal_scope sc; struct persist_cal_awg aw; bool prev; } s_base;
+
+static void base_set(const struct persist_cal_scope *o, const struct persist_cal_awg *a)
+{
+	s_base.sc = *o;
+	s_base.aw = *a;
+	s_base.prev = o->ch_mask != 0;
+}
+
+static uint16_t base_word(unsigned int ch, unsigned int s)
+{
+	return s_base.prev && (s_base.sc.ch_mask & BIT(ch)) && s_base.sc.dac[ch][s] ? s_base.sc.dac[ch][s] : NOM_WORD[s];
+}
+
+static int base_zero(unsigned int ch, unsigned int s)
+{
+	return s_base.prev && (s_base.sc.ch_mask & BIT(ch)) ? s_base.sc.offset[ch][s] : 0;
+}
+
+static uint16_t base_gain(unsigned int ch, unsigned int s)
+{
+	return s_base.prev && (s_base.sc.ch_mask & BIT(ch)) && s_base.sc.gain_q15[ch][s] ? s_base.sc.gain_q15[ch][s] : 0x8000;
+}
+
+static bool base_awg(void) { return s_base.prev && s_base.aw.gain_q15 != 0; }
+
+/* Changes below these are inside the repeatability of one run (0.5 code, 0.2 % scope gain, 0.1 % AWG gain, 1 mV) */
+#define DIFF_CODE_X10     5
+#define DIFF_ZERO_Q       8     /* 1/16 code */
+#define DIFF_GAIN_X1e4    20
+#define DIFF_AWG_GAIN_X1e4 10
+#define DIFF_AWG_OFF_UV   1000
+#define DIFF_NITEMS       (2 * 2 * NSTEP + 2 * 2 + 2)
+
+/* 0 = not applicable, 1 = unchanged, 2 = changed (text in buf) */
+static int diff_item(unsigned int k, char *buf, size_t n)
+{
+	const struct persist_cal_scope *c = persist_cal_scope();
+	char a[12], b[12], d[12], e[12], v[8];
+
+	if (k < 4 * NSTEP) {
+		const unsigned int ch = k / (2 * NSTEP), s = (k / 2) % NSTEP;
+
+		if (!(c->ch_mask & BIT(ch)) || !c->dac[ch][s]) {
+			return 0;
+		}
+		vdiv_txt(v, sizeof(v), s);
+		if (k % 2 == 0) {
+			const int dw = (int)c->dac[ch][s] - (int)base_word(ch, s);
+			const int dc = (int)lroundf((float)dw * 10.0f / WORDS_PER_CODE[s]);
+
+			if (abs(dc) < DIFF_CODE_X10) {
+				return 1;
+			}
+			snprintf(buf, n, "CH%u %s word %04x>%04x %+dw %sc", ch + 1, v, base_word(ch, s), c->dac[ch][s], dw,
+				 sfx(a, sizeof(a), dc, 1, true));
+			return 2;
+		}
+		const int z0 = base_zero(ch, s), z1 = c->offset[ch][s];
+
+		if (abs(z1 - z0) < DIFF_ZERO_Q) {
+			return 1;
+		}
+		snprintf(buf, n, "CH%u %s zero %s>%s d%sc", ch + 1, v, sfx(a, sizeof(a), z0 * 100 / A2K_METER_ZERO_Q, 2, true),
+			 sfx(b, sizeof(b), z1 * 100 / A2K_METER_ZERO_Q, 2, true),
+			 sfx(d, sizeof(d), (z1 - z0) * 100 / A2K_METER_ZERO_Q, 2, true));
+		return 2;
+	}
+	if (k < 4 * NSTEP + 4) {
+		const unsigned int ch = (k - 4 * NSTEP) / 2, g = (k - 4 * NSTEP) % 2, s = g ? GROUP_LO_LAST + 1 : 0;
+
+		if (!(c->ch_mask & BIT(ch)) || !c->gain_q15[ch][s]) {
+			return 0;
+		}
+		const int g0 = base_gain(ch, s), g1 = c->gain_q15[ch][s];
+		const int pc = (int)lroundf(((float)g1 / (float)g0 - 1.0f) * 10000.0f);
+
+		if (abs(pc) < DIFF_GAIN_X1e4) {
+			return 1;
+		}
+		snprintf(buf, n, "CH%u gain %s %s>%s %s%%", ch + 1, g ? "HI" : "LO", sfx(a, sizeof(a), g0 * 10000 / 32768, 4, false),
+			 sfx(b, sizeof(b), g1 * 10000 / 32768, 4, false), sfx(d, sizeof(d), pc, 2, true));
+		return 2;
+	}
+	const struct persist_cal_awg *w = persist_cal_awg();
+
+	if (!w->gain_q15) {
+		return 0;
+	}
+	if (k == 4 * NSTEP + 4) {
+		const int g0 = base_awg() ? s_base.aw.gain_q15 : 0x8000, g1 = w->gain_q15;
+		const int pc = (int)lroundf(((float)g1 / (float)g0 - 1.0f) * 10000.0f);
+
+		if (abs(pc) < DIFF_AWG_GAIN_X1e4) {
+			return 1;
+		}
+		snprintf(buf, n, "AWG gain %s>%s %s%%", sfx(a, sizeof(a), g0 * 10000 / 32768, 4, false),
+			 sfx(b, sizeof(b), g1 * 10000 / 32768, 4, false), sfx(d, sizeof(d), pc, 2, true));
+		return 2;
+	}
+	const int o0 = base_awg() ? s_base.aw.offset_uv : 0, o1 = w->offset_uv;
+
+	if (abs(o1 - o0) < DIFF_AWG_OFF_UV) {
+		return 1;
+	}
+	snprintf(buf, n, "AWG offs %s>%s mV d%s", sfx(a, sizeof(a), o0 / 100, 1, true), sfx(b, sizeof(b), o1 / 100, 1, true),
+		 sfx(e, sizeof(e), (o1 - o0) / 100, 1, true));
+	return 2;
+}
+
+bool cal_diff_line(unsigned int idx, char *buf, size_t n)
+{
+	if (!persist_cal_scope()->ch_mask) {
+		snprintf(buf, n, "No cal record");
+		return idx == 0;
+	}
+	if (idx == 0) {
+		if (s_base.prev) {
+			snprintf(buf, n, "Changed vs previous cal");
+		} else {
+			snprintf(buf, n, "Changed vs nominal (no previous)");
+		}
+		return true;
+	}
+	unsigned int want = idx - 1, same = 0;
+
+	for (unsigned int k = 0; k < DIFF_NITEMS; k++) {
+		const int r = diff_item(k, buf, n);
+
+		if (r == 2 && want-- == 0) {
+			return true;
+		}
+		same += r == 1;
+	}
+	if (want == 0) {
+		snprintf(buf, n, "%u values unchanged", same);
+		return true;
+	}
+	return false;
+}
+
+static void ymdhm(uint32_t t, char *b, size_t n)
+{
+	const int64_t z = (int64_t)(t / 86400) + 719468;
+	const int64_t era = z / 146097, doe = z - era * 146097;
+	const int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+	const int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100), mp = (5 * doy + 2) / 153;
+	const int d = (int)(doy - (153 * mp + 2) / 5 + 1), m = (int)(mp < 10 ? mp + 3 : mp - 9);
+	const int y = (int)(yoe + era * 400 + (m <= 2));
+
+	snprintf(b, n, "%04d-%02d-%02d %02u:%02u UTC", y, m, d, (t % 86400) / 3600, (t % 3600) / 60);
+}
+
+static int worst_inl_mcode(void)
+{
+	int w = 0;
+
+	for (unsigned int ch = 0; ch < 2; ch++) {
+		for (unsigned int i = 0; s_vscope_ran[ch] && i < NSTEP; i++) {
+			w = MAX(w, s_v[ch][i].inl_mcode);
+		}
+	}
+	return w;
+}
+
+bool cal_show_line(unsigned int idx, char *buf, size_t n)
+{
+	const struct persist_cal_scope *c = persist_cal_scope();
+	const struct persist_cal_awg *w = persist_cal_awg();
+	char a[12], b[12], v[8];
+
+	if (idx < 5) {
+		switch (idx) {
+		case 0:
+			if (!c->ch_mask) {
+				snprintf(buf, n, "No cal record");
+			} else {
+				snprintf(buf, n, "Cal record %s  run #%u", c->valid ? "VALID" : "INVALID", (unsigned)c->cond.seq);
+			}
+			return true;
+		case 1:
+			if (c->cond.unix_s) {
+				ymdhm(c->cond.unix_s, buf, n);
+			} else {
+				snprintf(buf, n, "date unknown");
+			}
+			return true;
+		case 2:
+			if (c->cond.temp_c10 == INT16_MIN) {
+				snprintf(buf, n, "temp ?  vbat %u mV", c->cond.vbat_mv);
+			} else {
+				snprintf(buf, n, "temp %s C  vbat %u mV", sfx(a, sizeof(a), c->cond.temp_c10, 1, false), c->cond.vbat_mv);
+			}
+			return true;
+		case 3:
+			snprintf(buf, n, "AWG gain %s  offset %s mV%s", sfx(a, sizeof(a), w->gain_q15 * 10000 / 32768, 4, false),
+				 sfx(b, sizeof(b), w->offset_uv / 100, 1, true), w->valid ? "" : " INVALID");
+			return true;
+		default:
+			if (s_vstate == VER_PASS || s_vstate == VER_FAIL) {
+				snprintf(buf, n, "Verify %s, worst INL %sc", s_vstate == VER_PASS ? "PASS" : "FAIL",
+					 sfx(a, sizeof(a), worst_inl_mcode() / 10, 2, false));
+			} else {
+				snprintf(buf, n, "Verify: none since boot");
+			}
+			return true;
+		}
+	}
+	unsigned int r = idx - 5;
+
+	for (unsigned int ch = 0; ch < 2; ch++) {
+		if (!(c->ch_mask & BIT(ch))) {
+			continue;
+		}
+		if (r == 0) {
+			snprintf(buf, n, "CH%u gain LO %s  HI %s", ch + 1,
+				 sfx(a, sizeof(a), c->gain_q15[ch][0] * 10000 / 32768, 4, false),
+				 sfx(b, sizeof(b), c->gain_q15[ch][GROUP_LO_LAST + 1] * 10000 / 32768, 4, false));
+			return true;
+		}
+		if (r <= NSTEP) {
+			const unsigned int s = r - 1;
+
+			snprintf(buf, n, "CH%u %-5s word %04x  zero %sc", ch + 1, vdiv_txt(v, sizeof(v), s), c->dac[ch][s],
+				 sfx(a, sizeof(a), c->offset[ch][s] * 100 / A2K_METER_ZERO_Q, 2, true));
+			return true;
+		}
+		r -= NSTEP + 1;
+	}
+	return false;
+}
+
+bool cal_verify_line(unsigned int idx, char *buf, size_t n)
+{
+	char a[12], b[12], d[12], v[8];
+
+	if (idx == 0) {
+		if (s_vstate == VER_PASS || s_vstate == VER_FAIL) {
+			snprintf(buf, n, "Verify %s  AWG dev %s mV  %s s", s_vstate == VER_PASS ? "PASS" : "FAIL",
+				 sfx(a, sizeof(a), s_va.max_dev_uv / 100, 1, false), sfx(b, sizeof(b), (int32_t)s_run_ms / 100, 1, false));
+		} else {
+			snprintf(buf, n, "Verify: none since boot");
+		}
+		return true;
+	}
+	if (s_vstate != VER_PASS && s_vstate != VER_FAIL) {
+		return false;
+	}
+	unsigned int r = idx - 1;
+
+	for (unsigned int ch = 0; ch < 2; ch++) {
+		if (!s_vscope_ran[ch]) {
+			continue;
+		}
+		if (r < NSTEP) {
+			const unsigned int s = NSTEP - 1 - r;
+			const struct vrow *w = &s_v[ch][s];
+
+			if (w->gain_checked) {
+				sfx(b, sizeof(b) - 1, w->gain_ppm / 100, 2, true);
+				strcat(b, "%");
+			} else {
+				strcpy(b, "n/a");
+			}
+			snprintf(buf, n, "CH%u %-5s INL %sc  gain %s  off %sc%s", ch + 1, vdiv_txt(v, sizeof(v), s),
+				 sfx(a, sizeof(a), w->inl_mcode / 10, 2, false), b,
+				 sfx(d, sizeof(d), w->off_mcode / 10, 2, true), w->pass ? "" : " FAIL");
+			return true;
+		}
+		r -= NSTEP;
+	}
+	return false;
+}
+
 /* ---- run ---- */
 
 enum job { JOB_CAL, JOB_VERIFY };
@@ -741,6 +1049,11 @@ static void run(void *p1, void *p2, void *p3)
 	s_t0 = k_uptime_get();
 	s_nstage = 0;
 	s_total_ms = 0;
+	s_run_ms = 0;
+	s_stage_no = 0;
+	s_stage_n = job == JOB_CAL ? 5 : 2;
+	s_verify_only = job == JOB_VERIFY;
+	s_cur_stage = "";
 	s_limit_ms = job == JOB_CAL ? CAL_LIMIT_MS + VER_LIMIT_MS : VER_LIMIT_MS;
 	rc = session_begin(&ses);
 	if (job == JOB_CAL && rc == 0) {
@@ -772,6 +1085,7 @@ static void run(void *p1, void *p2, void *p3)
 		}
 		if (rc == 0) {
 			sc.valid = 1;
+			base_set(&old_sc, &old_aw);
 			*persist_cal_scope() = sc;
 			stage_begin("store");
 			rc = save_records(true);
@@ -788,6 +1102,7 @@ static void run(void *p1, void *p2, void *p3)
 		rc = verify_all();
 	}
 	session_end(&ses);
+	s_run_ms = (uint32_t)(k_uptime_get() - s_t0);
 	if (job == JOB_VERIFY) {
 		s_total_ms = (uint32_t)(k_uptime_get() - s_t0);
 	}
@@ -826,6 +1141,45 @@ const char *cal_run_msg(void) { return s_msg; }
 bool cal_run_active(void) { return s_state == CAL_RUNNING; }
 const char *cal_verify_msg(void) { return s_vstate == VER_RUNNING ? "RUNNING" : s_vmsg; }
 
+void cal_run_progress(struct cal_progress *p)
+{
+	p->state = s_state;
+	p->verify_only = s_verify_only;
+	p->stage_no = (uint8_t)s_stage_no;
+	p->stage_n = (uint8_t)s_stage_n;
+	p->stage = s_cur_stage;
+	p->elapsed_ms = s_state == CAL_RUNNING ? (uint32_t)(k_uptime_get() - s_t0) : s_run_ms;
+	snprintf(p->step, sizeof(p->step), "%s", s_msg);
+}
+
+bool cal_stage_time(unsigned int idx, const char **name, uint32_t *ms)
+{
+	if (idx >= s_nstage) {
+		return false;
+	}
+	*name = s_stage[idx].name;
+	*ms = s_stage[idx].ms;
+	return true;
+}
+
+void cal_result_get(struct cal_result *r)
+{
+	memset(r, 0, sizeof(*r));
+	r->ran = s_vstate == VER_PASS || s_vstate == VER_FAIL;
+	r->pass = s_vstate == VER_PASS;
+	r->awg_pass = s_va.pass;
+	r->awg_dev_uv = s_va.max_dev_uv;
+	r->total_ms = s_run_ms;
+	for (unsigned int ch = 0; ch < 2; ch++) {
+		r->ch_ran[ch] = r->ran && s_vscope_ran[ch];
+		for (unsigned int i = 0; i < NSTEP; i++) {
+			const struct vrow *v = &s_v[ch][i];
+
+			r->r[ch][i] = (struct cal_range){ v->mv, v->gain_ppm, v->off_mcode, v->inl_mcode, v->gain_checked, v->pass };
+		}
+	}
+}
+
 #else
 
 int cal_run_start(uint32_t unix_s) { ARG_UNUSED(unix_s); return -ENOTSUP; }
@@ -835,6 +1189,12 @@ enum cal_state cal_run_state(void) { return CAL_IDLE; }
 const char *cal_run_msg(void) { return "not built"; }
 bool cal_run_active(void) { return false; }
 const char *cal_verify_msg(void) { return "NONE not built"; }
+void cal_run_progress(struct cal_progress *p) { memset(p, 0, sizeof(*p)); p->stage = ""; }
+bool cal_stage_time(unsigned int idx, const char **name, uint32_t *ms) { ARG_UNUSED(idx); ARG_UNUSED(name); ARG_UNUSED(ms); return false; }
+void cal_result_get(struct cal_result *r) { memset(r, 0, sizeof(*r)); }
+bool cal_show_line(unsigned int idx, char *buf, size_t n) { ARG_UNUSED(idx); ARG_UNUSED(buf); ARG_UNUSED(n); return false; }
+bool cal_diff_line(unsigned int idx, char *buf, size_t n) { ARG_UNUSED(idx); ARG_UNUSED(buf); ARG_UNUSED(n); return false; }
+bool cal_verify_line(unsigned int idx, char *buf, size_t n) { ARG_UNUSED(idx); ARG_UNUSED(buf); ARG_UNUSED(n); return false; }
 
 #endif
 
@@ -915,10 +1275,47 @@ static int cmd_vtable(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+static int print_lines(const struct shell *sh, bool (*line)(unsigned int, char *, size_t))
+{
+	char b[64];
+
+	for (unsigned int i = 0; line(i, b, sizeof(b)); i++) {
+		shell_print(sh, "%s", b);
+	}
+	return 0;
+}
+
+static int cmd_show(const struct shell *sh, size_t argc, char **argv)
+{
+	ARG_UNUSED(argc); ARG_UNUSED(argv);
+	return print_lines(sh, cal_show_line);
+}
+
+static int cmd_diff(const struct shell *sh, size_t argc, char **argv)
+{
+	ARG_UNUSED(argc); ARG_UNUSED(argv);
+	return print_lines(sh, cal_diff_line);
+}
+
+static int cmd_times(const struct shell *sh, size_t argc, char **argv)
+{
+	const char *name;
+	uint32_t ms;
+
+	ARG_UNUSED(argc); ARG_UNUSED(argv);
+	for (unsigned int i = 0; cal_stage_time(i, &name, &ms); i++) {
+		shell_print(sh, "%s %u ms", name, ms);
+	}
+	return 0;
+}
+
 SHELL_STATIC_SUBCMD_SET_CREATE(sub_cal,
 	SHELL_CMD_ARG(run, NULL, "run [unix_time]: AWG vs DMM, scope vs AWG per range, store, verify", cmd_run, 1, 1),
 	SHELL_CMD(verify, NULL, "verify the stored cal (linearity per range, AWG vs DMM) without recalibrating", cmd_verify),
 	SHELL_CMD(vtable, NULL, "last verify results", cmd_vtable),
+	SHELL_CMD(show, NULL, "stored cal record as text", cmd_show),
+	SHELL_CMD(diff, NULL, "what the last run changed vs the record before it", cmd_diff),
+	SHELL_CMD(times, NULL, "stage times of the last run", cmd_times),
 	SHELL_CMD(abort, NULL, "stop a running calibration", cmd_abort),
 	SHELL_CMD(status, NULL, "state, stage times, stored cal records", cmd_status),
 	SHELL_SUBCMD_SET_END);

@@ -15,9 +15,17 @@ Issue awto-2000#246. Source: `code/app/src/cal_run.c`; capture path `scope_acq_c
 - Time (measured 2026-12-21, CH1): AWG 4.6 s (DMM frames) + scope 3.7 s + store 5 ms = 8.4 s; verify 11.4 s (AWG 5.2 s, scope 6.2 s). Run limit 14 s each, from the measured times x 1.25.
 - Records (UFM log, `persist.h`): `persist_cal_awg` v2 {valid, gain_q15, offset_uv, cond}; `persist_cal_scope` v2 {valid, ch_mask, cond, dac[2][10] offset word, offset[2][10] zero trim 1/16 code, gain_q15[2][10]}; `cond` = {unix_s, seq, temp_c10, vbat_mv}.
 - Use: `fpga_awg_volts` applies the AWG cal; `fpga_afe_apply` writes the range's offset word; `scope_acq_cal_gain` and `meter.c` apply gain and trim.
-- Shell: `cal run [unix]`, `cal verify`, `cal vtable`, `cal status`, `cal abort`.
-- SCPI: `:CALibrate:STARt [unix]`, `:CALibrate:STATus?` (IDLE|RUNNING|DONE|FAILED|ABORTED,"step"), `:CALibrate:ABORt`, `:CALibrate:VERify:STARt`, `:CALibrate:VERify?` (RUNNING | PASS|FAIL|NONE "summary").
-- Bench: `awto-2000/scripts/cal_bench.py run|vverify|verify|all`.
+- Shell: `cal run [unix]`, `cal verify`, `cal vtable`, `cal status`, `cal abort`, `cal show`, `cal diff`, `cal times`.
+- SCPI: `:CALibrate:STARt [unix]`, `:STATus?`, `:ABORt`, `:VERify:STARt`, `:VERify?`, `:TIMes?`, `:SHOW?`, `:DIFF?` (details in `scpi.md`). Same text lines as the screen and the shell.
+- Bench: `awto-2000/scripts/cal_bench.py run|vverify|verify|all` (SCPI only; regression test for the cal SCPI path); `awto-2000/scripts/cal_screen_bench.py` (screen, `ui cal` shell calls + LCD shots).
+- From the scope: Menu > Calibrate (screen `screen_cal.c`; keys UP/DOWN select or scroll, ENTER do, F4 or LEFT back, F4/ENTER abort while running).
+  - Wiring page first: AWG out to CH1 and to DMM V/COM. Items: Run calibration + verify, Verify only, View cal values, What changed.
+  - Progress: stage n/N and name, step, elapsed, stage times. Result: PASS/FAIL, total time, per-range INL, gain error, offset; F1 changes, F2 values.
+  - View cal values: record state, run no., temp, vbat, AWG gain/offset, group gains, word and zero per range, last verify (date shows "unknown": no RTC, the host passes unix time to `cal run`).
+  - What changed: old>new and delta against the record before the last run (RAM copy; nominal words and unity gains when there is none, e.g. first run since boot). Moves below 0.5 code (words, zero), 0.2 % (scope gain), 0.1 % (AWG gain), 1 mV (AWG offset) collapse into "N values unchanged". The factory values are not compiled in, so there is no comparison with them.
+  - An abort before the store leaves the previous record; the screen then shows the stored record. After the store only the verify can still be aborted.
+  - Bench path: `ui cal open|run|verify|show|diff|result|abort|back` (UART shell) calls the same handlers as the keys.
+- External reference hook (#334): every reference reading goes through `ref_uv()` in `cal_run.c` (today the built-in DMM); an external DMM/source will supply it there, e.g. firmware sets the level, reports "waiting for reference", host answers `:CALibrate:REFerence <V>`.
 - Known limits: CH2 not calibrated (#338); 10 mV/div reads 18 codes high through the normal acquisition path because |A - B| exceeds the 16 code interleave balance window (#318).
 
 ## Stock firmware (reference only; not used by aw2)

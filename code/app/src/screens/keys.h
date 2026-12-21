@@ -23,4 +23,15 @@
 #define KEY_TIME     19
 #define KEY_RUN      20
 
+/* Virtual keys (> DIAG_KEY_SHOW, never from the panel): bench shell `ui cal <cmd>` posts these, and the cal screen's
+ * own buttons run the same handlers. */
+#define UI_CAL_OPEN    0xC0
+#define UI_CAL_RUN     0xC1
+#define UI_CAL_VERIFY  0xC2
+#define UI_CAL_SHOW    0xC3
+#define UI_CAL_DIFF    0xC4
+#define UI_CAL_RESULT  0xC5
+#define UI_CAL_ABORT   0xC6
+#define UI_CAL_BACK    0xC7
+
 #endif /* AW2_SCREENS_KEYS_H */

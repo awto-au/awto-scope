@@ -8,6 +8,7 @@
 #define HAVE_AUTO 1
 #endif
 #include "screens/keys.h"
+#include "screens/screen_cal.h"
 #include "a2k/ui/screen_mgr.h"
 #include "a2k_board/backlight.h"
 #include "a2k_board/persist.h"
@@ -15,7 +16,7 @@
 #include <zephyr/sys/util.h>
 #include <lvgl.h>
 
-enum { R_BACKLIGHT, R_DIM, R_OFF, R_SOUND, R_BOOT, R_LANG, R_INFO, N_ROWS };
+enum { R_BACKLIGHT, R_DIM, R_OFF, R_SOUND, R_BOOT, R_LANG, R_CAL, R_INFO, N_ROWS };
 
 #ifdef HAVE_AUTO
 #define HINT_AUTO "  F1 Vehicle diag"
@@ -23,11 +24,11 @@ enum { R_BACKLIGHT, R_DIM, R_OFF, R_SOUND, R_BOOT, R_LANG, R_INFO, N_ROWS };
 #define HINT_AUTO ""
 #endif
 #define ROW_Y0  32
-#define ROW_H   22
+#define ROW_H   20
 #define VAL_W  150
 
 static const char *const s_name[N_ROWS] = {
-	"Backlight", "Dim after", "Auto power off", "Key sound", "Boot to", "Language", "System info",
+	"Backlight", "Dim after", "Auto power off", "Key sound", "Boot to", "Language", "Calibrate", "System info",
 };
 static const char *const s_dim_txt[] = { "Never", "30 s", "60 s", "90 s", "120 s" };
 static const char *const s_off_txt[] = { "Never", "5 min", "10 min", "20 min", "30 min" };
@@ -155,6 +156,10 @@ void screen_menu_key(void *ctx, uint8_t key)
 	case KEY_LEFT:  change(s_cur, -1); break;
 	case KEY_RIGHT: change(s_cur, 1); break;
 	case KEY_ENTER:
+		if (s_cur == R_CAL) {
+			screen_cal_open();
+			return;
+		}
 		if (s_cur == R_INFO) {
 			a2k_screen_set_root(&screen_home_ops, NULL);
 			return;

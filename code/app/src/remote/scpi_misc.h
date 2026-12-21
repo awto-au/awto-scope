@@ -14,6 +14,9 @@ scpi_result_t scpi_cal_status_q(scpi_t *ctx);
 scpi_result_t scpi_cal_abort(scpi_t *ctx);
 scpi_result_t scpi_cal_verify_start(scpi_t *ctx);
 scpi_result_t scpi_cal_verify_q(scpi_t *ctx);
+scpi_result_t scpi_cal_times_q(scpi_t *ctx);
+scpi_result_t scpi_cal_show_q(scpi_t *ctx);
+scpi_result_t scpi_cal_diff_q(scpi_t *ctx);
 scpi_result_t scpi_save_wave(scpi_t *ctx);
 scpi_result_t scpi_load_wave(scpi_t *ctx);
 scpi_result_t scpi_sys_back(scpi_t *ctx);
@@ -57,6 +60,9 @@ scpi_result_t scpi_curs_ixdel_q(scpi_t *ctx);
 	{ .pattern = "CALibrate:ABORt", .callback = scpi_cal_abort }, \
 	{ .pattern = "CALibrate:VERify:STARt", .callback = scpi_cal_verify_start }, \
 	{ .pattern = "CALibrate:VERify?", .callback = scpi_cal_verify_q }, \
+	{ .pattern = "CALibrate:TIMes?", .callback = scpi_cal_times_q }, \
+	{ .pattern = "CALibrate:SHOW?", .callback = scpi_cal_show_q }, \
+	{ .pattern = "CALibrate:DIFF?", .callback = scpi_cal_diff_q }, \
 	{ .pattern = "SAVE:WAVeform", .callback = scpi_save_wave }, \
 	{ .pattern = "LOAD:WAVeform", .callback = scpi_load_wave }, \
 	{ .pattern = "SYSTem:BACKlight", .callback = scpi_sys_back }, \

@@ -14,6 +14,8 @@
 #include "screens/screen_combined.h"
 #include "a2k_board/persist.h"
 #include "screens/screen_menu.h"
+#include "screens/screen_cal.h"
+#include "cal_run.h"
 #include "screens/ui_overlay.h"
 #include "a2k_board/diag_log.h"
 #include "remote/scpi_port.h"
@@ -37,6 +39,13 @@ static void go(const a2k_screen_ops_t *ops)
  * key and return by themselves; bench commands post DIAG_KEY_SHOW for the log. */
 static bool app_key(uint8_t key)
 {
+	if (key == UI_CAL_OPEN) {   /* bench shell `ui cal`: same entry as Menu > Calibrate */
+		screen_cal_open();
+		return true;
+	}
+	if (a2k_screen_top() == &screen_cal_ops && cal_run_active()) {
+		return false;   /* a running cal keeps the screen: the cal screen takes every key (F4 aborts) */
+	}
 #if defined(CONFIG_AW2_KEY_TEST)
 	const a2k_screen_ops_t *top = a2k_screen_top();
 

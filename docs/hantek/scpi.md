@@ -80,7 +80,11 @@ The aw2 firmware speaks SCPI text. The commands are IEEE 488.2 common commands p
 | `:ACQuire:MDEPth 3000\|6000` `[?]` | Stored only: both backends capture 256 points. |
 | `:AUTomotive:PRESet <id>` | Applies a preset by the id `auto list` prints (front end, timebase, trigger). Unknown id gives -222. |
 | `:CALibrate:STARt [unix]` / `:STATus?` / `:ABORt` | Background calibration + verify (awto-2000#246, `calibration-process.md`): AWG vs DMM, scope per V/div vs AWG. Needs the AWG wired to CH1 and the DMM. `STATus?` = `IDLE\|RUNNING\|DONE\|FAILED\|ABORTED,"step"`; -200 if already running. |
-| `:CALibrate:VERify:STARt` / `:VERify?` | Linearity verify of the stored cal without recalibrating; `VERify?` = `RUNNING`, or `PASS\|FAIL\|NONE "summary"`. A FAIL marks the record invalid. |
+| `:CALibrate:STATus?` | Replies `state,"step","stage",elapsed_ms,stage_no,stage_n` (state IDLE\|RUNNING\|DONE\|FAILED\|ABORTED). |
+| `:CALibrate:VERify:STARt` / `:VERify?` | Linearity verify of the stored cal without recalibrating; `VERify?` = `RUNNING`, or `PASS\|FAIL\|NONE "summary"`, then one text per range: INL, gain error, offset. A FAIL marks the record invalid. |
+| `:CALibrate:TIMes?` | `"<stage> <ms>"` per finished stage of the last run. |
+| `:CALibrate:SHOW?` | The stored record as texts: valid, run no., date, temp, vbat, AWG gain/offset, group gains, word and zero per range, last verify. |
+| `:CALibrate:DIFF?` | What the last run changed vs the record before it (old>new, delta); nominal when none. Last text is "N values unchanged". |
 | `:SYSTem:BACKlight <1..10>` `[?]` | Menu backlight level. |
 | `:SYSTem:BACKlight:TIMeout <0\|30\|60\|90\|120>` `[?]` | Dim timeout in seconds, 0 = never; the menu steps. |
 | `:SYSTem:POWer:AUTOoff <0\|5\|10\|20\|30>` `[?]` | Auto power-off in minutes, 0 = never; the menu steps. |

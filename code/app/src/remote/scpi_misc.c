@@ -196,22 +196,59 @@ scpi_result_t scpi_cal_verify_start(scpi_t *ctx)
 	return cal_verify_start() ? exec_err(ctx) : SCPI_RES_OK;
 }
 
-/* RUNNING, or PASS|FAIL|NONE then the summary of the last verify. */
+static scpi_result_t lines_q(scpi_t *ctx, bool (*line)(unsigned int, char *, size_t), unsigned int first)
+{
+	char b[64];
+
+	for (unsigned int i = first; line(i, b, sizeof(b)); i++) {
+		SCPI_ResultText(ctx, b);
+	}
+	return SCPI_RES_OK;
+}
+
+/* RUNNING, or PASS|FAIL|NONE then the summary of the last verify, then one text per verify line (per range INL, gain,
+ * offset). */
 scpi_result_t scpi_cal_verify_q(scpi_t *ctx)
 {
 	SCPI_ResultText(ctx, cal_verify_msg());
-	return SCPI_RES_OK;
+	return lines_q(ctx, cal_verify_line, 1);
 }
 
-/* IDLE | RUNNING | DONE | FAILED | ABORTED, then the current step or failure text. */
+/* IDLE | RUNNING | DONE | FAILED | ABORTED, the current step or failure text, stage name, elapsed ms, stage number, stages. */
 scpi_result_t scpi_cal_status_q(scpi_t *ctx)
 {
 	static const char *const n[] = { "IDLE", "RUNNING", "DONE", "FAILED", "ABORTED" };
+	struct cal_progress p;
 
-	SCPI_ResultMnemonic(ctx, n[cal_run_state()]);
+	cal_run_progress(&p);
+	SCPI_ResultMnemonic(ctx, n[p.state]);
 	SCPI_ResultText(ctx, cal_run_msg());
+	SCPI_ResultText(ctx, p.stage);
+	SCPI_ResultUInt32(ctx, p.elapsed_ms);
+	SCPI_ResultUInt32(ctx, p.stage_no);
+	SCPI_ResultUInt32(ctx, p.stage_n);
 	return SCPI_RES_OK;
 }
+
+/* :CALibrate:TIMes?: "<stage> <ms>" per finished stage of the last run. */
+scpi_result_t scpi_cal_times_q(scpi_t *ctx)
+{
+	const char *name;
+	uint32_t ms;
+	char b[32];
+
+	for (unsigned int i = 0; cal_stage_time(i, &name, &ms); i++) {
+		snprintf(b, sizeof(b), "%s %u", name, (unsigned)ms);
+		SCPI_ResultText(ctx, b);
+	}
+	return SCPI_RES_OK;
+}
+
+/* :CALibrate:SHOW?: the stored record, one text per line. */
+scpi_result_t scpi_cal_show_q(scpi_t *ctx) { return lines_q(ctx, cal_show_line, 0); }
+
+/* :CALibrate:DIFF?: what the last run changed vs the record before it. */
+scpi_result_t scpi_cal_diff_q(scpi_t *ctx) { return lines_q(ctx, cal_diff_line, 0); }
 
 /* ── :SYSTem:* (menu settings, persist_sys) ──────────────────────────── */
 
