@@ -3,6 +3,7 @@
 #include "cal_run.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -83,7 +84,7 @@ static uint32_t s_total_ms, s_run_ms;
 static const char *s_cur_stage = "";
 static unsigned int s_stage_no, s_stage_n;
 static bool s_verify_only;
-static uint8_t s_unwired;   /* channels the last cal run skipped: no test signal */
+static int s_skip_rc;   /* why the last cal run left CH2 uncalibrated: -ENODATA = no test signal; 0 = it was calibrated */
 
 static void msg(const char *fmt, ...) __printf_like(1, 2);
 
@@ -206,9 +207,12 @@ static float awg_true_uv(int mv, float *eq_uv_out)
 }
 
 /* AWG to DC mv; *true_uv = the output the played code makes, *eq_uv = the same on the nominal scale. */
+static int s_blind = -1;      /* shell `cal blind <ch>`: that channel's stage plays 0 V while the model assumes mv (bench test of the no-signal check) */
+static unsigned int s_cur_ch;   /* channel of the running scope stage */
+
 static int awg_dc(int mv, float *true_uv, float *eq_uv)
 {
-	int rc = awg_set_offset_mv(mv);
+	int rc = awg_set_offset_mv(s_blind >= 0 && (unsigned int)s_blind == s_cur_ch ? 0 : mv);
 
 	k_msleep(AWG_SETTLE_MS);
 	*true_uv = awg_true_uv(mv, eq_uv);
@@ -466,8 +470,10 @@ static int stage_scope(unsigned int ch, struct persist_cal_scope *sc)
 {
 	struct range_res rr[NSTEP] = { 0 };
 	float wsum[2] = { 0, 0 }, asum[2] = { 0, 0 }, bsum[2] = { 0, 0 }, v0, eq;
-	int rc = awg_dc(0, &v0, &eq);
+	int rc;
 
+	s_cur_ch = ch;
+	rc = awg_dc(0, &v0, &eq);
 	rc = rc ?: signal_probe(ch);
 	rc = rc ?: awg_dc(0, &v0, &eq);
 	for (int step = NSTEP - 1; rc == 0 && step >= 0; step--) {
@@ -698,8 +704,10 @@ static int session_begin(struct session *s)
 	s->held = true;
 	/* AWG: DC from a sine of zero amplitude */
 	rc = awg_set_type(A2K_AWG_SINE) ?: awg_set_peak_mv(0) ?: awg_set_offset_mv(0) ?: awg_enable(true);
-	scope_ch_set_on(0, true);
-	scope_ch_set_coupling(0, SCOPE_CPL_DC);
+	for (unsigned int ch = 0; ch < 2; ch++) {   /* an off channel is disconnected; AC or GND would hide the test levels */
+		scope_ch_set_on(ch, true);
+		scope_ch_set_coupling(ch, SCOPE_CPL_DC);
+	}
 	return rc;
 }
 
@@ -1136,7 +1144,7 @@ static void run(void *p1, void *p2, void *p3)
 	s_run_ms = 0;
 	s_stage_no = 0;
 	if (job == JOB_CAL) {
-		s_unwired = 0;
+		s_skip_rc = 0;
 	}
 	s_stage_n = job == JOB_CAL ? 5 : 2;
 	s_verify_only = job == JOB_VERIFY;
@@ -1159,11 +1167,13 @@ static void run(void *p1, void *p2, void *p3)
 		stage_begin("scope");
 		for (unsigned int ch = 0; ch < 2 && rc == 0; ch++) {
 			rc = stage_scope(ch, &sc);
-			if (rc == -ENODATA && ch > 0) {   /* CH1 carries the DMM-referenced AWG: it is required */
-				s_unwired |= BIT(ch);
+			if (rc && rc != -ECANCELED && ch > 0) {   /* CH1 is required; a later channel that fails stays uncal */
+				s_skip_rc = rc;
+				LOG_ERR("cal: CH%u not calibrated (%d)", ch + 1, rc);
 				rc = 0;
 			}
 		}
+		s_cur_ch = UINT_MAX;
 		stage_end();
 		if (rc == 0 && !sc.ch_mask) {
 			rc = -ENODEV;
@@ -1200,7 +1210,7 @@ static void run(void *p1, void *p2, void *p3)
 	} else {
 		s_state = CAL_DONE;
 		snprintf(s_msg, sizeof(s_msg), "done %u ms, verify %s%s", s_total_ms, s_vstate == VER_PASS ? "PASS" : "FAIL",
-			 s_unwired ? ", CH2 uncal: no signal" : "");
+			 s_skip_rc == -ENODATA ? ", CH2 uncal: no signal" : s_skip_rc ? ", CH2 uncal: failed" : "");
 	}
 	LOG_INF("cal: %s (whole run %lld ms)", s_msg, k_uptime_get() - s_t0);
 }
@@ -1304,6 +1314,14 @@ static int cmd_verify(const struct shell *sh, size_t argc, char **argv)
 	return rc;
 }
 
+static int cmd_blind(const struct shell *sh, size_t argc, char **argv)
+{
+	ARG_UNUSED(argc);
+	s_blind = !strcmp(argv[1], "off") ? -1 : (int)strtol(argv[1], NULL, 0) - 1;
+	shell_print(sh, "cal blind: %d", s_blind + 1);
+	return 0;
+}
+
 static int cmd_abort(const struct shell *sh, size_t argc, char **argv)
 {
 	ARG_UNUSED(argc); ARG_UNUSED(argv);
@@ -1403,6 +1421,7 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sub_cal,
 	SHELL_CMD(show, NULL, "stored cal record as text", cmd_show),
 	SHELL_CMD(diff, NULL, "what the last run changed vs the record before it", cmd_diff),
 	SHELL_CMD(times, NULL, "stage times of the last run", cmd_times),
+	SHELL_CMD_ARG(blind, NULL, "blind <1|2|off>: that channel's cal stage sees 0 V (tests the no-signal check)", cmd_blind, 2, 0),
 	SHELL_CMD(abort, NULL, "stop a running calibration", cmd_abort),
 	SHELL_CMD(status, NULL, "state, stage times, stored cal records", cmd_status),
 	SHELL_SUBCMD_SET_END);

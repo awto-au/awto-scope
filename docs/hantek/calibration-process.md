@@ -5,7 +5,7 @@
 Issue awto-2000#246. Source: `code/app/src/cal_run.c`; capture path `scope_acq_cal_*` in `scope_acq.c`.
 
 - Principle: everything is linear; measure, change once, confirm. No search, no settle-until-agree loop.
-- Setup: AWG output wired to CH1 (and CH2 when #338 lands) and the DMM input. The AWG plays a DC level as a 12-bit table code; the AWG cal is MCU maths only.
+- Setup: AWG output wired to CH1, the DMM input and, optionally, CH2. The run turns both channels on at DC coupling. The AWG plays a DC level as a 12-bit table code; the AWG cal is MCU maths only.
 - Capture: forced trigger once the ring is full at 250 MSa/s, newest 512 ring bytes (even bytes = ADC A, the interleave reference), ~0.9 ms per frame; 20 frames 2 ms apart (two mains periods) per reading.
 - Stage 1, AWG vs DMM: DCV at -2, 0, +2 V (gain) and mV range at 0 and +300 mV (offset to 0.1 mV); x = volts of the played DAC code, so DAC quantisation is not an error. Stored as gain Q15 + offset uV. The DMM is not used again.
 - Stage 2, scope per range, high to low: nominal offset word (stock typical) -> capture at AWG 0 -> change the word by error / words-per-code -> confirm (a third capture only if the confirm is outside +-1 code). The zero trim (1/16 code) stores the residual, averaged over 3 captures.
@@ -16,7 +16,7 @@ Issue awto-2000#246. Source: `code/app/src/cal_run.c`; capture path `scope_acq_c
 - Records (UFM log, `persist.h`): `persist_cal_awg` v2 {valid, gain_q15, offset_uv, cond}; `persist_cal_scope` v3 {valid, ch_mask, cond, dac[2][10] offset word, offset[2][10] zero trim 1/16 code, gain_q15[2][10], b_gain_q15[2][10], b_add[2][10] 1/16 code}; `cond` = {unix_s, seq, temp_c10, vbat_mv}.
 - Use: `fpga_awg_volts` applies the AWG cal; `fpga_afe_apply` writes the range's offset word; `scope_acq_cal_gain` and `meter.c` apply gain and trim.
 - Shell: `cal run [unix]`, `cal verify`, `cal vtable`, `cal status`, `cal abort`, `cal show`, `cal diff`, `cal times`.
-- SCPI: `:CALibrate:STARt [unix]`, `:STATus?`, `:ABORt`, `:VERify:STARt`, `:VERify?`, `:TIMes?`, `:SHOW?`, `:DIFF?` (details in `scpi.md`). Same text lines as the screen and the shell.
+- SCPI: `:CALibrate:STARt [unix]`, `:STATus?`, `:ABORt`, `:VERify:STARt`, `:VERify?`, `:TIMes?`, `:SHOW?`, `:DIFF?`, `:VALid?` (details in `scpi.md`). Same text lines as the screen and the shell.
 - Bench: `awto-2000/scripts/cal_bench.py run|vverify|verify|all` (SCPI only; regression test for the cal SCPI path); `awto-2000/scripts/cal_screen_bench.py` (screen, `ui cal` shell calls + LCD shots).
 - From the scope: Menu > Calibrate (screen `screen_cal.c`; keys UP/DOWN select or scroll, ENTER do, F4 or LEFT back, F4/ENTER abort while running).
   - Wiring page first: AWG out to CH1 and to DMM V/COM. Items: Run calibration + verify, Verify only, View cal values, What changed.
@@ -27,7 +27,11 @@ Issue awto-2000#246. Source: `code/app/src/cal_run.c`; capture path `scope_acq_c
   - Bench path: `ui cal open|run|verify|show|diff|result|abort|back` (UART shell) calls the same handlers as the keys.
 - External reference hook (#334): every reference reading goes through `ref_uv()` in `cal_run.c` (today the built-in DMM); an external DMM/source will supply it there, e.g. firmware sets the level, reports "waiting for reference", host answers `:CALibrate:REFerence <V>`.
 - ADC B (odd ring bytes) is trimmed onto A per channel and range: gain from the +-level spans, offset from the 0 V means of the same captures; stored in the scope record (`b_gain_q15`, `b_add`) and applied per sample in the MCU (`scope_acq.c`, #340). Shell `adcab` shows it, `adcab cap` measures it.
-- Known limits: CH2 not calibrated (#338); dual-channel mode not calibrated.
+- No test signal on a channel after CH1 (raw gain at 500 mV/div outside 0.5..2.0 = the stored q15 range 0x4000..0xFFFF, or the zero unreachable): that channel stays uncalibrated, the run reports `CH2 uncal: no signal`; any other CH2 failure reports `CH2 uncal: failed`. CH1 failing fails the run. Shell `cal blind <1|2|off>` plays 0 V in that channel's stage (bench test of this check).
+- Uncal flags (values run on nominal gain and offset words): `:CALibrate:VALid?` = CH1,CH2,AWG (1 = valid record covers it); `:CAL:SHOW?` lists `CHn UNCAL`; verify text ends `CH2 uncal`; scope screens mark the channel (`U` / `u`), home screen row CH1/CH2 `UNCAL`. Verify PASS/FAIL covers every calibrated channel.
+- Verify limitation (#334): the scope check uses the same AWG model and DMM the cal used, so a common error (DMM gain, AWG model) is invisible. Shown on the cal screen.
+- Die temperature (`~` prefix on screen and in the record text) is the datasheet typical V25 and slope, not calibrated.
+- Known limits: dual-channel mode not calibrated.
 
 ## Stock firmware (reference only; not used by aw2)
 

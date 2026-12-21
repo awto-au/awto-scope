@@ -16,11 +16,13 @@
 #include "a2k_board/persist.h"
 #include "scope_acq.h"
 #include "scope_cfg.h"
+#include "cal_run.h"
 #include "a2k/dsp/meas_all.h"
 #if defined(CONFIG_AW2_AWG)
 #include "a2k_board/awg.h"
 #endif
 #include <errno.h>
+#include <zephyr/kernel.h>
 #include <math.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -82,6 +84,8 @@ static struct scope_frame *s_frame;
 static uint32_t s_seen, s_dmm_seen;
 #if defined(CONFIG_AW2_AWG)
 static uint32_t s_awg_gen;
+static int64_t s_awg_draw_ms;
+#define AWG_REDRAW_MS 250   /* 4 redraws/s: a setting change is seen within one LVGL refresh or two */
 #endif
 static int s_cur = -1;   /* band drawn as current mode: -1 = not yet */
 
@@ -641,8 +645,10 @@ void screen_combined_render(void *ctx)
 	}
 	render_dmm();
 #if defined(CONFIG_AW2_AWG)
-	if (awg_gen() != s_awg_gen) {   /* shape, amplitude, offset, frequency or on/off changed */
+	/* Redraw on a change, at most every AWG_REDRAW_MS: the cal steps the AWG every few ms and the redraw delays its captures */
+	if (awg_gen() != s_awg_gen && !cal_run_active() && k_uptime_get() - s_awg_draw_ms >= AWG_REDRAW_MS) {
 		s_awg_gen = awg_gen();
+		s_awg_draw_ms = k_uptime_get();
 		update_awg_ui();
 	}
 #endif
