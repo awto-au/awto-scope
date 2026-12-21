@@ -1,4 +1,26 @@
-# Calibration Process Walkthrough — 2D82AUTO
+# Calibration — 2D82AUTO
+
+## Our calibration (aw2)
+
+Issue awto-2000#246. Source: `code/app/src/cal_run.c`; capture path `scope_acq_cal_*` in `scope_acq.c`.
+
+- Principle: everything is linear; measure, change once, confirm. No search, no settle-until-agree loop.
+- Setup: AWG output wired to CH1 (and CH2 when #338 lands) and the DMM input. The AWG plays a DC level as a 12-bit table code; the AWG cal is MCU maths only.
+- Capture: forced trigger once the ring is full at 250 MSa/s, newest 512 ring bytes (even bytes = ADC A, the interleave reference), ~0.9 ms per frame; 20 frames 2 ms apart (two mains periods) per reading.
+- Stage 1, AWG vs DMM: DCV at -2, 0, +2 V (gain) and mV range at 0 and +300 mV (offset to 0.1 mV); x = volts of the played DAC code, so DAC quantisation is not an error. Stored as gain Q15 + offset uV. The DMM is not used again.
+- Stage 2, scope per range, high to low: nominal offset word (stock typical) -> capture at AWG 0 -> change the word by error / words-per-code -> confirm (a third capture only if the confirm is outside +-1 code). The zero trim (1/16 code) stores the residual, averaged over 3 captures.
+- Gain: AWG at +-level (+-3 div, max 2 V) per range, raw gain = codes / nominal. One gain per attenuator group (10-200 mV, 500 mV-10 V; amplifier steps taken as exact), span-weighted over the ranges with >= 25 codes per side and >= 50 mV/div (10/20 mV/div carry 16-32 codes rms noise per sample and clip at +-3 div). 5 V and 10 V take the group gain; no high voltage needed.
+- Settle times: PWM offset word 28 ms (measured step response, 22 ms x 1.25); AWG DC step 2 ms (first 1 ms frame is settled); DMM frame 2 after an AWG change (250 ms frames); relays 50 ms pulse + 50 ms settle (stock values, `fpga_afe_set`).
+- Stage 3, verify (last stage of `cal run`): 7 AWG points vs DMM (+-2 V); per range 9 AWG points across the span, line fit: gain error, offset at 0 V, INL (max deviation), all in codes. Limits: offset 0.5 code, INL 1 code, gain 1 % (>= 50 mV/div), each + 3 x the standard error of the readings; INL also + the AWG's own deviation inside the span. FAIL marks the record invalid and saves that.
+- Time (measured 2026-12-21, CH1): AWG 4.6 s (DMM frames) + scope 3.7 s + store 5 ms = 8.4 s; verify 11.4 s (AWG 5.2 s, scope 6.2 s). Run limit 14 s each, from the measured times x 1.25.
+- Records (UFM log, `persist.h`): `persist_cal_awg` v2 {valid, gain_q15, offset_uv, cond}; `persist_cal_scope` v2 {valid, ch_mask, cond, dac[2][10] offset word, offset[2][10] zero trim 1/16 code, gain_q15[2][10]}; `cond` = {unix_s, seq, temp_c10, vbat_mv}.
+- Use: `fpga_awg_volts` applies the AWG cal; `fpga_afe_apply` writes the range's offset word; `scope_acq_cal_gain` and `meter.c` apply gain and trim.
+- Shell: `cal run [unix]`, `cal verify`, `cal vtable`, `cal status`, `cal abort`.
+- SCPI: `:CALibrate:STARt [unix]`, `:CALibrate:STATus?` (IDLE|RUNNING|DONE|FAILED|ABORTED,"step"), `:CALibrate:ABORt`, `:CALibrate:VERify:STARt`, `:CALibrate:VERify?` (RUNNING | PASS|FAIL|NONE "summary").
+- Bench: `awto-2000/scripts/cal_bench.py run|vverify|verify|all`.
+- Known limits: CH2 not calibrated (#338); 10 mV/div reads 18 codes high through the normal acquisition path because |A - B| exceeds the 16 code interleave balance window (#318).
+
+## Stock firmware (reference only; not used by aw2)
 
 Companion to [`firmware-calibration.md`](firmware-calibration.md) (data layouts, storage map) and
 [`hardware-calibration.md`](hardware-calibration.md) (FPGA registers, DAC path). This doc traces the
@@ -14,7 +36,7 @@ There are three distinct calibration flows:
 
 ---
 
-## 1. Interactive self-calibration — `fw_calibrate`
+### 1. Interactive self-calibration — `fw_calibrate`
 
 Triggered from the scope UI (physical F1 with the CH-param cursor at index 4 — see
 `fw_recall_default_settings` / `ptr_scope_param_cur`, and the **hang caveat** at the end). This is a
@@ -22,7 +44,7 @@ closed-loop routine: it drives the FPGA vertical-offset DAC, captures the result
 **binary-searches the DAC code** until the measured trace sits at a target pixel position. It does
 this for every (pass × channel × gain-step × offset-target) combination, then persists the results.
 
-### 1a. Setup (26203–26236)
+#### 1a. Setup (26203–26236)
 
 ```
 save ch1/ch2 gain-range steps + tb_index (restored on exit)
@@ -40,7 +62,7 @@ fw_cali_set_trigger_flag(1)
 The enum names (`ACQ_MODE_INTERLEAVE`, `CH_COUPLING_DC`) come from the struct-field enums — the raw
 firmware stores 0/1/2 here.
 
-### 1b. The three nested loops (26239–26413)
+#### 1b. The three nested loops (26239–26413)
 
 ```
 for cal_phase in 0, 1:                    # 0 = single-channel, 1 = dual-channel (cal-table `mode`)
@@ -62,7 +84,7 @@ phase 1 the dual-channel configuration; this is the same index (active channels 
 `fw_scope_ch1_voffset_apply` uses to read the table. Coupling is forced DC for the whole routine
 (26232): the phases are not AC/DC.
 
-### 1c. The binary search (26311–26408) — the heart of it
+#### 1c. The binary search (26311–26408) — the heart of it
 
 For each **offset target** the routine drives a different vertical position and searches for the DAC
 code that lands the trace there:
@@ -97,7 +119,7 @@ MCU-side software correction applied at capture time.
 The on-screen `fw_printf_1arg(ptr_cali_fmt_*)` calls (search / up / down / zero / ch1_gnd / ch2_gnd)
 emit the UART/telemetry progress lines you see during a cal run.
 
-### 1d. Finish + persist (26240–26275, the `cal_phase ≥ 2` branch)
+#### 1d. Finish + persist (26240–26275, the `cal_phase ≥ 2` branch)
 
 ```
 fw_scope_ch2_display_init(); re-arm; fw_draw_waveform_panel()
@@ -118,7 +140,7 @@ fw_cali_set_trigger_flag(0); return
 Result status lives in `g_cali_result_status` (a `ScopeParamLimits*`): field `+0xe` 0 = OK path
 (Completed string), 1 = PASS/FAIL glyph path.
 
-### Data landing map (per gain step, both passes)
+#### Data landing map (per gain step, both passes)
 
 ```
 g_scope_cali_block + mode(cal_phase)*0x50 + ch_idx*0x28 + gain_step*4 +
@@ -135,7 +157,7 @@ consumed in normal operation.
 
 ---
 
-## 2. Boot restore
+### 2. Boot restore
 
 Runs from `fw_app_main` (decompiled_named.c ~48395) before the event loop:
 
@@ -157,7 +179,7 @@ post-load checks           → volt byte +0 != 1: gains reset to 1.0; DMM factor
 
 ---
 
-## 3. USB calibration protocol
+### 3. USB calibration protocol
 
 Handled by `fw_usb_cali_write_handler` / `fw_usb_cali_read_handler` under `fw_usb_cmd_parser`
 (bank byte = `USB_BANK_CALI` = 3):
@@ -174,7 +196,7 @@ cmd 0x0c slot 6    → fw_cali_save_to_flash(): 0x130 B name table → MCU flash
 
 ---
 
-## Known hang — `fw_calibrate` can get stuck
+### Known hang — `fw_calibrate` can get stuck
 
 The binary search can fail to converge and spin (>1000 non-converging "search" prints). Reproduced
 2026-07-13 with only valid in-range USB commands. The exact path that reaches `fw_calibrate` with the
@@ -192,7 +214,7 @@ every candidate is equally wrong and the search oscillates between two non-conve
 
 ---
 
-## Where this connects to the emulator
+### Where this connects to the emulator
 
 Under Renode, `fw_calibrate` will call `fw_fpga_ch1_voffset` (SPI write) → `fw_delay_ms(50)` →
 `fw_scope_wave_process` (which reads back captured samples). To make the search *converge* in

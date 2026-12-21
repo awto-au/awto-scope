@@ -49,6 +49,7 @@ static atomic_t s_force;         /* forced trigger pending */
 static atomic_t s_state;         /* enum scope_status while running */
 static K_SEM_DEFINE(s_go, 0, 1);
 static K_MUTEX_DEFINE(s_lock);   /* guards s_trig and s_latest */
+static K_MUTEX_DEFINE(s_hw);     /* the capture hardware: the acq thread holds it per capture, the cal path for its whole run */
 static struct scope_frame s_latest;
 static const struct acq_backend *s_be;   /* last picked; NULL until the first capture */
 static struct scope_frame s_work;   /* capture target; copied to s_latest when complete */
@@ -834,6 +835,68 @@ static void afe_sync(void)
 	s_afe_applied = g;
 }
 
+/* ---- calibration capture path (awto-2000#246) ---- */
+
+/* Forced trigger once the ring is full, decim 0: no AUTO floor, no trigger wait. post only has to be > 0. */
+#define CAL_POST 16u
+#define CAL_HW_WAIT_MS 250   /* acq thread's in-flight capture ends within WAIT_POLL_MS once stopped; + one ring read, x1.25 */
+
+int scope_acq_cal_begin(void)
+{
+	scope_acq_stop();
+	if (k_mutex_lock(&s_hw, K_MSEC(CAL_HW_WAIT_MS)) != 0) {
+		LOG_WRN("scope_acq: cal: capture hardware busy for %d ms", CAL_HW_WAIT_MS);
+		return -EBUSY;
+	}
+	return fpga_fast_set(FPGA_FAST_CH1, true);   /* as aw2_capture: both ADCs on CH1 */
+}
+
+void scope_acq_cal_end(void)
+{
+	k_mutex_unlock(&s_hw);
+}
+
+int scope_acq_cal_capture(unsigned int ch, unsigned int n, float *mean_a, float *mean_b)
+{
+	static uint8_t buf[FPGA_CAPTURE_DEPTH * 4];
+	struct fpga_trigger t = { .edge = FPGA_EDGE_RISING, .level = A2K_ZERO_CODE, .hyst = SCOPE_ACQ_HYST,
+				  .post = CAL_POST, .force = true };
+	const uint16_t depth = fpga_ring_depth();
+	uint16_t wp;
+	uint32_t sum[2] = { 0, 0 };
+	bool clip = false;
+
+	if (ch > 0) {
+		return -ENOTSUP;   /* the aw2 backend delivers CH1 only (awto-2000#338) */
+	}
+	n = MIN(n, (unsigned int)sizeof(buf)) & ~1u;
+	if (n == 0) {
+		return -EINVAL;
+	}
+	afe_sync();   /* scope_cfg changes reach the relays here, the acq thread is parked */
+	int rc = fpga_capture(&t, &wp);
+	const uint16_t first = (uint16_t)((wp + t.post + 2u + depth - n) % depth);   /* the ring's newest byte is at wp + post + 1 */
+
+	rc = rc ?: fpga_ring_read(first, buf, n);
+	if (rc) {
+		return rc;
+	}
+	uint8_t lo = 255, hi = 0;
+
+	for (unsigned int i = 0; i < n; i++) {   /* n and depth are even: buf[i] has the parity of first + i */
+		sum[(first + i) & 1u] += buf[i];
+		lo = MIN(lo, buf[i]);
+		hi = MAX(hi, buf[i]);
+	}
+	clip = lo == 0 || hi == 255;
+	if (clip) {
+		LOG_WRN("scope_acq: cal capture clipped, bytes %u..%u", lo, hi);
+	}
+	*mean_a = (float)sum[0] / ((float)n / 2.0f);   /* even ring bytes: slice A, the reference of the interleave balance */
+	*mean_b = (float)sum[1] / ((float)n / 2.0f);
+	return clip ? -ERANGE : 0;
+}
+
 static void invert(uint8_t *s, size_t n)
 {
 	for (size_t i = 0; i < n; i++) {
@@ -852,6 +915,11 @@ static void acq_thread(void *a, void *b, void *c)
 		const struct acq_backend *be = atomic_get(&s_running) ? pick() : NULL;
 
 		if (!be) {
+			continue;
+		}
+		k_mutex_lock(&s_hw, K_FOREVER);
+		if (!atomic_get(&s_running)) {   /* stopped while waiting for the cal path */
+			k_mutex_unlock(&s_hw);
 			continue;
 		}
 		s_be = be;
@@ -892,6 +960,7 @@ static void acq_thread(void *a, void *b, void *c)
 		int64_t c1 = k_uptime_get();
 
 		rc = rc ?: be->capture(&s_work, gen);
+		k_mutex_unlock(&s_hw);
 		if (k_uptime_get() - c1 > be->worst_ms(s_work.tb) || c1 - c0 > be->worst_ms(s_work.tb)) {
 			LOG_WRN("scope_acq: capture %lld ms, discard %lld ms (worst %u ms) rc=%d",
 				k_uptime_get() - c1, c1 - c0, be->worst_ms(s_work.tb), rc);

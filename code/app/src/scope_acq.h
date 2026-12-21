@@ -81,6 +81,14 @@ bool scope_acq_fresh(struct scope_frame *out);
  * 0 at once if the scope is stopped. -ETIMEDOUT after the same bound as scope_acq_fresh. */
 int scope_acq_settle_wait(void);
 
+/* Calibration capture path (awto-2000#246): the cal thread takes the capture hardware (acquisition stops), then each
+ * scope_acq_cal_capture() is an immediate forced capture at 250 MSa/s that reads only the newest n ring bytes (n <= 1024).
+ * Means are raw ADC codes (no cal gain, invert or GND); a = even ring bytes (the interleave reference), b = odd.
+ * -ERANGE if a byte clipped (means still set), -ENOTSUP for CH2 (#338). cal_end releases the hardware; restart with scope_acq_start. */
+int scope_acq_cal_begin(void);
+void scope_acq_cal_end(void);
+int scope_acq_cal_capture(unsigned int ch, unsigned int n, float *mean_a, float *mean_b);
+
 /* true while a change is not yet captured and settled (Normal armed and waiting counts as settled) */
 bool scope_acq_settling(void);
 

@@ -189,6 +189,19 @@ scpi_result_t scpi_cal_abort(scpi_t *ctx)
 	return SCPI_RES_OK;
 }
 
+/* :CALibrate:VERify:STARt: linearity verify of the stored cal, no recalibration; poll :CALibrate:VERify?. */
+scpi_result_t scpi_cal_verify_start(scpi_t *ctx)
+{
+	return cal_verify_start() ? exec_err(ctx) : SCPI_RES_OK;
+}
+
+/* RUNNING, or PASS|FAIL|NONE then the summary of the last verify. */
+scpi_result_t scpi_cal_verify_q(scpi_t *ctx)
+{
+	SCPI_ResultText(ctx, cal_verify_msg());
+	return SCPI_RES_OK;
+}
+
 /* IDLE | RUNNING | DONE | FAILED | ABORTED, then the current step or failure text. */
 scpi_result_t scpi_cal_status_q(scpi_t *ctx)
 {

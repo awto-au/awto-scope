@@ -79,7 +79,8 @@ The aw2 firmware speaks SCPI text. The commands are IEEE 488.2 common commands p
 | `:SAVE:WAVeform <1>` / `:LOAD:WAVeform <1>` | Stored waveform, one RAM slot. Load stops the run and shows the stored frame; measurements and `:WAV:DATA?` read it. |
 | `:ACQuire:MDEPth 3000\|6000` `[?]` | Stored only: both backends capture 256 points. |
 | `:AUTomotive:PRESet <id>` | Applies a preset by the id `auto list` prints (front end, timebase, trigger). Unknown id gives -222. |
-| `:CALibrate:STARt` / `:CALibrate:STATus?` | No offset measurement yet: STARt takes one fresh capture and reports `DONE` (`FAIL` if none arrived), applies no correction. `IDLE` before. |
+| `:CALibrate:STARt [unix]` / `:STATus?` / `:ABORt` | Background calibration + verify (awto-2000#246, `calibration-process.md`): AWG vs DMM, scope per V/div vs AWG. Needs the AWG wired to CH1 and the DMM. `STATus?` = `IDLE\|RUNNING\|DONE\|FAILED\|ABORTED,"step"`; -200 if already running. |
+| `:CALibrate:VERify:STARt` / `:VERify?` | Linearity verify of the stored cal without recalibrating; `VERify?` = `RUNNING`, or `PASS\|FAIL\|NONE "summary"`. A FAIL marks the record invalid. |
 | `:SYSTem:BACKlight <1..10>` `[?]` | Menu backlight level. |
 | `:SYSTem:BACKlight:TIMeout <0\|30\|60\|90\|120>` `[?]` | Dim timeout in seconds, 0 = never; the menu steps. |
 | `:SYSTem:POWer:AUTOoff <0\|5\|10\|20\|30>` `[?]` | Auto power-off in minutes, 0 = never; the menu steps. |

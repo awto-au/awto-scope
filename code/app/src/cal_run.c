@@ -1,7 +1,9 @@
-/* Calibration procedure (awto-2000#246, docs/hantek/calibration-process.md section 5). */
+/* Calibration (awto-2000#246, docs/hantek/calibration-process.md "Our calibration (aw2)").
+ * Measure, then change once: no search, no settle-until-agree loops. Everything is linear. */
 #include "cal_run.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,41 +15,72 @@
 #if defined(CONFIG_AW2_UFM) && defined(CONFIG_AW2_AWG) && defined(CONFIG_AW2_DMM)
 
 #include "a2k/dsp/cal.h"
+#include "a2k/dsp/meter.h"
 #include "a2k/dsp/scale.h"
 #include "a2k_board/awg.h"
 #include "a2k_board/battery.h"
 #include "a2k_board/dmm.h"
 #include "a2k_board/fpga.h"
 #include "a2k_board/persist.h"
-#include "meter.h"
 #include "scope_acq.h"
 #include "scope_cfg.h"
 
 LOG_MODULE_REGISTER(a2k_cal, LOG_LEVEL_INF);
 
-/* DMM frame period: FRAME_MS of dmm.c (~4 frames/s). */
+/* ---- timing constants (what is waited for, where the value comes from, multiplier, expiry) ---- */
+
+/* DMM frame period ~4 frames/s (dmm.c FRAME_MS). Frame 1 after an input change may straddle it, frame 2 is whole. */
 #define DMM_FRAME_MS      250
-#define DMM_POLL_MS       50     /* poll step, not a timeout */
-/* Frame 1 after an input change may straddle it, frame 2 is whole (dmm.c SETTLE_FLUSH_FRAMES). */
-#define DMM_FLUSH_FRAMES  2
-/* Two successive readings agree within this many digits (meter noise at 0 V in the mV range is a few digits). */
-#define DMM_AGREE_DIGITS  5
-/* 2 flush + 8 to get two agreeing readings, x1.25. Expiry: the step fails. */
-#define DMM_READ_MAX_MS   ((DMM_FLUSH_FRAMES + 8) * DMM_FRAME_MS * 5 / 4)
-#define METER_FRAMES      16u    /* half the SCPI VDC default: 32 frames x 175 ms per capture is 5.6 s a point */
-#define SEARCH_FRAMES     4u
-#define SCOPE_TB          14     /* a2k_tb_ns index 14 = 200 us/div: short records, DC does not care */
-/* Offset PWM step response: worst of 18 bench steps 1008 ms (log "pwm settle"), x1.25 = 1260, rounded up. Expiry: fail. */
-#define PWM_SETTLE_MAX_MS 1500
-#define PWM_AGREE_CODE_Q  8      /* two successive frame means within 1/2 code: frame noise near mid-scale exceeds 3/16 */
-#define MV_CLASS_MAX_UV   350000   /* DMM mV range is 400 mV: below this use it (0.1 mV steps) */
-#define LEVEL_MAX_MV      2400     /* AWG |offset| limit 2.5 V, keep clear of the clamp */
+#define DMM_POLL_MS       50      /* poll step, not a timeout */
+#define DMM_SKIP_FRAMES   1       /* frames dropped after an AWG change; the next one is read */
+/* Frame 1 skipped, frame 2 read, a few autorange / OL frames may follow: 5 frames x 1.25. Expiry: the step fails. */
+#define DMM_READ_MAX_MS   (5 * DMM_FRAME_MS * 5 / 4)
+/* Offset PWM word step: measured at 1 V/div, 97 code step, 1 ms frames (#246 comment): inside 0.5 code from 22 ms. x1.25. */
+#define PWM_SETTLE_MS     28
+/* AWG DC step: the first 1 ms frame after awg_set_offset_mv() returns is already inside the 50 Hz hum (+-1 code). */
+#define AWG_SETTLE_MS     2
+/* Capture: forced, 250 MSa/s, newest 512 ring bytes (256 even) per frame ~0.9 ms. 20 frames 2 ms apart span two
+ * 50 Hz mains periods (40 ms), so hum averages out. */
+#define CAP_FRAMES        20
+#define CAP_BYTES         512
+#define CAP_GAP_MS        1
+/* Wall-clock limits: measured stage times x 1.25 (#246 comment). Expiry: the run fails, the log names the stage. */
+#define CAL_LIMIT_MS      14000
+#define VER_LIMIT_MS      14000
+
+/* ---- design constants ---- */
+
+#define NSTEP             PERSIST_STEPS
+#define GROUP_LO_LAST     4       /* steps 0..4 = 10..200 mV: no input attenuator; 5..9 = 500 mV..10 V: attenuator in */
+#define ZERO_TOL_MCODE    1000    /* word accepted inside +-1 code: the trim stores the exact residual; run-to-run drift is ~0.3 code */
+#define ZERO_AVG_CAPS     3       /* captures averaged at the final word for the trim (drift ~0.3 code at 10 V/div) */
+#define ZERO_STEPS        3       /* nominal capture, one change, one confirm; a third only if the slope was off */
+#define LEVEL_MAX_MV      2000    /* AWG output compresses beyond about -2.2 V (DMM: +40 mV deviation at a -2.4 V request, #246 comment) */
+#define LEVEL_DIV_X2      6       /* test level +-3 div (75 codes) */
+/* Per-sample noise is ~0.3 mV rms at every range, i.e. 32 codes at 10 mV/div and 16 at 20 mV/div (#246 comment): +-3 div clips
+ * there. Those ranges use +-1 div / +-1.5 div and give no gain point (their group gain comes from the quieter ranges). */
+#define NOISY_MV          50
+#define GAIN_MIN_CODES    25      /* a range gives a gain point when +-level covers at least this many codes */
+#define VER_POINTS        9
+#define AWG_VER_POINTS    7
+
+/* Offset words that centre 0 V on CH1 and DAC words per ADC code, per range: typical values of the stock calibration
+ * (docs/hantek/calibration-process.md). Only the starting point and the slope: the zero is measured. */
+static const uint16_t NOM_WORD[NSTEP] = { 0x823f, 0x843f, 0x8aff, 0x95ff, 0xac7f, 0x822f, 0x845f, 0x88bf, 0x963f, 0xac7f };
+static const float WORDS_PER_CODE[NSTEP] = { 5.2f, 10.5f, 26.5f, 52.6f, 106.0f, 5.3f, 10.6f, 21.1f, 52.6f, 105.6f };
 
 static struct k_thread s_thread;
-static K_THREAD_STACK_DEFINE(s_stack, 3072);
+static K_THREAD_STACK_DEFINE(s_stack, 4096);
 static volatile enum cal_state s_state;
 static volatile bool s_abort;
 static char s_msg[64] = "";
+static int64_t s_t0, s_limit_ms;
+
+#define MAX_STAGES 8
+static struct { const char *name; uint32_t ms; } s_stage[MAX_STAGES];
+static unsigned int s_nstage;
+static int64_t s_stage_t0;
+static uint32_t s_total_ms;
 
 static void msg(const char *fmt, ...) __printf_like(1, 2);
 
@@ -58,70 +91,43 @@ static void msg(const char *fmt, ...)
 	va_start(ap, fmt);
 	vsnprintf(s_msg, sizeof(s_msg), fmt, ap);
 	va_end(ap);
-	LOG_INF("cal: %s", s_msg);
 }
 
-static int chk(void) { return s_abort ? -ECANCELED : 0; }
-
-/* DMM reading in uV and the uV value of its last digit. */
-static int to_uv(const struct dmm_reading *r, int64_t *uv, int64_t *lsb)
+static void stage_begin(const char *name)
 {
-	int e = r->exp10 + 6;
-	int64_t v = r->count, l = 1;
+	if (s_nstage < MAX_STAGES) {
+		s_stage[s_nstage].name = name;
+		s_stage[s_nstage].ms = 0;
+	}
+	s_stage_t0 = k_uptime_get();
+}
 
-	for (; e > 0; e--) {
-		v *= 10;
-		l *= 10;
+static void stage_end(void)
+{
+	const uint32_t ms = (uint32_t)(k_uptime_get() - s_stage_t0);
+
+	if (s_nstage < MAX_STAGES) {
+		s_stage[s_nstage++].ms = ms;
+		LOG_INF("cal: stage %s %u ms", s_stage[s_nstage - 1].name, ms);
 	}
-	for (; e < 0; e++) {
-		v /= 10;
+}
+
+/* abort request or wall-clock limit */
+static int chk(void)
+{
+	if (s_abort) {
+		return -ECANCELED;
 	}
-	*uv = v;
-	*lsb = l;
+	if (k_uptime_get() - s_t0 > s_limit_ms) {
+		LOG_ERR("cal: %lld ms exceeds the limit %lld ms", k_uptime_get() - s_t0, s_limit_ms);
+		return -ETIMEDOUT;
+	}
 	return 0;
 }
 
-/* Two successive settled frames agree. */
-static int dmm_uv(int64_t *out)
-{
-	struct dmm_reading r;
-	uint32_t seq, last = 0;
-	unsigned int fresh = 0;
-	int64_t prev = 0, v = 0, lsb;
-	bool have = false;
-	const int64_t t0 = k_uptime_get();
+#define MILLI(x) ((int)lroundf((x) * 1000.0f))
 
-	(void)dmm_reading_get(&r, &last);
-	while (k_uptime_get() - t0 < DMM_READ_MAX_MS) {
-		if (chk()) {
-			return -ECANCELED;
-		}
-		int rc = dmm_reading_get(&r, &seq);
-
-		if ((rc && rc != -EOVERFLOW) || seq == last) {
-			k_msleep(DMM_POLL_MS);
-			continue;
-		}
-		last = seq;
-		if (++fresh <= DMM_FLUSH_FRAMES) {
-			continue;
-		}
-		if (rc || r.status != DMM_OK || r.unit != DMM_UNIT_VOLT) {
-			have = false;   /* autorange step or OL: start the agreement again */
-			continue;
-		}
-		to_uv(&r, &v, &lsb);
-		if (have && llabs(v - prev) <= DMM_AGREE_DIGITS * lsb) {
-			*out = (v + prev) / 2;
-			return 0;
-		}
-		prev = v;
-		have = true;
-	}
-	LOG_WRN("cal: dmm no settled reading in %lld ms (limit %d ms), last %lld uV prev %lld", k_uptime_get() - t0,
-		DMM_READ_MAX_MS, v, prev);
-	return -ETIMEDOUT;
-}
+/* ---- DMM ---- */
 
 static int dmm_select(enum dmm_func f)
 {
@@ -133,51 +139,106 @@ static int dmm_select(enum dmm_func f)
 	return rc ?: dmm_switch_wait();
 }
 
-/* Set the AWG to DC mv; read the DMM. */
-static int awg_dc_dmm(int mv, bool mvrange, int64_t *uv)
+/* Frame 2 after the call (frame 1 may straddle the input change), in uV; *lsb_uv = its last digit. */
+static int dmm_uv(float *uv, float *lsb_uv)
 {
-	int rc = dmm_select(mvrange ? DMM_FN_MV : DMM_FN_DCV);
+	struct dmm_reading r;
+	uint32_t seq, last = 0;
+	unsigned int fresh = 0;
+	const int64_t t0 = k_uptime_get();
 
-	rc = rc ?: awg_set_offset_mv(mv);
-	return rc ?: dmm_uv(uv);
+	(void)dmm_reading_get(&r, &last);
+	while (k_uptime_get() - t0 < DMM_READ_MAX_MS) {
+		if (chk()) {
+			return chk();
+		}
+		int rc = dmm_reading_get(&r, &seq);
+
+		if ((rc && rc != -EOVERFLOW) || seq == last) {
+			k_msleep(DMM_POLL_MS);
+			continue;
+		}
+		last = seq;
+		if (++fresh <= DMM_SKIP_FRAMES || rc || r.status != DMM_OK || r.unit != DMM_UNIT_VOLT) {
+			continue;   /* straddling frame, autorange step or OL */
+		}
+		float v = (float)r.count, l = 1.0f;
+
+		for (int e = r.exp10 + 6; e > 0; e--) {
+			v *= 10.0f;
+			l *= 10.0f;
+		}
+		for (int e = r.exp10 + 6; e < 0; e++) {
+			v /= 10.0f;
+		}
+		*uv = v;
+		*lsb_uv = l;
+		return 0;
+	}
+	LOG_WRN("cal: no dmm reading in %lld ms (limit %d ms)", k_uptime_get() - t0, DMM_READ_MAX_MS);
+	return -ETIMEDOUT;
 }
 
-/* Weighted least squares y = a * x + b on up to FIT_MAX points (uV): a in Q15, b in uV. */
-#define FIT_MAX 12
-struct fit { int n; int64_t x[FIT_MAX], y[FIT_MAX], w[FIT_MAX]; };
+/* ---- AWG ---- */
 
-static void fit_add(struct fit *f, int64_t x, int64_t y, int64_t w)
+/* Volts the DAC code actually played makes, in uV: the 12-bit code is known exactly, so its quantisation is not an
+ * error. Same maths as fpga_awg_volts / fpga_awg_table at amplitude 0; with a cal record out = gain * eq + offset. */
+static float awg_true_uv(int mv, float *eq_uv_out)
+{
+	uint16_t amp, off;
+
+	fpga_awg_volts(0, mv, &amp, &off);
+	const int code = CLAMP((off + 8) >> 4, 0, 4095);
+	const float eq = (32767.0f - 16.0f * (float)code) * 2500000.0f / 32767.0f;
+	const struct persist_cal_awg *c = persist_cal_awg();
+
+	*eq_uv_out = eq;
+	return c->valid ? (float)c->gain_q15 / 32768.0f * eq + (float)c->offset_uv : eq;
+}
+
+/* AWG to DC mv; *true_uv = the output the played code makes, *eq_uv = the same on the nominal scale. */
+static int awg_dc(int mv, float *true_uv, float *eq_uv)
+{
+	int rc = awg_set_offset_mv(mv);
+
+	k_msleep(AWG_SETTLE_MS);
+	*true_uv = awg_true_uv(mv, eq_uv);
+	return rc ?: chk();
+}
+
+/* y = a * x + b by weighted least squares. */
+struct fit { int n; float x[16], y[16], w[16]; };
+
+static void fit_add(struct fit *f, float x, float y, float w)
 {
 	f->x[f->n] = x;
 	f->y[f->n] = y;
 	f->w[f->n++] = w;
 }
 
-static int fit_solve(const struct fit *f, int64_t *a_q15, int64_t *b)
+static int fit_solve(const struct fit *f, float *a, float *b)
 {
-	int64_t sw = 0, sx = 0, sy = 0, num = 0, den = 0;
+	float sw = 0, sx = 0, sy = 0, num = 0, den = 0;
 
 	for (int i = 0; i < f->n; i++) {
 		sw += f->w[i];
 		sx += f->w[i] * f->x[i];
 		sy += f->w[i] * f->y[i];
 	}
-	if (sw == 0) {
+	if (sw <= 0) {
 		return -EINVAL;
 	}
-	const int64_t mx = sx / sw, my = sy / sw;
+	const float mx = sx / sw, my = sy / sw;
 
-	for (int i = 0; i < f->n; i++) {   /* about the means: <= 11 points x 100 x (2.4e6)^2 stays in 64 bits */
+	for (int i = 0; i < f->n; i++) {
 		num += f->w[i] * (f->x[i] - mx) * (f->y[i] - my);
 		den += f->w[i] * (f->x[i] - mx) * (f->x[i] - mx);
 	}
-	const int64_t d = den >> 15;
-
-	if (d <= 0) {
+	if (den <= 0) {
 		return -EINVAL;
 	}
-	*a_q15 = (num + d / 2) / d;
-	*b = my - ((*a_q15 * mx) >> 15);
+	*a = num / den;
+	*b = my - *a * mx;
 	return 0;
 }
 
@@ -195,235 +256,540 @@ static void conditions(struct persist_cal_cond *c, uint32_t unix_s, uint32_t seq
 	}
 }
 
-/* ---- stage 1: AWG vs DMM -------------------------------------------------------------------- */
+/* ---- stage: AWG vs DMM ---- */
 
+/* DMM DCV at -2.4 / 0 / +2.4 V fixes the gain; the mV range at 0 and +300 mV fixes the offset to 0.1 mV (the DCV digit
+ * is 1 mV = 2.5 codes at 10 mV/div). x = volts of the played DAC code on the nominal scale, y = the DMM. */
 static int stage_awg(struct persist_cal_awg *out)
 {
-	static const int dcv_mv[] = { -2400, -1500, -750, 750, 1500, 2400 };
-	static const int mv_mv[] = { -300, -150, 0, 150, 300 };
+	static const int dcv_mv[] = { -LEVEL_MAX_MV, 0, LEVEL_MAX_MV };
+	static const int mv_mv[] = { 0, 300 };
 	struct fit f = { 0 };
-	int64_t uv, a, b;
-	int rc = awg_set_peak_mv(0);
+	float uv, lsb, eq, tr, a, b;
+	int rc = 0;
 
-	for (size_t i = 0; rc == 0 && i < ARRAY_SIZE(mv_mv); i++) {   /* mV range first: one DMM switch per range */
-		msg("awg: dmm mV %d", mv_mv[i]);
-		rc = awg_dc_dmm(mv_mv[i], true, &uv) ?: chk();
-		fit_add(&f, mv_mv[i] * 1000, uv, 100);   /* 0.1 mV digits: weight = (1 mV / 0.1 mV)^2 */
-	}
+	persist_cal_awg()->valid = 0;   /* nominal maths while measuring */
 	for (size_t i = 0; rc == 0 && i < ARRAY_SIZE(dcv_mv); i++) {
-		msg("awg: dmm V %d", dcv_mv[i]);
-		rc = awg_dc_dmm(dcv_mv[i], false, &uv) ?: chk();
-		fit_add(&f, dcv_mv[i] * 1000, uv, 1);
+		rc = dmm_select(DMM_FN_DCV) ?: awg_dc(dcv_mv[i], &tr, &eq) ?: dmm_uv(&uv, &lsb);
+		fit_add(&f, eq, uv, 1.0f);
+		LOG_INF("cal: awg dcv %d mV: eq %d uV dmm %d uV", dcv_mv[i], (int)eq, (int)uv);
+	}
+	for (size_t i = 0; rc == 0 && i < ARRAY_SIZE(mv_mv); i++) {
+		rc = dmm_select(DMM_FN_MV) ?: awg_dc(mv_mv[i], &tr, &eq) ?: dmm_uv(&uv, &lsb);
+		fit_add(&f, eq, uv, 100.0f);   /* 0.1 mV digits: weight = (1 mV / 0.1 mV)^2 */
+		LOG_INF("cal: awg mV %d mV: eq %d uV dmm %d uV", mv_mv[i], (int)eq, (int)uv);
 	}
 	if (rc || fit_solve(&f, &a, &b)) {
 		return rc ?: -EINVAL;
 	}
-	if (a < 0x6000 || a > 0xFFFF) {   /* 0.75 .. 2.0 */
-		LOG_ERR("cal: awg gain q15 %lld out of range", a);
+	if (a < 0.75f || a > 2.0f) {
+		LOG_ERR("cal: awg gain %d/1000 out of range", MILLI(a));
 		return -ERANGE;
 	}
 	out->ver = PERSIST_VER_AWG;
 	out->valid = 1;
-	out->gain_q15 = (uint16_t)a;
-	out->offset_uv = (int32_t)b;
-	LOG_INF("cal: awg gain q15 %u offset %d uV", out->gain_q15, out->offset_uv);
+	out->gain_q15 = (uint16_t)lroundf(a * 32768.0f);
+	out->offset_uv = (int32_t)lroundf(b);
+	LOG_INF("cal: awg gain q15 %u (%d/1000) offset %d uV", out->gain_q15, MILLI(a), out->offset_uv);
 	return 0;
 }
 
-/* ---- stage 2: scope channel + range --------------------------------------------------------- */
+/* ---- scope capture ---- */
 
-/* Meter DC mean of ch in uV at the current range; 0, or -errno. */
-static int scope_dc(unsigned int ch, unsigned int frames, int32_t *uv, uint16_t *mv)
+/* Mean raw code of the even ring bytes over CAP_FRAMES frames. -ERANGE: some byte clipped (mean still set). */
+static float s_cap_se, s_cap_odd;   /* odd-byte (slice B) mean of the last cap(), logged: the interleave mismatch */   /* standard error of the last cap() mean: sd of the frame means / sqrt(frames) */
+
+static int cap(unsigned int ch, float *mean)
 {
-	struct meter_reading r;
-	int rc = meter_read(ch, frames, &r);
+	float sum = 0.0f, sq = 0.0f, sum_b = 0.0f;
+	bool clip = false;
 
-	*uv = r.dc_uv;
-	*mv = r.mv;
-	return rc ?: chk();
+	for (int i = 0; i < CAP_FRAMES; i++) {
+		float a, b;
+		int rc = scope_acq_cal_capture(ch, CAP_BYTES, &a, &b);
+
+		if (rc && rc != -ERANGE) {
+			return rc;
+		}
+		clip |= rc == -ERANGE;
+		sum += a;
+		sum_b += b;
+		sq += a * a;
+		if (i < CAP_FRAMES - 1) {
+			k_msleep(CAP_GAP_MS);
+		}
+	}
+	s_cap_odd = sum_b / CAP_FRAMES;
+	*mean = sum / CAP_FRAMES;
+	s_cap_se = sqrtf(MAX(sq / CAP_FRAMES - *mean * *mean, 0.0f) / (CAP_FRAMES - 1));
+	return chk() ?: (clip ? -ERANGE : 0);
 }
 
-/* Write the offset word and wait until two successive single-frame means agree. */
-static int set_word(unsigned int ch, uint16_t w, int32_t *dc, uint16_t *mv)
+static float uv_per_code(unsigned int step)
 {
-	int32_t a, b;
-	const int64_t t0 = k_uptime_get();
-	int rc = fpga_offset_set(ch, w);
+	return (float)scope_vdiv_mv(step) * 40.0f;   /* 25 codes per div */
+}
 
-	rc = rc ?: scope_dc(ch, 1, &a, mv);
-	while (rc == 0) {
-		rc = scope_dc(ch, 1, &b, mv);
-		if (rc == 0 && llabs((int64_t)b - a) * 16 <= (int64_t)PWM_AGREE_CODE_Q * *mv * 40) {
+static int level_mv(unsigned int step)
+{
+	const int mv = (int)scope_vdiv_mv(step);
+	const int x2 = mv >= NOISY_MV ? LEVEL_DIV_X2 : mv >= 2 * 10 ? 3 : 2;
+
+	return MIN(mv * x2 / 2, LEVEL_MAX_MV);
+}
+
+/* Zero word for one range: nominal word, measure, change by error / slope, confirm. A third capture only when the
+ * confirm is still outside tolerance (the table slope was off): the slope is then taken from the two points. */
+static int zero_range(unsigned int ch, unsigned int step, float v0_uv, uint16_t *word, float *m_final)
+{
+	const float want = (float)A2K_ZERO_CODE + v0_uv / uv_per_code(step);
+	float cpw = 1.0f / WORDS_PER_CODE[step], m = 0, mprev = 0, err = 0;
+	uint16_t w = NOM_WORD[step], wprev = w;
+	bool clip = false;
+
+	for (int it = 0; it < ZERO_STEPS; it++) {
+		int rc = fpga_offset_set(ch, w);
+
+		k_msleep(PWM_SETTLE_MS);
+		rc = rc ?: cap(ch, &m);
+		clip = rc == -ERANGE;
+		if (rc && !clip) {
+			return rc;
+		}
+		err = m - want;
+		LOG_INF("cal: CH%u %u mV: word %04x mean %d/1000 (odd bytes %d/1000) err %d/1000 code%s", ch + 1, scope_vdiv_mv(step),
+			w, MILLI(m), MILLI(s_cap_odd), MILLI(err), clip ? " (clipped)" : "");
+		if (fabsf(err) * 1000.0f <= ZERO_TOL_MCODE || it == ZERO_STEPS - 1) {
 			break;
 		}
-		a = b;
-		if (rc == 0 && k_uptime_get() - t0 > PWM_SETTLE_MAX_MS) {
-			LOG_WRN("cal: pwm word %04x not settled in %lld ms (limit %d ms)", w, k_uptime_get() - t0,
-				PWM_SETTLE_MAX_MS);
-			rc = -ETIMEDOUT;
+		if (it > 0 && w != wprev) {
+			const float ds = (m - mprev) / (float)((int)w - (int)wprev);
+
+			if (ds > 0.25f * cpw && ds < 4.0f * cpw) {
+				cpw = ds;
+			}
+		}
+		mprev = m;
+		wprev = w;
+		w = (uint16_t)CLAMP((int)w - (int)lroundf(CLAMP(err / cpw, -8192.0f, 8192.0f)), 0, 0xFFFF);
+	}
+	if (fabsf(err) * 1000.0f > ZERO_TOL_MCODE) {
+		LOG_ERR("cal: CH%u %u mV: zero not reached (err %d/1000 code)", ch + 1, scope_vdiv_mv(step), MILLI(err));
+		return -ERANGE;
+	}
+	*word = w;
+	for (int i = 1; i < ZERO_AVG_CAPS; i++) {   /* the trim carries the residual: average the drift */
+		float x;
+		int rc = cap(ch, &x);
+
+		if (rc && rc != -ERANGE) {   /* noise at 10-20 mV/div touches 0 / 255 now and then; symmetric, so the mean holds */
+			return rc;
+		}
+		m += x;
+	}
+	*m_final = m / ZERO_AVG_CAPS;
+	return 0;
+}
+
+struct range_res {
+	uint16_t word;
+	float m0;        /* raw mean at the AWG's 0 with the final word */
+	float span;      /* raw codes between +level and -level; 0 = no gain point */
+	float a;         /* raw gain: raw codes per nominal code */
+};
+
+/* Raw gain from two known levels. Leaves the AWG at -level. */
+static int level_range(unsigned int ch, unsigned int step, struct range_res *r)
+{
+	const int lv = level_mv(step);
+	float tp, tn, eq, mp, mn;
+	int rc = awg_dc(lv, &tp, &eq) ?: cap(ch, &mp) ?: awg_dc(-lv, &tn, &eq) ?: cap(ch, &mn);
+
+	if (rc) {
+		return rc;
+	}
+	r->span = mp - mn;
+	r->a = r->span / ((tp - tn) / uv_per_code(step));
+	LOG_INF("cal: CH%u %u mV: levels +-%d mV span %d/1000 code raw gain %d/1000", ch + 1, scope_vdiv_mv(step), lv,
+		MILLI(r->span), MILLI(r->a));
+	return 0;
+}
+
+static int stage_scope(unsigned int ch, struct persist_cal_scope *sc)
+{
+	struct range_res rr[NSTEP] = { 0 };
+	float wsum[2] = { 0, 0 }, asum[2] = { 0, 0 }, v0, eq;
+	int rc = awg_dc(0, &v0, &eq);
+
+	for (int step = NSTEP - 1; rc == 0 && step >= 0; step--) {
+		const unsigned int s = (unsigned int)step;
+
+		msg("CH%u %u mV", ch + 1, scope_vdiv_mv(s));
+		scope_ch_set_vdiv(ch, s);
+		rc = zero_range(ch, s, v0, &rr[s].word, &rr[s].m0);
+		if (rc == 0 && scope_vdiv_mv(s) >= NOISY_MV && (float)level_mv(s) * 25.0f / (float)scope_vdiv_mv(s) >= (float)GAIN_MIN_CODES) {
+			float tr;
+
+			rc = level_range(ch, s, &rr[s]) ?: awg_dc(0, &tr, &eq);
+			if (rc == 0) {
+				const unsigned int g = s > GROUP_LO_LAST;
+
+				wsum[g] += rr[s].span * rr[s].span;
+				asum[g] += rr[s].span * rr[s].span * rr[s].a;
+			}
 		}
 	}
-	if (rc == 0) {
-		LOG_INF("cal: pwm settle %lld ms", k_uptime_get() - t0);
-		rc = scope_dc(ch, SEARCH_FRAMES, dc, mv);
+	if (rc) {
+		return rc;
 	}
+	/* gain per attenuator group (the amplifier steps are exact): span^2-weighted mean raw gain, g = 1 / raw gain */
+	for (unsigned int s = 0; s < NSTEP; s++) {
+		const unsigned int g = s > GROUP_LO_LAST;
+
+		if (wsum[g] <= 0.0f) {
+			return -EINVAL;
+		}
+		const float a = asum[g] / wsum[g];
+		const float gain = 1.0f / a;
+		/* trim: the reading at the AWG's 0, g * (m0 - 128) codes, must equal v0 */
+		const float res = gain * (rr[s].m0 - (float)A2K_ZERO_CODE) - v0 / uv_per_code(s);
+
+		sc->dac[ch][s] = rr[s].word;
+		sc->gain_q15[ch][s] = (uint16_t)CLAMP(lroundf(gain * 32768.0f), 0x4000, 0xFFFF);
+		sc->offset[ch][s] = (int16_t)CLAMP(lroundf(res * A2K_METER_ZERO_Q), INT16_MIN, INT16_MAX);
+		LOG_INF("cal: CH%u %u mV: word %04x gain q15 %u (raw %d/1000) zero %d/16 code", ch + 1, scope_vdiv_mv(s),
+			sc->dac[ch][s], sc->gain_q15[ch][s], MILLI(a), sc->offset[ch][s]);
+	}
+	sc->ch_mask |= BIT(ch);
+	return 0;
+}
+
+/* ---- verify ---- */
+
+/* Limits. Noise: the standard error of each 20-frame mean (s_cap_se) is measured per range; limits add 3 of it.
+ * INL 1 code = 3 sigma + margin, plus the AWG's own deviation measured in the same run (one AWG step is 3 codes at
+ * 10 mV/div); offset 0.5 code = 3 sigma; gain 1 % only where +-level covers GAIN_MIN_CODES. */
+#define LIM_INL_MCODE     1000   /* + 3 x the standard error of the range's means + the AWG's deviation inside the span */
+#define LIM_OFF_MCODE     500    /* + 3 x the standard error */
+#define LIM_GAIN_PPM      10000  /* + 3 sigma of the slope from the standard error */
+/* AWG vs DMM, +-2 V: the AWG's own curvature is +-10 mV (13-point DMM sweep, #246 comment); 20 mV = 1 % of the span + 2 DMM digits */
+#define AWG_LSB_UV        700
+#define LIM_AWG_UV        20000
+
+struct vrow {
+	uint16_t mv;
+	int32_t gain_ppm;       /* fitted slope - 1 */
+	int32_t off_mcode;      /* fitted reading at 0 V, milli-codes */
+	int32_t inl_mcode;      /* max |reading - fit|, milli-codes */
+	int32_t inl_ppm_span;   /* the same as ppm of the tested span */
+	int32_t worst_mv;       /* AWG level of the worst point */
+	int32_t span_mcode;     /* tested span, milli-codes */
+	int32_t lim_inl_mcode, lim_off_mcode, lim_gain_ppm, se_mcode;
+	bool gain_checked, pass;
+};
+static struct vrow s_v[2][NSTEP];
+static struct { int32_t max_dev_uv, worst_mv, gain_ppm, lim_uv; bool pass, ran; int32_t pt_mv[AWG_VER_POINTS], dev_uv[AWG_VER_POINTS]; } s_va;
+static bool s_vscope_ran[2], s_vscope_pass[2];
+static char s_vmsg[96] = "NONE";
+static enum { VER_NONE, VER_RUNNING, VER_PASS, VER_FAIL } s_vstate = VER_NONE;
+
+/* Calibrated reading of a raw mean, uV: gain about 128 and the zero trim, as meter.c applies them. */
+static float reading_uv(const struct persist_cal_scope *c, unsigned int ch, unsigned int step, float raw)
+{
+	const float g = (float)c->gain_q15[ch][step] / 32768.0f;
+	const float codes = g * (raw - (float)A2K_ZERO_CODE) - (float)c->offset[ch][step] / A2K_METER_ZERO_Q;
+
+	return codes * uv_per_code(step);
+}
+
+static int verify_awg(void)
+{
+	static const int pts[AWG_VER_POINTS] = { -2000, -1200, -600, 0, 600, 1200, 2000 };
+	struct fit f = { 0 };
+	float a, b, dev_max = 0, lsb_max = 0, tr, eq, lsb, uv[AWG_VER_POINTS], tru[AWG_VER_POINTS];
+	int rc = dmm_select(DMM_FN_DCV), worst = 0;
+
+	for (int i = 0; rc == 0 && i < AWG_VER_POINTS; i++) {
+		rc = awg_dc(pts[i], &tr, &eq) ?: dmm_uv(&uv[i], &lsb);
+		tru[i] = tr;
+		lsb_max = MAX(lsb_max, lsb);
+		fit_add(&f, tr, uv[i], 1.0f);
+	}
+	if (rc || fit_solve(&f, &a, &b)) {
+		return rc ?: -EINVAL;
+	}
+	for (int i = 0; i < AWG_VER_POINTS; i++) {
+		const float d = fabsf(uv[i] - tru[i]);
+
+		s_va.pt_mv[i] = pts[i];
+		s_va.dev_uv[i] = (int32_t)(uv[i] - tru[i]);
+		LOG_INF("cal: verify awg %d mV: true %d dmm %d dev %d uV", pts[i], (int)tru[i], (int)uv[i], (int)(uv[i] - tru[i]));
+		if (d > dev_max) {
+			dev_max = d;
+			worst = pts[i];
+		}
+	}
+	s_va.max_dev_uv = (int32_t)dev_max;
+	s_va.worst_mv = worst;
+	s_va.gain_ppm = (int32_t)lroundf((a - 1.0f) * 1e6f);
+	s_va.lim_uv = LIM_AWG_UV + (int32_t)(2.0f * lsb_max);
+	s_va.pass = s_va.max_dev_uv <= s_va.lim_uv;
+	s_va.ran = true;
+	LOG_INF("cal: verify awg: max dev %d uV @ %d mV (limit %d), slope vs model %d ppm: %s", s_va.max_dev_uv, worst,
+		s_va.lim_uv, s_va.gain_ppm, s_va.pass ? "PASS" : "FAIL");
+	return 0;
+}
+
+/* AWG at VER_POINTS levels across +-level_mv() (clipped to the AWG range): calibrated reading vs the true output. */
+static int verify_range(unsigned int ch, unsigned int step)
+{
+	const struct persist_cal_scope *c = persist_cal_scope();
+	const int lv = level_mv(step);
+	const float upc = uv_per_code(step);
+	struct fit f = { 0 };
+	float tru[VER_POINTS], rd[VER_POINTS], m, tr, eq, a, b, inl = 0, se_max = 0;
+	struct vrow *v = &s_v[ch][step];
+	int worst = 0;
+
+	scope_ch_set_vdiv(ch, step);
+	int rc = fpga_offset_set(ch, c->dac[ch][step]);
+
+	k_msleep(PWM_SETTLE_MS);
+	for (int i = 0; rc == 0 && i < VER_POINTS; i++) {
+		rc = awg_dc(lv * (i - VER_POINTS / 2) / (VER_POINTS / 2), &tr, &eq);
+		rc = rc ?: cap(ch, &m);
+		rc = rc == -ERANGE ? 0 : rc;   /* a clipped point still reads: it shows as INL */
+		tru[i] = tr;
+		se_max = MAX(se_max, s_cap_se);
+		rd[i] = reading_uv(c, ch, step, m);
+		fit_add(&f, tr, rd[i], 1.0f);
+	}
+	if (rc || fit_solve(&f, &a, &b)) {
+		return rc ?: -EINVAL;
+	}
+	for (int i = 0; i < VER_POINTS; i++) {
+		const float d = fabsf(rd[i] - (a * tru[i] + b));
+
+		if (d > inl) {
+			inl = d;
+			worst = i;
+		}
+	}
+	v->mv = scope_vdiv_mv(step);
+	v->gain_ppm = (int32_t)lroundf((a - 1.0f) * 1e6f);
+	v->off_mcode = MILLI((rd[VER_POINTS / 2] - tru[VER_POINTS / 2]) / upc);   /* the point at the AWG's 0: what the cal trimmed */
+	v->inl_mcode = MILLI(inl / upc);
+	v->span_mcode = MILLI((tru[VER_POINTS - 1] - tru[0]) / upc);
+	v->inl_ppm_span = v->span_mcode ? (int32_t)((int64_t)v->inl_mcode * 1000000 / v->span_mcode) : 0;
+	v->worst_mv = (int32_t)(tru[worst] / 1000.0f);
+	v->gain_checked = v->mv >= NOISY_MV && v->span_mcode >= 2 * GAIN_MIN_CODES * 1000;
+	/* the AWG's own deviation at levels inside this range's span widens the limit; below 0.5 V the AWG's DMM-measured
+	 * deviation is DMM-digit limited, so one DAC LSB (2.5 V / 4096 x 1.1) stands in */
+	int32_t awg_dev = AWG_LSB_UV;
+
+	for (int i = 0; lv >= 500 && s_va.ran && i < AWG_VER_POINTS; i++) {
+		if (labs(s_va.pt_mv[i]) <= lv) {
+			awg_dev = MAX(awg_dev, labs(s_va.dev_uv[i]));
+		}
+	}
+	v->lim_inl_mcode = LIM_INL_MCODE + MILLI((float)awg_dev / upc + 3.0f * se_max);
+	v->lim_off_mcode = LIM_OFF_MCODE + MILLI(3.0f * se_max);
+	v->se_mcode = MILLI(se_max);
+	/* slope noise: the two ends of the span each carry se_max; 3 sigma of their difference over the span */
+	v->lim_gain_ppm = LIM_GAIN_PPM + (int32_t)(3.0e6f * 1.414f * se_max / MAX(fabsf(tru[VER_POINTS - 1] - tru[0]) / upc, 1.0f));
+	v->pass = v->inl_mcode <= v->lim_inl_mcode && labs(v->off_mcode) <= v->lim_off_mcode &&
+		  (!v->gain_checked || labs(v->gain_ppm) <= v->lim_gain_ppm);
+	LOG_INF("cal: verify CH%u %u mV: gain %d ppm off %d mcode inl %d mcode (limit %d) span %d mcode: %s", ch + 1, v->mv,
+		v->gain_ppm, v->off_mcode, v->inl_mcode, v->lim_inl_mcode, v->span_mcode, v->pass ? "PASS" : "FAIL");
+	return 0;
+}
+
+/* ---- session (instrument state around a run) ---- */
+
+struct session {
+	struct scope_setup setup;
+	struct awg_cfg awg;
+	enum dmm_func dmm;
+	bool was_running, held;
+};
+
+static int session_begin(struct session *s)
+{
+	scope_setup_get(&s->setup);
+	s->awg = *awg_cfg();
+	s->dmm = dmm_func_get();
+	s->was_running = scope_acq_running();
+	int rc = scope_acq_cal_begin();
+
+	if (rc) {
+		return rc;
+	}
+	s->held = true;
+	/* AWG: DC from a sine of zero amplitude */
+	rc = awg_set_type(A2K_AWG_SINE) ?: awg_set_peak_mv(0) ?: awg_set_offset_mv(0) ?: awg_enable(true);
+	scope_ch_set_on(0, true);
+	scope_ch_set_coupling(0, SCOPE_CPL_DC);
 	return rc;
 }
 
-/* Offset word that puts target_uv (input-referred, the DMM's reading of the AWG zero) at the middle code. */
-static int search_zero(unsigned int ch, int32_t target_uv, uint16_t *word)
+static void session_end(struct session *s)
 {
-	unsigned int lo = 0, hi = 0xFFFF;
-	int64_t best_err = INT64_MAX;
-	uint16_t best = 0x8000;
-
-	for (int i = 0; i < 16; i++) {
-		const uint16_t mid = (uint16_t)((lo + hi) / 2);
-		int32_t dc;
-		uint16_t mv;
-		int rc = set_word(ch, mid, &dc, &mv);
-
-		if (rc) {
-			return rc;
-		}
-		const int64_t err = (int64_t)dc - target_uv;
-
-		if (llabs(err) < best_err) {
-			best_err = llabs(err);
-			best = mid;
-		}
-		if (err > 0) {
-			hi = mid;
-		} else {
-			lo = mid;
+	awg_set_offset_mv(s->awg.off_mv);
+	awg_set_peak_mv(s->awg.peak_mv);
+	awg_set_type(s->awg.type);
+	awg_set_freq(s->awg.freq_hz);
+	awg_enable(s->awg.on);
+	dmm_func_set(s->dmm);
+	scope_setup_apply(&s->setup);   /* range, timebase, trigger as before; the afe re-applies the stored words */
+	if (s->held) {
+		scope_acq_cal_end();
+		if (s->was_running) {
+			scope_acq_start();
 		}
 	}
-	*word = best;
-	return 0;
 }
 
-static int stage_range(unsigned int ch, unsigned int step, struct persist_cal_scope *sc)
+static int save_records(bool awg_too)
 {
-	const uint16_t mv = scope_vdiv_mv(step);
-	const bool mvrange = (int64_t)mv * 4096 <= MV_CLASS_MAX_UV;   /* 0.8 full scale inside the mV range */
-	int64_t lvl_uv = MIN((int64_t)mv * 4096, mvrange ? MV_CLASS_MAX_UV : LEVEL_MAX_MV * 1000);
-	const int lvl_mv = (int)(lvl_uv / 1000);
-	int64_t v[3];
-	int32_t m[3];
-	uint16_t w, got;
-	struct fit f = { 0 };
-	int64_t a, b;
+	const bool was = ufm_writes_armed();
+
+	ufm_arm_writes(true);
+	int rc = awg_too ? persist_cal_save(UFM_ID_CAL_AWG) : 0;
+
+	rc = rc ?: persist_cal_save(UFM_ID_CAL_SCOPE);
+	if (rc == -ENOSPC) {   /* log full: rewrite the live records into a fresh UFM */
+		rc = persist_compact();
+	}
+	ufm_arm_writes(was);
+	return rc;
+}
+
+/* AWG vs DMM, then every calibrated channel and range; a failed record is marked invalid (and saved so). */
+static int verify_all(void)
+{
 	int rc;
 
-	scope_ch_set_vdiv(ch, step);
-	rc = scope_acq_settle_wait() ?: dmm_select(mvrange ? DMM_FN_MV : DMM_FN_DCV) ?: chk();
-	/* zero: AWG at 0, DMM says what it really is */
-	rc = rc ?: awg_dc_dmm(0, mvrange, &v[1]);
-	rc = rc ?: search_zero(ch, (int32_t)v[1], &w);
-	rc = rc ?: set_word(ch, w, &m[1], &got);
+	memset(s_v, 0, sizeof(s_v));
+	memset(&s_va, 0, sizeof(s_va));
+	s_vstate = VER_RUNNING;
+	stage_begin("verify awg");
+	rc = verify_awg();
+	stage_end();
+	stage_begin("verify scope");
+	for (unsigned int ch = 0; ch < 2 && rc == 0; ch++) {
+		s_vscope_ran[ch] = false;
+		if (!(persist_cal_scope()->ch_mask & BIT(ch))) {
+			continue;
+		}
+		s_vscope_pass[ch] = true;
+		for (int step = NSTEP - 1; rc == 0 && step >= 0; step--) {
+			msg("verify CH%u %u mV", ch + 1, scope_vdiv_mv((unsigned int)step));
+			rc = verify_range(ch, (unsigned int)step);
+			s_vscope_pass[ch] &= s_v[ch][step].pass;
+		}
+		s_vscope_ran[ch] = rc == 0;
+	}
+	stage_end();
 	if (rc) {
+		s_vstate = VER_NONE;
+		snprintf(s_vmsg, sizeof(s_vmsg), "NONE aborted %d", rc);
 		return rc;
 	}
-	sc->dac[ch][step] = w;
-	rc = scope_dc(ch, METER_FRAMES, &m[1], &got);
-	for (int i = 0; rc == 0 && i < 2; i++) {
-		const int idx = i ? 2 : 0;
+	const bool scope_ok = !s_vscope_ran[0] || s_vscope_pass[0];
+	int nfail = 0, worst_step = 0;
 
-		msg("CH%u step %u level %d mV", ch + 1, step, i ? lvl_mv : -lvl_mv);
-		rc = awg_dc_dmm(i ? lvl_mv : -lvl_mv, mvrange, &v[idx]);
-		rc = rc ?: scope_dc(ch, METER_FRAMES, &m[idx], &got);
+	for (int step = 0; step < NSTEP; step++) {
+		nfail += s_vscope_ran[0] && !s_v[0][step].pass;
+		if (s_v[0][step].inl_mcode > s_v[0][worst_step].inl_mcode) {
+			worst_step = step;
+		}
 	}
-	if (rc) {
-		return rc;
+	s_vstate = (s_va.pass && scope_ok) ? VER_PASS : VER_FAIL;
+	snprintf(s_vmsg, sizeof(s_vmsg), "%s awg dev %d uV, %d range fails, worst inl %d mcode @ %u mV",
+		 s_vstate == VER_PASS ? "PASS" : "FAIL", s_va.max_dev_uv, nfail, s_v[0][worst_step].inl_mcode,
+		 s_v[0][worst_step].mv);
+	LOG_INF("cal: verify %s", s_vmsg);
+	if (!s_va.pass || !scope_ok) {
+		if (!s_va.pass) {
+			persist_cal_awg()->valid = 0;
+		}
+		if (!scope_ok) {
+			persist_cal_scope()->valid = 0;
+		}
+		(void)save_records(!s_va.pass);
 	}
-	for (int i = 0; i < 3; i++) {
-		fit_add(&f, v[i], m[i], 1);
-	}
-	if (fit_solve(&f, &a, &b) || a < 0x4000 || a > 0x10000) {   /* scope reads 0.5 .. 2.0 x the DMM */
-		LOG_ERR("cal: CH%u %u mV fit failed a %lld", ch + 1, mv, a);
-		return -ERANGE;
-	}
-	const int64_t g = ((int64_t)1 << 30) / a;   /* Q15 of 1 / a */
-
-	if (g < 0x4000 || g > 0xFFFF) {
-		return -ERANGE;
-	}
-	sc->gain_q15[ch][step] = (uint16_t)g;
-	sc->offset[ch][step] = (int16_t)CLAMP(((b * g >> 15) * A2K_METER_ZERO_Q) / ((int64_t)mv * 40),
-					      INT16_MIN, INT16_MAX);
-	LOG_INF("cal: CH%u %u mV: word %04x gain q15 %u zero %d/16 code (%lld uV at 0 V)", ch + 1, mv, w,
-		sc->gain_q15[ch][step], sc->offset[ch][step], b);
 	return 0;
 }
 
-/* ---- run ------------------------------------------------------------------------------------ */
+/* ---- run ---- */
+
+enum job { JOB_CAL, JOB_VERIFY };
 
 static void run(void *p1, void *p2, void *p3)
 {
-	ARG_UNUSED(p2); ARG_UNUSED(p3);
 	static struct persist_cal_scope sc;
 	static struct persist_cal_awg aw;
 	const uint32_t unix_s = (uint32_t)(uintptr_t)p1;
+	const enum job job = (enum job)(uintptr_t)p2;
 	struct persist_cal_scope old_sc = *persist_cal_scope();
 	struct persist_cal_awg old_aw = *persist_cal_awg();
-	struct scope_setup setup;
-	const struct awg_cfg ac = *awg_cfg();
-	const enum dmm_func dfn = dmm_func_get();
-	const bool was_running = scope_acq_running();
+	struct session ses = { 0 };
 	const uint32_t seq = old_sc.cond.seq + 1;
 	int rc;
 
-	scope_setup_get(&setup);
-	memset(&sc, 0, sizeof(sc));
-	memset(&aw, 0, sizeof(aw));
-	persist_cal_scope()->valid = 0;   /* raw readings: no gain, zero trim or offset word */
-	persist_cal_awg()->valid = 0;
-	/* AWG: DC from a sine of zero amplitude */
-	rc = awg_set_type(A2K_AWG_SINE) ?: awg_set_peak_mv(0) ?: awg_set_offset_mv(0) ?: awg_enable(true);
-	conditions(&aw.cond, unix_s, seq);
-	rc = rc ?: stage_awg(&aw);
-	if (rc == 0) {
-		scope_ch_set_on(0, true);
-		scope_ch_set_coupling(0, SCOPE_CPL_DC);
-		scope_acq_set_timebase(SCOPE_TB);
-		scope_acq_start();
-		rc = scope_acq_settle_wait();
-	}
-	sc.ver = PERSIST_VER_SCOPE;
-	conditions(&sc.cond, unix_s, seq);
-	for (int step = SCOPE_VDIV_STEPS - 1; rc == 0 && step >= 0; step--) {
-		rc = stage_range(0, (unsigned int)step, &sc);
-	}
-	if (rc == 0) {
-		sc.valid = 1;
-		sc.ch_mask = 1;   /* CH2: the aw2 capture backend delivers CH1 only (awto-2000#338) */
-	}
-	if (rc == 0) {
-		bool was = ufm_writes_armed();
-
-		*persist_cal_scope() = sc;
-		*persist_cal_awg() = aw;
-		persist_cal_awg()->valid = 1;
-		ufm_arm_writes(true);
-		rc = persist_cal_save(UFM_ID_CAL_AWG) ?: persist_cal_save(UFM_ID_CAL_SCOPE);
-		if (rc == -ENOSPC) {   /* log full: rewrite the live records into a fresh UFM */
-			rc = persist_compact();
+	ARG_UNUSED(p3);
+	s_t0 = k_uptime_get();
+	s_nstage = 0;
+	s_total_ms = 0;
+	s_limit_ms = job == JOB_CAL ? CAL_LIMIT_MS + VER_LIMIT_MS : VER_LIMIT_MS;
+	rc = session_begin(&ses);
+	if (job == JOB_CAL && rc == 0) {
+		memset(&sc, 0, sizeof(sc));
+		memset(&aw, 0, sizeof(aw));
+		sc.ver = PERSIST_VER_SCOPE;
+		conditions(&sc.cond, unix_s, seq);
+		conditions(&aw.cond, unix_s, seq);
+		persist_cal_scope()->valid = 0;   /* raw readings: no gain, zero trim or offset word */
+		stage_begin("awg");
+		rc = stage_awg(&aw);
+		if (rc == 0) {
+			*persist_cal_awg() = aw;   /* the AWG is the reference from here on, with its levels corrected */
 		}
-		ufm_arm_writes(was);
-	} else {
-		*persist_cal_scope() = old_sc;
-		*persist_cal_awg() = old_aw;
+		stage_end();
+		stage_begin("scope");
+		for (unsigned int ch = 0; ch < 2 && rc == 0; ch++) {
+			float a, b;
+
+			if (scope_acq_cal_capture(ch, 2, &a, &b) == -ENOTSUP) {
+				LOG_INF("cal: CH%u skipped: the aw2 backend has no such channel (awto-2000#338)", ch + 1);
+				continue;
+			}
+			rc = stage_scope(ch, &sc);
+		}
+		stage_end();
+		if (rc == 0 && !sc.ch_mask) {
+			rc = -ENODEV;
+		}
+		if (rc == 0) {
+			sc.valid = 1;
+			*persist_cal_scope() = sc;
+			stage_begin("store");
+			rc = save_records(true);
+			stage_end();
+		}
+		s_total_ms = (uint32_t)(k_uptime_get() - s_t0);
+		if (rc == 0) {
+			rc = verify_all();   /* last stage; a failed verify marks the records invalid */
+		} else {
+			*persist_cal_scope() = old_sc;
+			*persist_cal_awg() = old_aw;
+		}
+	} else if (rc == 0) {
+		rc = verify_all();
 	}
-	/* restore the instrument */
-	awg_set_offset_mv(ac.off_mv);
-	awg_set_peak_mv(ac.peak_mv);
-	awg_set_type(ac.type);
-	awg_set_freq(ac.freq_hz);
-	awg_enable(ac.on);
-	dmm_func_set(dfn);
-	scope_setup_apply(&setup);   /* range, timebase, trigger as before; the afe re-applies the stored words */
-	if (!was_running) {
-		scope_acq_stop();
+	session_end(&ses);
+	if (job == JOB_VERIFY) {
+		s_total_ms = (uint32_t)(k_uptime_get() - s_t0);
 	}
 	if (rc == -ECANCELED) {
 		s_state = CAL_ABORTED;
@@ -433,12 +799,12 @@ static void run(void *p1, void *p2, void *p3)
 		snprintf(s_msg, sizeof(s_msg), "failed %d", rc);
 	} else {
 		s_state = CAL_DONE;
-		snprintf(s_msg, sizeof(s_msg), "done");
+		snprintf(s_msg, sizeof(s_msg), "done %u ms, verify %s", s_total_ms, s_vstate == VER_PASS ? "PASS" : "FAIL");
 	}
-	LOG_INF("cal: %s", s_msg);
+	LOG_INF("cal: %s (whole run %lld ms)", s_msg, k_uptime_get() - s_t0);
 }
 
-int cal_run_start(uint32_t unix_s)
+static int start(uint32_t unix_s, enum job job)
 {
 	if (s_state == CAL_RUNNING) {
 		return -EBUSY;
@@ -446,35 +812,48 @@ int cal_run_start(uint32_t unix_s)
 	s_abort = false;
 	s_state = CAL_RUNNING;
 	snprintf(s_msg, sizeof(s_msg), "starting");
-	k_thread_create(&s_thread, s_stack, K_THREAD_STACK_SIZEOF(s_stack), run, (void *)(uintptr_t)unix_s, NULL, NULL,
-			K_PRIO_PREEMPT(10), 0, K_NO_WAIT);
+	k_thread_create(&s_thread, s_stack, K_THREAD_STACK_SIZEOF(s_stack), run, (void *)(uintptr_t)unix_s,
+			(void *)(uintptr_t)job, NULL, K_PRIO_PREEMPT(10), 0, K_NO_WAIT);
 	k_thread_name_set(&s_thread, "cal");
 	return 0;
 }
 
+int cal_run_start(uint32_t unix_s) { return start(unix_s, JOB_CAL); }
+int cal_verify_start(void) { return start(0, JOB_VERIFY); }
 void cal_run_abort(void) { s_abort = true; }
 enum cal_state cal_run_state(void) { return s_state; }
 const char *cal_run_msg(void) { return s_msg; }
 bool cal_run_active(void) { return s_state == CAL_RUNNING; }
+const char *cal_verify_msg(void) { return s_vstate == VER_RUNNING ? "RUNNING" : s_vmsg; }
 
 #else
 
 int cal_run_start(uint32_t unix_s) { ARG_UNUSED(unix_s); return -ENOTSUP; }
+int cal_verify_start(void) { return -ENOTSUP; }
 void cal_run_abort(void) {}
 enum cal_state cal_run_state(void) { return CAL_IDLE; }
 const char *cal_run_msg(void) { return "not built"; }
 bool cal_run_active(void) { return false; }
+const char *cal_verify_msg(void) { return "NONE not built"; }
 
 #endif
 
-#if defined(CONFIG_SHELL) && defined(CONFIG_AW2_UFM)
-#include "a2k_board/persist.h"
+#if defined(CONFIG_SHELL) && defined(CONFIG_AW2_UFM) && defined(CONFIG_AW2_AWG) && defined(CONFIG_AW2_DMM)
 
 static int cmd_run(const struct shell *sh, size_t argc, char **argv)
 {
 	int rc = cal_run_start(argc > 1 ? (uint32_t)strtoul(argv[1], NULL, 0) : 0);
 
 	shell_print(sh, "cal run: %d", rc);
+	return rc;
+}
+
+static int cmd_verify(const struct shell *sh, size_t argc, char **argv)
+{
+	ARG_UNUSED(argc); ARG_UNUSED(argv);
+	int rc = cal_verify_start();
+
+	shell_print(sh, "cal verify: %d", rc);
 	return rc;
 }
 
@@ -494,6 +873,10 @@ static int cmd_status(const struct shell *sh, size_t argc, char **argv)
 
 	ARG_UNUSED(argc); ARG_UNUSED(argv);
 	shell_print(sh, "cal %s: %s", n[cal_run_state()], cal_run_msg());
+	for (unsigned int i = 0; i < s_nstage; i++) {
+		shell_print(sh, "  stage %-14s %u ms", s_stage[i].name, s_stage[i].ms);
+	}
+	shell_print(sh, "  cal stages (awg..store) %u ms", s_total_ms);
 	shell_print(sh, "awg: valid %u gain q15 %u offset %d uV  (seq %u, %d.%d C, %u mV, unix %u)", a->valid,
 		    a->gain_q15, (int)a->offset_uv, (unsigned)a->cond.seq, a->cond.temp_c10 / 10, abs(a->cond.temp_c10) % 10,
 		    a->cond.vbat_mv, (unsigned)a->cond.unix_s);
@@ -501,7 +884,7 @@ static int cmd_status(const struct shell *sh, size_t argc, char **argv)
 		    (unsigned)s->cond.seq, s->cond.temp_c10 / 10, abs(s->cond.temp_c10) % 10, s->cond.vbat_mv,
 		    (unsigned)s->cond.unix_s);
 	for (unsigned int ch = 0; ch < 2; ch++) {
-		for (unsigned int i = 0; i < PERSIST_STEPS; i++) {
+		for (unsigned int i = 0; (s->ch_mask & BIT(ch)) && i < PERSIST_STEPS; i++) {
 			shell_print(sh, "  CH%u step %u: word %04x gain %u zero %d", ch + 1, i, s->dac[ch][i], s->gain_q15[ch][i],
 				    s->offset[ch][i]);
 		}
@@ -509,10 +892,35 @@ static int cmd_status(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+/* last verify: per range gain error, offset, INL */
+static int cmd_vtable(const struct shell *sh, size_t argc, char **argv)
+{
+	ARG_UNUSED(argc); ARG_UNUSED(argv);
+	shell_print(sh, "verify: %s", cal_verify_msg());
+	if (s_va.ran) {
+		shell_print(sh, "VA awg max_dev_uv %d worst_mv %d slope_ppm %d limit_uv %d %s", s_va.max_dev_uv, s_va.worst_mv,
+			    s_va.gain_ppm, s_va.lim_uv, s_va.pass ? "PASS" : "FAIL");
+	}
+	for (unsigned int ch = 0; ch < 2; ch++) {
+		for (int i = NSTEP - 1; s_vscope_ran[ch] && i >= 0; i--) {
+			const struct vrow *v = &s_v[ch][i];
+
+			shell_print(sh, "VR CH%u mv %u gain_ppm %d%s off_mcode %d inl_mcode %d inl_ppm_span %d span_mcode %d "
+				    "worst_mv %d lim_inl_mcode %d lim_off_mcode %d se_mcode %d %s", ch + 1, v->mv, v->gain_ppm,
+				    v->gain_checked ? "" : "(n/a)", v->off_mcode, v->inl_mcode, v->inl_ppm_span, v->span_mcode,
+				    v->worst_mv, v->lim_inl_mcode, v->lim_off_mcode, v->se_mcode,
+				    v->pass ? "PASS" : "FAIL");
+		}
+	}
+	return 0;
+}
+
 SHELL_STATIC_SUBCMD_SET_CREATE(sub_cal,
-	SHELL_CMD_ARG(run, NULL, "run [unix_time]: AWG vs DMM, then scope vs AWG per V/div; saves to the UFM", cmd_run, 1, 1),
+	SHELL_CMD_ARG(run, NULL, "run [unix_time]: AWG vs DMM, scope vs AWG per range, store, verify", cmd_run, 1, 1),
+	SHELL_CMD(verify, NULL, "verify the stored cal (linearity per range, AWG vs DMM) without recalibrating", cmd_verify),
+	SHELL_CMD(vtable, NULL, "last verify results", cmd_vtable),
 	SHELL_CMD(abort, NULL, "stop a running calibration", cmd_abort),
-	SHELL_CMD(status, NULL, "state and stored cal records", cmd_status),
+	SHELL_CMD(status, NULL, "state, stage times, stored cal records", cmd_status),
 	SHELL_SUBCMD_SET_END);
 SHELL_CMD_REGISTER(cal, &sub_cal, "calibration (awto-2000#246)", NULL);
 #endif
