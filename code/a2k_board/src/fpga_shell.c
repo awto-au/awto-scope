@@ -204,10 +204,10 @@ static int cmd_capture(const struct shell *sh, size_t argc, char **argv)
 }
 
 /* fpga par <1|2|d> [decim] [mm]: ADC half routing. Forced capture with FAST routed to CH1 / CH2 (single) or neither (dual,
- * the dual bit set on image >= 8); per ring parity (even = slice a) min / mean / max of the newest 1024 bytes. */
+ * the dual bit set on image >= 8); per ring parity (even = slice a) min / mean / max of the newest 256 bytes. */
 static int cmd_par(const struct shell *sh, size_t argc, char **argv)
 {
-	static uint8_t buf[1024];
+	static uint8_t buf[FPGA_MAX_BURST];
 	struct fpga_trigger t = { .edge = FPGA_EDGE_RISING, .level = 128, .hyst = 8, .post = 16, .force = true };
 	uint32_t decim = 0;
 	uint16_t wp;
