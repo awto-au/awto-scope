@@ -113,14 +113,12 @@ BUILD_ASSERT(sizeof(cali_table_t) == 0x1e0,
  * 4. Volt-cal byte +0 != 1: gains default to 1.0.
  */
 
-/* NVS holds only the stock-image backup for the UFM (ufm_set_backup); aw2 cal is in persist.h. */
-
 /* ── API ────────────────────────────────────────────────────────────────── */
 
 int              calibration_init(void);
 const a2k_drv_t *calibration_status(void);
 
-/* Small settings in the same NVS (ids below 0x20; 0x20+ is the stock image backup).
+/* Small settings in the same NVS (ids below 0x20).
  * 0x10: USB personality, 1 byte, see usbd_dev.h. */
 #define CALIBRATION_KV_USB_MODE 0x10
 #if defined(CONFIG_AW2_CALIBRATION)

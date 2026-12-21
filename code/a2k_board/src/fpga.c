@@ -7,6 +7,7 @@
 #include <zephyr/logging/log.h>
 #include "a2k_board/drv.h"
 #include "fpga_priv.h"
+#include "a2k_board/machxo2_sspi.h"
 #ifdef CONFIG_AW2_UFM
 #include "a2k_board/persist.h"
 #endif
@@ -226,6 +227,15 @@ static int fpga_probe(bool quiet)
 
 int fpga_init(void)
 {
+#if defined(CONFIG_AW2_SSPI) || defined(CONFIG_AW2_UNIT_ID) || defined(CONFIG_AW2_FPGA_LOAD)
+	uint32_t uc;
+
+	/* Our scope image boots from config flash: the USERCODE says which runtime framing it needs (awto-2000#336) */
+	if (!mx2_sspi_op32(MX2_OP_USERCODE, &uc) && uc == MX2_USERCODE_AW2G) {
+		fpga_set_efb_framing(true);
+		return s_status.ok ? 0 : -ENODEV;
+	}
+#endif
 	return fpga_probe(false);
 }
 
@@ -252,20 +262,10 @@ int fpga_offset_set(unsigned int ch, uint16_t word)
 	return rc;
 }
 
-void fpga_awg_volts(int32_t peak_mv, int32_t off_mv, uint16_t *amp, uint16_t *off, bool *cal_ok)
+void fpga_awg_volts(int32_t peak_mv, int32_t off_mv, uint16_t *amp, uint16_t *off)
 {
-	float cal = 1.0f, trim = 0.0f;
-
-	*cal_ok = false;
-#ifdef CONFIG_AW2_UFM
-	*cal_ok = persist_stock_awg_cal(&cal, &trim);
-	if (!*cal_ok) {
-		cal = 1.0f;
-		trim = 0.0f;
-	}
-#endif
-	float a = peak_mv / 1000.0f * cal / 2.5f * 32767.0f;
-	float o = 32767.0f - (off_mv / 1000.0f + trim) * cal / 2.5f * 32767.0f;
+	float a = peak_mv / 1000.0f / 2.5f * 32767.0f;
+	float o = 32767.0f - off_mv / 1000.0f / 2.5f * 32767.0f;
 
 	*amp = a < 0 ? 0 : a > 32767.0f ? 32767 : (uint16_t)a;   /* 1C is a signed word, as stock */
 	*off = o < 0 ? 0 : o > 65535.0f ? 65535 : (uint16_t)o;

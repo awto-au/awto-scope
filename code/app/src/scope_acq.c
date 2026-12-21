@@ -23,9 +23,6 @@
 #if defined(CONFIG_AW2_LEDS)
 #include "a2k_board/leds.h"
 #endif
-#if defined(CONFIG_AW2_STOCK_FPGA)
-#include "a2k_board/stock_fpga.h"
-#endif
 
 LOG_MODULE_REGISTER(scope_acq, LOG_LEVEL_INF);
 
@@ -53,7 +50,6 @@ static atomic_t s_state;         /* enum scope_status while running */
 static K_SEM_DEFINE(s_go, 0, 1);
 static K_MUTEX_DEFINE(s_lock);   /* guards s_trig and s_latest */
 static struct scope_frame s_latest;
-static const struct acq_backend *pick(void);
 static const struct acq_backend *s_be;   /* last picked; NULL until the first capture */
 static struct scope_frame s_work;   /* capture target; copied to s_latest when complete */
 
@@ -97,7 +93,7 @@ void scope_acq_force(void)
 
 int scope_acq_vpos_view(int vpos)
 {
-	return s_be && s_be->afe_pre ? 0 : vpos;   /* the offset DAC already moved the data */
+	return vpos;   /* the offset DAC is not driven yet (no cal): position shifts the view */
 }
 
 enum scope_status scope_acq_status(void)
@@ -191,7 +187,7 @@ void scope_acq_get_trigger(uint8_t *level, uint8_t *edge)
 void scope_acq_set_timebase(uint8_t tb)
 {
 	k_mutex_lock(&s_lock, K_FOREVER);
-	s_tb = MIN(tb, a2k_tb_count - 1);
+	s_tb = MIN(tb, A2K_TB_AW2_COUNT - 1);   /* what the capture runs: a larger s_tb never settles (awto-2000#337) */
 	k_mutex_unlock(&s_lock);
 	atomic_inc(&s_trig_gen);
 }
@@ -205,33 +201,18 @@ uint8_t scope_acq_get_timebase(void)
 	return tb;
 }
 
-/* Gain for acquisition mode (0 single, 1 dual), channel and V/div; unity without stock cal. */
+/* Nominal gain (unity) until our own scope cal records exist (awto-2000#246, #336). */
 uint16_t scope_acq_cal_gain(unsigned int mode, unsigned int ch, uint16_t mv_per_div)
 {
-#if defined(CONFIG_AW2_UFM)
-	return a2k_cal_gain(persist_stock_cal(), mode, ch, a2k_cal_step(mv_per_div));
-#else
 	ARG_UNUSED(mode); ARG_UNUSED(ch); ARG_UNUSED(mv_per_div);
 	return A2K_CAL_UNITY;
-#endif
 }
 
-/* aw2 gateware: CH1 on both interleaved slices = stock single-channel mode 0, channel 0.
- * V07 stock capture: dual mode 1. */
 uint16_t scope_acq_gain_ch(unsigned int ch)
 {
 	struct fpga_afe a;
-	bool dual = false;
 
-#if defined(CONFIG_AW2_STOCK_FPGA)
-	if (s_be == &acq_stock) {   /* stock row: max(active channels - 1, 0) */
-		struct scope_cfg c;
-
-		scope_cfg_get(&c);
-		dual = c.ch[0].on && c.ch[1].on;
-	}
-#endif
-	return scope_acq_cal_gain(dual, ch, fpga_afe_get(ch, &a) ? FPGA_AFE_DEFAULT.mv_per_div : a.mv_per_div);
+	return scope_acq_cal_gain(0, ch, fpga_afe_get(ch, &a) ? FPGA_AFE_DEFAULT.mv_per_div : a.mv_per_div);
 }
 
 uint16_t scope_acq_gain(void)
@@ -278,10 +259,7 @@ static atomic_t s_arm_cfg = ATOMIC_INIT(-1);
 static atomic_t s_arm_awg = ATOMIC_INIT(-1);
 static atomic_t s_arm_tb = ATOMIC_INIT(-1);
 
-/* After a change, the first capture that starts after the write is valid (flush). The offset DAC is written before
- * the relays (backend afe_pre), so its RC settles under the relay delays, awto-2000#303. */
-
-/* Front end or timebase changed since the last settled frame (a stale_start backend spends a capture on it). */
+/* Front end or timebase changed since the last settled frame. */
 static bool afe_pending(void)
 {
 	return scope_cfg_gen() != s_cap_gen || scope_acq_get_timebase() != s_cap_tb;
@@ -323,7 +301,7 @@ bool scope_acq_fresh(struct scope_frame *out)
 	int64_t t0 = k_uptime_get();
 	bool any = scope_acq_latest(out, &seen);
 
-	/* The acq thread picks the backend (its ident read is SPI, too deep for the caller's stack):
+	/* The acq thread picks the backend (SPI, too deep for the caller's stack):
 	 * allow it two display refreshes at the lowest priority to start its first capture. */
 	for (int i = 0; !s_be && scope_acq_running() && i < 2 * SCOPE_ACQ_POLL_MS; i++) {
 		k_sem_give(&s_go);
@@ -332,7 +310,7 @@ bool scope_acq_fresh(struct scope_frame *out)
 	const struct acq_backend *be = s_be;
 
 	if (!be) {
-		LOG_WRN("scope_acq: no capture backend (no aw2_gateware, no V07 ident)");
+		LOG_WRN("scope_acq: no capture backend (no aw2_gateware)");
 		return any;
 	}
 	int64_t limit_ms = fresh_limit_ms(be);
@@ -448,7 +426,7 @@ static int capture(const struct fpga_trigger *t, atomic_val_t gen, uint16_t *wp)
 	return rc;
 }
 
-/* Per-capture even/odd offset balance, shared with the stock backend. */
+/* Per-capture even/odd offset balance. */
 #define IL_FRAC_BITS 4
 #define IL_MAX_DIFF  (16 << IL_FRAC_BITS)
 
@@ -513,10 +491,6 @@ static void minmax_order(uint8_t *s, size_t n)
 		prev = s[i + 1];
 	}
 }
-
-/* Offset DAC (PWM + RC) settle after a position-only change, no relay delay to hide it under (awto-2000#312 gap 6). */
-#define VPOS_SETTLE_MS 100
-static bool aw2_offset(uint16_t mv_per_div);
 
 /* Ring decimation and ring bytes per frame byte for timebase tb. Frame = 256 bytes around the trigger.
  * Fast steps (old decim < MINMAX_DECIM) and digital mode: one ring byte per frame byte. Else the deepest ring that
@@ -707,10 +681,6 @@ static int aw2_capture(struct scope_frame *f, atomic_val_t gen)
 	struct il_state *st = &il[CLAMP(a2k_cal_step(afe.mv_per_div), 0, 9)];
 	int rc = fpga_fast_set(FPGA_FAST_CH1, true);   /* both ADCs on CH1: aw2 pairs are one channel */
 
-	if (aw2_offset(afe.mv_per_div)) {
-		k_sleep(K_MSEC(VPOS_SETTLE_MS));
-	}
-
 	rc = rc ?: capture(&trig, gen, &wp);
 
 	if (rc == 0) {
@@ -772,7 +742,7 @@ static float aw2_sample_s(uint8_t tb)
 #define AW2_PAGE_US 360u
 #define AW2_DIG_WORST_MS 1000u
 
-/* <= 2 records (fill + one signal period within a record), the ring read, plus one status poll. */
+/* <= 2 records (fill + one signal period within a record), the AUTO force delay, the ring read, plus one status poll. */
 static uint32_t aw2_worst_ms(uint8_t tb)
 {
 	const bool dig = aw2_dig();
@@ -783,43 +753,16 @@ static uint32_t aw2_worst_ms(uint8_t tb)
 		return AW2_DIG_WORST_MS + read_us / 1000u;
 	}
 
-	return (uint32_t)ceilf(2.0f * fpga_ring_depth() * a2k_sample_s(pl.decim) * 1000.0f) + read_us / 1000u + 1u + WAIT_POLL_MS;
-}
+	/* AUTO with no edge forces after auto_ms, as in aw2_capture (awto-2000#337) */
+	const struct fpga_trigger t = { .post = fpga_ring_depth() / 2 - 2, .decim = pl.decim };
+	const uint32_t auto_ms = MAX(100, 2 * fpga_capture_window_ms(&t));
 
-/* Position moves the trace in the offset PWM (CH1 only, stock single-channel cal), as the V07 backend (awto-2000#326).
- * Compares with the MCU copy of the word, so a reloaded gateware gets it again. True if it was written. */
-static bool aw2_offset(uint16_t mv_per_div)
-{
-#if defined(CONFIG_AW2_STOCK_FPGA)
-	struct scope_cfg cfg;
-	uint8_t have[2];
-
-	scope_cfg_get(&cfg);
-	const uint16_t word = scope_acq_dac_code(0, 0, mv_per_div, cfg.ch[0].vpos);
-
-	if (fpga_read(FPGA_REG_PWM1, have, sizeof(have)) == 0 && (have[0] | have[1] << 8) == word) {
-		return false;
-	}
-	if (fpga_offset_set(0, word)) {
-		LOG_WRN("scope_acq: CH1 offset not written");
-	}
-	return true;
-#else
-	ARG_UNUSED(mv_per_div);
-	return false;
-#endif
-}
-
-static void aw2_afe_pre(unsigned int ch, const struct fpga_afe *want)
-{
-	if (ch == 0) {
-		(void)aw2_offset(want->mv_per_div);
-	}
+	return (uint32_t)ceilf(2.0f * fpga_ring_depth() * a2k_sample_s(pl.decim) * 1000.0f) + auto_ms + read_us / 1000u + 1u + WAIT_POLL_MS;
 }
 
 static const struct acq_backend acq_aw2 = {
 	.capture = aw2_capture, .sample_s = aw2_sample_s, .worst_ms = aw2_worst_ms,
-	.afe_ms = FPGA_AFE_PULSE_MS + FPGA_AFE_SETTLE_MS, .afe_pre = aw2_afe_pre,
+	.afe_ms = FPGA_AFE_PULSE_MS + FPGA_AFE_SETTLE_MS,
 };
 int scope_acq_ring(scope_ring_fn fn, void *ctx)
 {
@@ -857,68 +800,28 @@ int scope_acq_ring(scope_ring_fn fn, void *ctx)
 	return s_ring.abort ? -EIO : s_ring.depth;
 }
 
-/* aw2_gateware answering wins; else the stock V07 design if built in and its ident matches. */
+/* aw2_gateware answering is the only backend. */
 static const struct acq_backend *pick(void)
 {
-	if (fpga_status()->ok) {
-		return &acq_aw2;
-	}
-#if defined(CONFIG_AW2_STOCK_FPGA)
-	if (stock_fpga_v07()) {
-		return &acq_stock;
-	}
-#endif
-	return NULL;
+	return fpga_status()->ok ? &acq_aw2 : NULL;
 }
 
-static int s_vpos_applied[SCOPE_CHANNELS] = { INT16_MAX, INT16_MAX };
-
-/* Push the scope_cfg front end to the relays when the configuration changed; CH2 only on V07. */
-static void afe_sync(const struct acq_backend *be, bool dual)
+/* Push the scope_cfg front end to the relays when the configuration changed; CH1 only (aw2 pairs are one channel). */
+static void afe_sync(void)
 {
 	uint32_t g = scope_cfg_gen();
-	struct scope_cfg cfg;
-	bool dac_moved = false;
+	struct fpga_afe want, have;
 
 	if (g == s_afe_applied) {
 		return;
 	}
-	scope_cfg_get(&cfg);
-	for (unsigned int ch = 0; ch < (dual ? 2u : 1u); ch++) {
-		struct fpga_afe want, have;
-
-		scope_cfg_afe(ch, &want);
-		if (fpga_afe_get(ch, &have) || have.mv_per_div != want.mv_per_div || have.dc != want.dc ||
-		    have.bw_limit != want.bw_limit || have.gnd != want.gnd || have.off != want.off) {
-			if (be->afe_pre) {
-				be->afe_pre(ch, &want);
-			}
-			if (fpga_afe_apply(ch, &want)) {
-				LOG_WRN("scope_acq: CH%u front end not applied", ch + 1);
-			}
-		} else if (be->afe_pre && s_vpos_applied[ch] != cfg.ch[ch].vpos) {
-			be->afe_pre(ch, &want);
-			dac_moved = true;
-		}
-		s_vpos_applied[ch] = cfg.ch[ch].vpos;
-	}
-	if (dac_moved) {
-		k_sleep(K_MSEC(VPOS_SETTLE_MS));
+	scope_cfg_afe(0, &want);
+	if ((fpga_afe_get(0, &have) || have.mv_per_div != want.mv_per_div || have.dc != want.dc ||
+	     have.bw_limit != want.bw_limit || have.gnd != want.gnd || have.off != want.off) &&
+	    fpga_afe_apply(0, &want)) {
+		LOG_WRN("scope_acq: CH1 front end not applied");
 	}
 	s_afe_applied = g;
-}
-
-/* Trigger sample index for the horizontal position; roll and aw2 gateware stay centred. */
-static uint8_t trig_index(const struct acq_backend *be, uint8_t tb, int hpos)
-{
-	if (be != &acq_stock || tb >= A2K_TB_ROLL_FIRST) {
-		return SCOPE_ACQ_TRIG_INDEX;
-	}
-	float spd = (float)a2k_tb_ns[tb] * 1e-9f / be->sample_s(tb);   /* samples per division */
-	const int centre = SCOPE_ACQ_TRIG_INDEX;
-	float idx = (float)centre - (float)hpos / (float)SCOPE_HPOS_UNIT * spd;
-
-	return (uint8_t)CLAMP((int)idx, SCOPE_ACQ_TRIG_MIN, SCOPE_ACQ_TRIG_MAX);
 }
 
 static void invert(uint8_t *s, size_t n)
@@ -946,30 +849,28 @@ static void acq_thread(void *a, void *b, void *c)
 		struct scope_cfg cfg;
 		atomic_val_t gen = atomic_get(&s_trig_gen);
 
-		afe_sync(be, be == &acq_stock);
+		afe_sync();
 		scope_cfg_get(&cfg);
 		k_mutex_lock(&s_lock, K_FOREVER);
 		trig = s_trig;
-		s_work.tb = be == &acq_stock ? s_tb : MIN(s_tb, A2K_TB_AW2_COUNT - 1);
+		s_work.tb = MIN(s_tb, A2K_TB_AW2_COUNT - 1);
 		k_mutex_unlock(&s_lock);
 		s_work.level = trig.level;
 		s_work.edge = trig.edge;
-		s_work.sweep = be == &acq_stock ? cfg.sweep : SCOPE_SWEEP_AUTO;
+		s_work.sweep = SCOPE_SWEEP_AUTO;
 		s_work.src = cfg.trig_src;
 		s_work.src_off = !cfg.ch[cfg.trig_src ? 1 : 0].on;
 		s_work.vpos[0] = cfg.ch[0].vpos;
 		s_work.vpos[1] = cfg.ch[1].vpos;
 		s_work.force = atomic_get(&s_force) != 0;
-		s_work.triggered = s_work.sweep != SCOPE_SWEEP_AUTO;   /* the stock backend reads STATUS b0 */
-		s_work.roll = be == &acq_stock && s_work.tb >= A2K_TB_ROLL_FIRST;
-		s_work.trig_idx = trig_index(be, s_work.tb, cfg.hpos);
+		s_work.triggered = s_work.sweep != SCOPE_SWEEP_AUTO;
+		s_work.roll = false;
+		s_work.trig_idx = SCOPE_ACQ_TRIG_INDEX;   /* aw2 gateware stays centred */
 		s_work.decim = (uint8_t)MAX(a2k_tb_decim(a2k_tb_ns[s_work.tb], FPGA_CAPTURE_DEPTH), 0);
 		s_work.start = (uint32_t)atomic_inc(&s_started) + 1u;
 		atomic_set(&s_state, s_work.roll ? SCOPE_ST_ROLL :
 			   s_work.sweep == SCOPE_SWEEP_AUTO ? SCOPE_ST_AUTO : SCOPE_ST_WAIT);
 
-		/* first record after a change starts with samples taken under the old settings: discard */
-		bool discard = be->stale_start && !s_work.roll && afe_pending();
 		uint32_t awg_g = awg_gen();
 		int64_t c0 = k_uptime_get();
 
@@ -977,7 +878,7 @@ static void acq_thread(void *a, void *b, void *c)
 		atomic_set(&s_arm_awg, (atomic_val_t)awg_g);
 		atomic_set(&s_arm_tb, s_work.tb);
 		atomic_set(&s_arm_trig, gen);
-		int rc = discard ? be->capture(&s_work, gen) : 0;
+		int rc = 0;
 		int64_t c1 = k_uptime_get();
 
 		rc = rc ?: be->capture(&s_work, gen);

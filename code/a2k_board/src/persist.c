@@ -24,8 +24,6 @@ BUILD_ASSERT(sizeof(struct persist_settings) <= UFM_MAX_BLOB);
 static struct persist_cal_scope s_scope;
 static struct persist_cal_awg   s_awg;
 static struct persist_cal_dmm   s_dmm;
-static struct a2k_cal           s_stock;   /* stock volt-cal gains */
-static bool                     s_stock_ok;
 static struct persist_settings  s_saved;   /* last loaded or saved; skips saves that change nothing */
 static uint8_t  s_have;                    /* bit per ufm_id: a record exists */
 static bool     s_armed, s_pending;
@@ -33,7 +31,6 @@ static int64_t  s_deadline;
 static uint8_t  s_boot_to, s_last_mode;   /* live copies of the settings fields */
 static struct persist_sys s_sys;
 static struct persist_scope_settings s_scope_set;
-static float s_ma_factor[2] = { 1.0f, 1.0f };   /* stock DC, AC mA */
 
 static int load_blob(uint8_t id, uint8_t ver, void *dst, size_t len)
 {
@@ -75,101 +72,6 @@ static void collect(struct persist_settings *s)
 	}
 }
 
-/* Stock image offsets, docs/hantek/firmware-calibration.md: volt block at 0x1f8, flag at 0x2f4. */
-#define STOCK_VOLT_OFS  0x1F8
-#define STOCK_FLAG_OFS  0x2F4
-#define STOCK_GAIN_OFS  (STOCK_VOLT_OFS + 4)
-#define STOCK_GAIN_N    (A2K_CAL_MODES * A2K_CAL_CHANNELS * A2K_CAL_STEPS)
-
-static bool stock_cal_load(void)
-{
-	uint8_t pg[UFM_PAGE_BYTES];
-
-	a2k_cal_unity(&s_stock);
-	if (ufm_read(STOCK_FLAG_OFS / UFM_PAGE_BYTES, 1, pg) ||
-	    pg[STOCK_FLAG_OFS % UFM_PAGE_BYTES] != 1) {
-		return false;
-	}
-	if (ufm_read(STOCK_VOLT_OFS / UFM_PAGE_BYTES, 1, pg) ||
-	    pg[STOCK_VOLT_OFS % UFM_PAGE_BYTES] != 1) {
-		return false;
-	}
-	for (unsigned int ofs = STOCK_VOLT_OFS & ~(UFM_PAGE_BYTES - 1u);
-	     ofs < STOCK_GAIN_OFS + 4 * STOCK_GAIN_N; ofs += UFM_PAGE_BYTES) {
-		if (ufm_read(ofs / UFM_PAGE_BYTES, 1, pg)) {
-			return false;
-		}
-		for (unsigned int i = 0; i < UFM_PAGE_BYTES; i += 4) {
-			unsigned int rel = ofs + i - STOCK_GAIN_OFS;
-			float g;
-
-			if (ofs + i >= STOCK_GAIN_OFS && rel / 4 < STOCK_GAIN_N) {
-				memcpy(&g, &pg[i], sizeof(g));
-				a2k_cal_set_gain(&s_stock, rel / 4, g);
-			}
-		}
-	}
-	return true;
-}
-
-/* Stock AWG volt-cal: flag at 0x29C, float cal at 0x2A0, float trim at 0x2A4 (awto-2000#245). */
-#define STOCK_AWG_FLAG_OFS 0x29C
-#define STOCK_AWG_CAL_OFS  0x2A0
-
-bool persist_stock_awg_cal(float *cal, float *trim)
-{
-	uint8_t pg[UFM_PAGE_BYTES];
-	uint8_t flag;
-
-	if (ufm_read(STOCK_AWG_FLAG_OFS / UFM_PAGE_BYTES, 1, pg)) {
-		return false;
-	}
-	flag = pg[STOCK_AWG_FLAG_OFS % UFM_PAGE_BYTES];
-	if (flag != 1 || ufm_read(STOCK_AWG_CAL_OFS / UFM_PAGE_BYTES, 1, pg)) {
-		return false;
-	}
-	memcpy(cal, &pg[STOCK_AWG_CAL_OFS % UFM_PAGE_BYTES], sizeof(float));
-	memcpy(trim, &pg[(STOCK_AWG_CAL_OFS + 4) % UFM_PAGE_BYTES], sizeof(float));
-	return true;
-}
-
-/* Stock DMM current block: UFM 0x2e4 {u32 dcma_en, f32 dcma, u32 acma_en, f32 acma}, valid flag 0x2f6. */
-#define STOCK_DMM_OFS  0x2E4
-#define STOCK_DMM_FLAG 0x2F6
-#define MA_FACTOR_MIN  0.5f
-#define MA_FACTOR_MAX  2.0f
-
-static void stock_dmm_load(void)
-{
-	uint8_t pg[2 * UFM_PAGE_BYTES];
-
-	if (ufm_read(STOCK_DMM_OFS / UFM_PAGE_BYTES, 2, pg)) {
-		return;
-	}
-	const uint8_t *b = &pg[STOCK_DMM_OFS % UFM_PAGE_BYTES];
-
-	if (pg[STOCK_DMM_FLAG - STOCK_DMM_OFS / UFM_PAGE_BYTES * UFM_PAGE_BYTES] != 1) {
-		return;
-	}
-	for (int i = 0; i < 2; i++) {
-		uint32_t en;
-		float f;
-
-		memcpy(&en, b + 8 * i, 4);
-		memcpy(&f, b + 8 * i + 4, 4);
-		if (en == 1 && f >= MA_FACTOR_MIN && f <= MA_FACTOR_MAX) {   /* also rejects NaN */
-			s_ma_factor[i] = f;
-		}
-	}
-}
-
-float persist_dmm_ma_factor(bool ac) { return s_ma_factor[ac ? 1 : 0]; }
-
-const struct a2k_cal *persist_stock_cal(void)
-{
-	return s_stock_ok ? &s_stock : NULL;
-}
-
 int persist_init(void)
 {
 	struct ufm_stats st;
@@ -188,10 +90,7 @@ int persist_init(void)
 	if (IS_ENABLED(CONFIG_AW2_SETTINGS_PERSIST)) {
 		load_blob(UFM_ID_SETTINGS, PERSIST_VER_SET, &s_saved, sizeof(s_saved));
 	}
-	s_stock_ok = stock_cal_load();
-	stock_dmm_load();
-	LOG_INF("persist: %u records, free page %u, have 0x%02x, stock cal %s", st.records,
-		st.free_page, s_have, s_stock_ok ? "ok" : "absent");
+	LOG_INF("persist: %u records, free page %u, have 0x%02x", st.records, st.free_page, s_have);
 	return 0;
 }
 
@@ -332,7 +231,7 @@ int persist_cal_save(uint8_t id)
 	return rc;
 }
 
-int persist_compact(uint8_t *scratch)
+int persist_compact(void)
 {
 	struct ufm_blob live[4];
 	struct persist_settings set;
@@ -351,7 +250,7 @@ int persist_compact(uint8_t *scratch)
 	if (IS_ENABLED(CONFIG_AW2_SETTINGS_PERSIST)) {
 		live[n++] = (struct ufm_blob){ UFM_ID_SETTINGS, (const uint8_t *)&set, sizeof(set) };
 	}
-	int rc = ufm_store_compact(live, n, scratch);
+	int rc = ufm_store_compact(live, n);
 
 	if (!rc && IS_ENABLED(CONFIG_AW2_SETTINGS_PERSIST)) {
 		s_saved = set;
@@ -401,7 +300,7 @@ static int cmd_compact(const struct shell *sh, size_t argc, char **argv)
 		return -EPERM;
 	}
 	ufm_arm_writes(true);
-	rc = persist_compact(ufm_shell_scratch());
+	rc = persist_compact();
 	ufm_arm_writes(was);
 	shell_print(sh, "persist compact: %s (%d), erase %u us", rc ? "FAIL" : "ok", rc,
 		    ufm_last_erase_us());
@@ -419,7 +318,7 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sub_persist,
 	SHELL_CMD(info, NULL, "loaded blobs, armed, pending settings save", cmd_pinfo),
 	SHELL_CMD_ARG(save, NULL, "save <scope|awg|dmm> --yes: append the live cal blob",
 		      cmd_save, 3, 0),
-	SHELL_CMD_ARG(compact, NULL, "compact --yes: ERASE whole UFM, restore stock + live blobs",
+	SHELL_CMD_ARG(compact, NULL, "compact --yes: ERASE whole UFM, rewrite live blobs",
 		      cmd_compact, 2, 0),
 	SHELL_SUBCMD_SET_END);
 SHELL_CMD_REGISTER(persist, &sub_persist, "aw2 cal + settings store", NULL);

@@ -15,9 +15,6 @@
 #include "a2k_board/awg.h"
 #include "a2k_board/fpga.h"
 #include "a2k_board/unit_id.h"
-#if defined(CONFIG_AW2_STOCK_FPGA)
-#include "a2k_board/stock_fpga.h"
-#endif
 #ifdef CONFIG_AW2_UFM
 #include "a2k_board/persist.h"
 #endif
@@ -173,37 +170,15 @@ int16_t awg_sample(unsigned idx)
 	return v;
 }
 
-#if defined(CONFIG_AW2_STOCK_FPGA)
-static bool use_stock(void)
-{
-	return !fpga_status()->ok && stock_fpga_v07();
-}
-#endif
-
 /* Caller holds s_lock. table = the shape changed; the table also loads on first use. */
 static int awg_apply(bool table)
 {
 	uint16_t amp, off;
-	bool cal_ok;
 
 	if (unit_id_awg_present() == 0) {
 		return -ENODEV;
 	}
-	fpga_awg_volts(s_cfg.peak_mv, s_cfg.off_mv, &amp, &off, &cal_ok);
-#if defined(CONFIG_AW2_STOCK_FPGA)
-	if (use_stock()) {
-		const struct stock_awg a = {
-			.amp = amp, .off = off, .hz = s_cfg.freq_hz, .on = s_cfg.on,
-			.load_table = table || !s_table_ok, .sample = cur_sample,
-		};
-		int rc = stock_fpga_awg_set(&a);
-
-		if (rc == 0 && s_cfg.on && a.load_table) {
-			s_table_ok = true;
-		}
-		return rc;
-	}
-#endif
+	fpga_awg_volts(s_cfg.peak_mv, s_cfg.off_mv, &amp, &off);
 	if (!s_cfg.on) {
 		return fpga_awg_set(0, true, 0);
 	}

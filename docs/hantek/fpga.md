@@ -300,6 +300,17 @@ The MachXO2 has three configuration storage areas:
 - To read cal without a full dump: `LSC_INIT_ADDR_UFM` (0x47 + 3 x 0x00), then `LSC_READ_UFM` (0xCA + 0x10 + 0x00 + 0x31) via SSPI.
 - Decoder for a UFM image: `vendors/hantek/2d82/scripts/ufm_cal_decode.py` (awto-2000).
 
+### Config flash holds our scope image (awto-2000#336)
+
+- The scope image boots from config flash at power-on; stock V07 is no longer kept. The UFM belongs to our log store (`ufm_store.c`, page 0 up); factory cal is backed up in awto-2000 `vendors/hantek/2d82/firmware/fpga-readback/`.
+- Image format: JEDEC fuse data (`bitgen -g RamCfg:Reset -jedec`), fuse bits as bytes MSB first, 2175 pages x 16 B. Not the `.bit` (that has VERIFY_ID and extra commands).
+- Writer: `fpga cfg` shell (`machxo2_cfg.c`, `CONFIG_AW2_FPGA_CFG_WRITE`), driven by awto-2000 `vendors/hantek/2d82/scripts/fpga_cfg_write.py`.
+  - `erase --yes` mask 0x04 only (never Feature Row, UFM, SRAM); `wr <page> <hex>`; `crc` (read-back); `done <crc> --yes` programs DONE only if the read-back crc matches.
+  - The script refuses an image whose bitgen report lacks SLAVE_SPI_PORT=ENABLE and CONFIGURATION=CFG (SSPI must stay usable).
+  - `--target stock` writes the V07 image (dry run by default; `--write` to program).
+- After a flash boot `fpga_init` reads USERCODE; `0x41573247` (AW2G) turns on the EFB marker framing.
+- Details and timings: awto-2000#336.
+
 ---
 
 ## FPGA versions and update path

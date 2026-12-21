@@ -266,7 +266,6 @@ static int cmd_awg(const struct shell *sh, size_t argc, char **argv)
 	bool raw = false, pin60 = true;
 	unsigned int p61 = 0;
 	uint16_t amp, off;
-	bool cal_ok = false;
 
 	if (strcmp(argv[1], "off")) {
 		for (wave = 0; wave < ARRAY_SIZE(names) && strcmp(argv[1], names[wave]); wave++) {
@@ -302,7 +301,7 @@ static int cmd_awg(const struct shell *sh, size_t argc, char **argv)
 		amp = v1;
 		off = v2;
 	} else {
-		fpga_awg_volts(v1, neg2 ? -(int32_t)v2 : (int32_t)v2, &amp, &off, &cal_ok);
+		fpga_awg_volts(v1, neg2 ? -(int32_t)v2 : (int32_t)v2, &amp, &off);
 	}
 	static const struct a2k_awg_shape shapes[] = {
 		{ .type = A2K_AWG_SINE }, { .type = A2K_AWG_SQUARE, .duty = { 50 } },
@@ -313,7 +312,7 @@ static int cmd_awg(const struct shell *sh, size_t argc, char **argv)
 	rc = rc ?: fpga_awg_set(hz, pin60, p61);
 
 	shell_print(sh, "fpga awg: %s %u Hz, REG1c 0x%04x REG1e 0x%04x%s, pin60=%d, p61=%u, rc=%d", hz ? argv[1] : "off", hz, amp,
-		    off, raw ? " (raw)" : cal_ok ? " (stock cal)" : " (no stock cal: 1/0)", pin60, p61, rc);
+		    off, raw ? " (raw)" : "", pin60, p61, rc);
 	return rc;
 }
 

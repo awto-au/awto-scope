@@ -95,8 +95,17 @@ config AW2_FPGA_LOAD
     depends on AW2_FPGA && SPI && SHELL
     select CRC
     help
-      Opcode whitelist, no flash/UFM/Feature Row writes. Image for `fpga load sram --yes`
-      is build-time input only: -DAW2_FPGA_IMAGE_PATH=<Diamond .bit> (never committed).
+      Opcode whitelist, no flash/UFM/Feature Row writes. Dev tool: the product boots our scope image
+      from FPGA config flash (awto-2000#336). Image for `fpga load sram --yes` is build-time input only:
+      -DAW2_FPGA_IMAGE_PATH=<Diamond .bit> (never committed, not part of the default build).
+
+config AW2_FPGA_CFG_WRITE
+    bool "MachXO2 config-flash (CFG sector only) programmer shell: fpga cfg erase|wr|crc|done; awto-2000#336"
+    depends on AW2_UFM && SPI && SHELL
+    select CRC
+    help
+      The only SSPI code that erases or programs flash. Erase mask is CFG only (never UFM,
+      Feature Row or SRAM). Driven by vendors/hantek/2d82/scripts/fpga_cfg_write.py in awto-2000.
 
 config AW2_FPGA_IMAGE_PATH
     string "Whole Diamond .bit (with header) linked into MCU flash (alternative to -DAW2_FPGA_IMAGE_PATH)"
@@ -127,10 +136,6 @@ config AW2_SETTINGS_PERSIST
 config AW2_UFM_SHELL
     bool "ufm shell: read/info/load always; save-test / compact-test need --yes"
     depends on AW2_UFM && SHELL
-
-config AW2_STOCK_FPGA
-    bool "Hantek V07 FPGA design driver (stock SPI protocol): scope capture backend; `stock` shell only with AW2_KEY_TEST"
-    depends on SPI && SHELL
 
 config AW2_AWG
     bool "AWG output via FPGA DDS registers"

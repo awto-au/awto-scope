@@ -18,9 +18,6 @@
 #if defined(CONFIG_AW2_KEY_TEST)
 #include "a2k_board/diag_log.h"
 #endif
-#if defined(CONFIG_AW2_STOCK_FPGA)
-#include "a2k_board/stock_fpga.h"
-#endif
 
 #define REFRESH_MS 500   /* readable update rate; values change slower than this */
 
@@ -31,8 +28,6 @@ static const char *const s_row_name[N_ROWS] = {
 #ifndef AW2_FW_STR
 #define AW2_FW_STR "unknown"
 #endif
-static uint8_t s_ident[8];
-static int s_ident_rc = -ENODATA;
 #define VAL_LEN 40
 static char (*s_val)[VAL_LEN];   /* heap-allocated while the screen is open */
 static lv_obj_t *s_scr, *s_vlbl[N_ROWS];
@@ -236,11 +231,7 @@ static void fill_values(void)
 	} else {
 		snprintf(s_val[R_PWR], VAL_LEN, "--  %s", usb);
 	}
-	if (s_ident_rc == 0 && s_ident[6]) {
-		snprintf(s_val[R_FPGA], VAL_LEN, "Hantek V%02u (stock)", s_ident[6]);
-	} else {
-		snprintf(s_val[R_FPGA], VAL_LEN, "%s", fpga_status()->ok ? "aw2_gateware" : "no aw2_gateware");
-	}
+	snprintf(s_val[R_FPGA], VAL_LEN, "%s", fpga_status()->ok ? "aw2_gateware" : "no aw2_gateware");
 	snprintf(s_val[R_FW], VAL_LEN, "aw2 %s", AW2_FW_STR);
 	uint32_t s = k_uptime_seconds();
 
@@ -260,9 +251,6 @@ static void home_enter(void *ctx)
 	int y = 2;
 
 	ARG_UNUSED(ctx);
-#if defined(CONFIG_AW2_STOCK_FPGA)
-	s_ident_rc = stock_fpga_ident(s_ident);
-#endif
 	s_val = lv_malloc_zeroed(N_ROWS * VAL_LEN);
 #if defined(CONFIG_AW2_KEY_TEST)
 	s_text = lv_malloc_zeroed(S_TEXT_LEN);

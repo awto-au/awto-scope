@@ -18,7 +18,6 @@
 #include "a2k/util/hexarg.h"
 #include "a2k_board/machxo2_sspi.h"
 #include "a2k_board/fpga.h"
-#include "a2k_board/stock_fpga.h"
 
 #define SSPI_NODE  DT_NODELABEL(machxo2_sspi)
 #define PROBE_NODE DT_NODELABEL(fpga_spi)
@@ -27,7 +26,7 @@
 
 LOG_MODULE_REGISTER(a2k_xo2load, LOG_LEVEL_INF);
 
-/* Runtime link (CS = PA4, pin 27 of the FPGA), same device as fpga.c / stock_fpga.c */
+/* Runtime link (CS = PA4, pin 27 of the FPGA), same device as fpga.c */
 static const struct spi_dt_spec s_rt = SPI_DT_SPEC_GET(
 	PROBE_NODE, SPI_OP_MODE_CONTROLLER | SPI_WORD_SET(8) | SPI_TRANSFER_MSB);
 
@@ -72,7 +71,7 @@ FRAMES(X_CHK)
 #define ST_ERASE_MASK (ST_DONE | ST_BUSY | ST_FAIL)   /* TN-02155 s9.4: expect all 0 */
 
 #define IDCODE_1200 0x012BA043U
-#define AW2G_USERCODE 0x41573247U   /* aw2 image with the EFB runtime link */
+#define AW2G_USERCODE MX2_USERCODE_AW2G
 
 /* Waits. Sources: TN-02155 s9.4 flow chart (Wait 200 us after ISC_ERASE), TN-02155 ISC_ENABLE
  * 5 us (as ufm.c), DS-02056 Table 3.33 tREFRESH MachXO2-1200 1.9 ms typ. Delay = source -10 %;
@@ -113,7 +112,7 @@ struct burst_probe {
 #endif
 };
 
-static void burst_probe_start(struct burst_probe *bp)
+__maybe_unused static void burst_probe_start(struct burst_probe *bp)
 {
 #ifdef CONFIG_SCHED_THREAD_USAGE
 	k_thread_runtime_stats_get(k_current_get(), &bp->me);
@@ -123,7 +122,7 @@ static void burst_probe_start(struct burst_probe *bp)
 #endif
 }
 
-static void burst_probe_report(const struct shell *sh, const struct burst_probe *bp,
+__maybe_unused static void burst_probe_report(const struct shell *sh, const struct burst_probe *bp,
 			       uint32_t bytes, uint32_t burst_us)
 {
 	static const struct stm32_pclken pclk = STM32_CLOCK_INFO(0, DT_NODELABEL(spi1));
@@ -194,6 +193,13 @@ static int refresh_locked(const struct shell *sh)
 	if (!rc && sh) {
 		shell_print(sh, "fpga: refresh done in %u us", us_since(t0));
 	}
+#ifdef CONFIG_AW2_FPGA
+	uint32_t uc;
+
+	if (!rc && !read32(F_USERCODE, &uc)) {
+		fpga_set_efb_framing(uc == AW2G_USERCODE);   /* the flash image decides the runtime link */
+	}
+#endif
 	return rc;
 }
 
@@ -209,7 +215,7 @@ static void report_ids(const struct shell *sh)
 }
 
 /* Failure path: REFRESH back to the CF image, then show who answers. */
-static void recover(const struct shell *sh)
+__maybe_unused static void recover(const struct shell *sh)
 {
 	shell_error(sh, "fpga: load failed, sending REFRESH");
 	if (refresh_locked(sh)) {
@@ -219,35 +225,24 @@ static void recover(const struct shell *sh)
 }
 
 /* Pads tri-state during config, so the 595s hold unknown bits: re-send the relay bytes (awto-2000#257).
- * USERCODE 0 = V07 (stock double-write), 0x41573200 = probe image (none), else aw2 gateware. */
+ * USERCODE 0x41573200 = probe image (none), else aw2 gateware. */
 #define UC_PROBE 0x41573200u
 
 static void afe_resend(const struct shell *sh)
 {
 	uint32_t uc = 0;
 
-	if (!IS_ENABLED(CONFIG_AW2_FPGA) || read32(F_USERCODE, &uc) || uc == UC_PROBE ||
-	    (uc == 0 && !IS_ENABLED(CONFIG_AW2_STOCK_FPGA))) {
+	if (!IS_ENABLED(CONFIG_AW2_FPGA) || read32(F_USERCODE, &uc) || uc == UC_PROBE || uc == 0) {
 		return;
-	}
-	if (uc == 0) {
-		stock_fpga_forget();
 	}
 	for (unsigned int ch = 0; ch < 2; ch++) {
 		struct fpga_afe a;
-		uint8_t cfg = 0;
 		int rc;
 
 		if (fpga_afe_get(ch, &a)) {
 			a = FPGA_AFE_DEFAULT;
 		}
-		if (uc == 0) {
-			cfg = stock_fpga_afe_coil(ch);
-			rc = cfg ? 0 : fpga_afe_cfg(&a, &cfg);
-			rc = rc ?: stock_fpga_afe_write(ch + 1, cfg);
-		} else {
-			rc = fpga_afe_apply(ch, &a);
-		}
+		rc = fpga_afe_apply(ch, &a);
 		shell_print(sh, "fpga: AFE CH%u resend rc=%d", ch + 1, rc);
 	}
 }

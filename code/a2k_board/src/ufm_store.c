@@ -1,4 +1,4 @@
-/* aw2 UFM append-only record log: header format, scan/index, save, compact, restore-stock.
+/* aw2 UFM append-only record log: header format, scan/index, save, compact.
  * Design and wear budget: awto-2000#248. */
 #include "ufm_priv.h"
 
@@ -23,17 +23,11 @@ struct hdr {
 BUILD_ASSERT(sizeof(struct hdr) == UFM_PAGE_BYTES);
 
 struct ufm_idx ufm_idx[UFM_ID_COUNT];
-static uint16_t s_free = UFM_AW2_FIRST;
+static uint16_t s_free;
 static uint16_t s_records;
 static uint32_t s_next_seq = 1;
 static bool s_ready;
 static bool s_armed;
-static const struct ufm_backup_ops *s_bk;
-
-void ufm_set_backup(const struct ufm_backup_ops *ops)
-{
-	s_bk = ops;
-}
 
 /* ---- record log ---- */
 
@@ -163,48 +157,15 @@ static void scan_page(struct scan *s, unsigned int page, const uint8_t *pg)
 	}
 }
 
-static bool s_stock_blank;
-
-/* Session open. Boot-time check only: reports, never restores. */
-static int stock_blank_locked(void)
-{
-	uint8_t pg[SCAN_CHUNK * UFM_PAGE_BYTES];
-
-	s_stock_blank = true;
-	for (unsigned int p = 0; p < UFM_STOCK_PAGES; p += SCAN_CHUNK) {
-		int rc = ufm_rd_locked(p, SCAN_CHUNK, pg);
-
-		for (unsigned int i = 0; !rc && i < SCAN_CHUNK; i++) {
-			if (!ufm_zero16(&pg[i * UFM_PAGE_BYTES])) {
-				s_stock_blank = false;
-			}
-		}
-		if (rc) {
-			return rc;
-		}
-	}
-	if (s_stock_blank && s_bk && s_bk->valid && s_bk->valid()) {
-		LOG_WRN("stock cal pages are blank, MCU backup is valid: ufm restore-stock --yes");
-	} else if (s_stock_blank) {
-		LOG_WRN("stock cal pages are blank, no valid MCU backup");
-	}
-	return 0;
-}
-
 static int scan_locked(void)
 {
-	struct scan s = { .last_end = UFM_AW2_FIRST };
+	struct scan s = { .last_end = 0 };
 	uint8_t pg[SCAN_CHUNK * UFM_PAGE_BYTES];   /* shell stack is small */
-	int src = stock_blank_locked();
-
-	if (src) {
-		return src;
-	}
 
 	memset(ufm_idx, 0, sizeof(ufm_idx));
 	s_records = 0;
 	s_next_seq = 1;
-	for (unsigned int p = UFM_AW2_FIRST; p < UFM_PAGES; p += SCAN_CHUNK) {
+	for (unsigned int p = 0; p < UFM_PAGES; p += SCAN_CHUNK) {
 		unsigned int n = MIN((unsigned int)SCAN_CHUNK, UFM_PAGES - p);
 		int rc = ufm_rd_locked(p, n, pg);
 
@@ -241,8 +202,6 @@ int ufm_store_init(struct ufm_stats *st)
 		st->free_page = s_free;
 		st->records = s_records;
 		st->next_seq = s_next_seq;
-		st->stock_blank = s_stock_blank;
-		st->backup_valid = s_bk && s_bk->valid && s_bk->valid();
 	}
 	k_mutex_unlock(&ufm_lock);
 	return rc;
@@ -339,16 +298,13 @@ int ufm_store_save(uint8_t id, const uint8_t *data, size_t len)
 	return rc;
 }
 
-int ufm_store_compact(const struct ufm_blob *live, size_t n, uint8_t *scratch)
+int ufm_store_compact(const struct ufm_blob *live, size_t n)
 {
-	unsigned int pages = UFM_AW2_FIRST, i;
+	unsigned int pages = 0, i;
 	int rc;
 
 	if (!s_armed) {
 		return -EPERM;
-	}
-	if (!s_bk || !s_bk->save) {
-		return -ENODEV;
 	}
 	for (i = 0; i < n; i++) {
 		if (live[i].id < 1 || live[i].id >= UFM_ID_COUNT || !live[i].len || live[i].len > UFM_MAX_BLOB) {
@@ -367,38 +323,13 @@ int ufm_store_compact(const struct ufm_blob *live, size_t n, uint8_t *scratch)
 	if (rc) {
 		goto out;
 	}
-	rc = ufm_rd_locked(0, UFM_STOCK_PAGES, scratch);
-	/* A blank image must not overwrite a good backup. */
-	for (i = 0; !rc && i < UFM_STOCK_PAGES && ufm_zero16(&scratch[i * UFM_PAGE_BYTES]); i++) {
-	}
-	if (!rc && i < UFM_STOCK_PAGES) {
-		rc = s_bk->save(scratch);
-		if (rc) {
-			LOG_ERR("stock backup to MCU flash failed (%d): UFM not erased", rc);
-		}
-	}
-	if (!rc) {
-		rc = ufm_erase_locked();
-	}
-	for (i = 0; !rc && i < UFM_STOCK_PAGES; i++) {
-		rc = ufm_prog_locked(i, &scratch[i * UFM_PAGE_BYTES]);
-	}
-	pages = UFM_AW2_FIRST;
+	rc = ufm_erase_locked();
+	pages = 0;
 	for (i = 0; !rc && i < n; i++) {
 		rc = write_rec_locked(pages, live[i].id, s_next_seq + i, live[i].data, live[i].len);
 		pages += rec_pages(live[i].len);
 	}
-	/* verify stock image, then every record */
-	for (i = 0; !rc && i < UFM_STOCK_PAGES; i++) {
-		uint8_t got[UFM_PAGE_BYTES];
-
-		rc = ufm_rd_locked(i, 1, got);
-		if (!rc && memcmp(got, &scratch[i * UFM_PAGE_BYTES], UFM_PAGE_BYTES)) {
-			LOG_ERR("verify: stock page %u mismatch", i);
-			rc = -EIO;
-		}
-	}
-	pages = UFM_AW2_FIRST;
+	pages = 0;
 	for (i = 0; !rc && i < n; i++) {
 		rc = verify_rec_locked(pages, live[i].id, s_next_seq + i, live[i].data, live[i].len);
 		pages += rec_pages(live[i].len);
@@ -409,45 +340,6 @@ int ufm_store_compact(const struct ufm_blob *live, size_t n, uint8_t *scratch)
 		rc = rescan();
 	}
 out:
-	k_mutex_unlock(&ufm_lock);
-	return rc;
-}
-
-int ufm_restore_stock(uint8_t *scratch)
-{
-	int rc;
-
-	if (!s_armed) {
-		return -EPERM;
-	}
-	if (!s_bk || !s_bk->load) {
-		return -ENODEV;
-	}
-	rc = s_bk->load(scratch);
-	if (rc) {
-		return rc;
-	}
-	k_mutex_lock(&ufm_lock, K_FOREVER);
-	rc = ufm_begin();
-	if (!rc) {
-		rc = stock_blank_locked();
-		if (!rc && !s_stock_blank) {
-			rc = -EEXIST;
-		}
-		for (unsigned int i = 0; !rc && i < UFM_STOCK_PAGES; i++) {
-			rc = ufm_prog_locked(i, &scratch[i * UFM_PAGE_BYTES]);
-		}
-		for (unsigned int i = 0; !rc && i < UFM_STOCK_PAGES; i++) {
-			uint8_t got[UFM_PAGE_BYTES];
-
-			rc = ufm_rd_locked(i, 1, got);
-			if (!rc && memcmp(got, &scratch[i * UFM_PAGE_BYTES], UFM_PAGE_BYTES)) {
-				LOG_ERR("verify: stock page %u mismatch", i);
-				rc = -EIO;
-			}
-		}
-		ufm_end();
-	}
 	k_mutex_unlock(&ufm_lock);
 	return rc;
 }

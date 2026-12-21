@@ -8,7 +8,6 @@
 #include <stdio.h>
 #include <string.h>
 #include "a2k_board/unit_id.h"
-#include "a2k_board/stock_fpga.h"
 #include "a2k_board/machxo2_sspi.h"
 
 LOG_MODULE_REGISTER(unit_id, LOG_LEVEL_INF);
@@ -113,9 +112,6 @@ void unit_id_init(void)
 	}
 #else
 	ARG_UNUSED(ufm);
-#endif
-#if defined(CONFIG_AW2_STOCK_FPGA)
-	s_awg = stock_fpga_awg_present();
 #endif
 	for (int i = 0; i < UNIT_UID_LEN; i++) {
 		snprintf(&s_id[i * 2], 3, "%02X", s_uid[i]);

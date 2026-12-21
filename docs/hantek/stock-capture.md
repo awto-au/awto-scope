@@ -1,6 +1,12 @@
 # Scope capture on the stock V07 design (awto-2000#245)
 
-`scope_acq` picks its backend per capture: aw2_gateware if it answers (`fpga_status()->ok`), else the stock V07 design if REG 05 byte 6 is 7. `CONFIG_AW2_STOCK_FPGA` (hw.conf).
+Removed from main (awto-2000#336): main firmware is aw2-only. This doc describes the code as it is on branch `stock-v07`.
+
+## Branch `stock-v07`
+- Frozen at 1e7416d, for tests against stock V07 only. No development; fixes go to main.
+- Build: `west build -b hantek_2d82 <app> -- -DEXTRA_CONF_FILE="hw.conf;lcd_dma.conf" -DDTC_OVERLAY_FILE=<app>/boards/hantek_2d82_hw.overlay`; `CONFIG_AW2_STOCK_FPGA=y` is in its hw.conf.
+- Needs stock V07 in the FPGA. The `fpga cfg` writer is on main only: run `fpga_cfg_write.py --target stock --write` (awto-2000 `vendors/hantek/2d82/scripts/`) with main firmware, then flash the `stock-v07` build. Restore with `--target scope --write` on main firmware.
+- `scope_acq` there picks per capture: aw2_gateware if it answers, else stock V07 if REG 05 byte 6 is 7.
 
 ## Frame
 - `struct scope_frame`: CH1 `s[256]`, CH2 `s2[256]`, `mv_per_div` / `mv_per_div2` (0 = no CH2), `ts` (s per sample, every backend).

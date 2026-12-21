@@ -11,9 +11,6 @@
 #include "a2k_board/backlight.h"
 #include "a2k_board/power.h"
 #include "a2k_board/unit_id.h"
-#if defined(CONFIG_AW2_STOCK_FPGA)
-#include "a2k_board/stock_fpga.h"
-#endif
 #include "scope_acq.h"
 #include "scope_cfg.h"
 #include "scope_store.h"
@@ -283,15 +280,8 @@ scpi_result_t scpi_sys_beep_q(scpi_t *ctx)
 /* model, firmware, PCB, FPGA. No PCB revision is readable: "n/a". */
 scpi_result_t scpi_sys_info_q(scpi_t *ctx)
 {
-	char fpga[24] = "aw2_gateware";
+	const char *fpga = "aw2_gateware";
 
-#if defined(CONFIG_AW2_STOCK_FPGA)
-	uint8_t id[8];
-
-	if (stock_fpga_ident(id) == 0 && id[6]) {
-		snprintf(fpga, sizeof(fpga), "Hantek V%02u", id[6]);
-	}
-#endif
 	SCPI_ResultText(ctx, unit_id_model());
 	SCPI_ResultText(ctx, "aw2 " AW2_FW_STR);
 	SCPI_ResultText(ctx, "n/a");

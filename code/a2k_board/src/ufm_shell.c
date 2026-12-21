@@ -1,4 +1,4 @@
-/* `ufm` shell: read/info/load read-only; save-test / compact-test / restore-stock need --yes. */
+/* `ufm` shell: read/info/load read-only; save-test / compact-test need --yes. */
 #include "ufm_priv.h"
 #include "a2k/util/hexarg.h"
 
@@ -7,7 +7,7 @@
 #include <zephyr/shell/shell.h>
 #include <stdlib.h>
 
-static uint8_t s_stock[UFM_STOCK_BYTES];
+static uint8_t s_blob[UFM_MAX_BLOB];   /* load scratch; keeps the shell stack small */
 
 static void hexline(const struct shell *sh, const char *tag, unsigned int p, const uint8_t *d, size_t n)
 {
@@ -64,10 +64,8 @@ static int cmd_info(const struct shell *sh, size_t argc, char **argv)
 		shell_error(sh, "ufm: scan error %d", rc);
 		return rc;
 	}
-	shell_print(sh, "stock pages 0..47: %s, MCU backup: %s", st.stock_blank ? "BLANK" : "present",
-		    st.backup_valid ? "valid" : "none/invalid");
-	shell_print(sh, "region p%d..p%d, free from p%u (%u pages left), %u records, next seq %u",
-		    UFM_AW2_FIRST, UFM_PAGES - 1, st.free_page, UFM_PAGES - st.free_page,
+	shell_print(sh, "log p0..p%d, free from p%u (%u pages left), %u records, next seq %u",
+		    UFM_PAGES - 1, st.free_page, UFM_PAGES - st.free_page,
 		    st.records, st.next_seq);
 	for (int id = 1; id < UFM_ID_COUNT; id++) {
 		if (ufm_idx[id].len) {
@@ -80,7 +78,7 @@ static int cmd_info(const struct shell *sh, size_t argc, char **argv)
 
 static int cmd_load(const struct shell *sh, size_t argc, char **argv)
 {
-	uint8_t *b = s_stock;   /* shared scratch; keeps the shell stack small */
+	uint8_t *b = s_blob;
 	size_t len;
 	int rc = ufm_store_load(strtoul(argv[1], NULL, 0), b, UFM_MAX_BLOB, &len);
 
@@ -125,7 +123,7 @@ static int cmd_save_test(const struct shell *sh, size_t argc, char **argv)
 	return rc;
 }
 
-/* Erases the whole UFM including the stock image, then restores it from RAM. */
+/* Erases the whole UFM, then rewrites the test record. */
 static int cmd_compact_test(const struct shell *sh, size_t argc, char **argv)
 {
 	uint8_t w[32];
@@ -146,33 +144,12 @@ static int cmd_compact_test(const struct shell *sh, size_t argc, char **argv)
 
 	ufm_arm_writes(true);
 	t0 = k_cycle_get_32();
-	rc = ufm_store_compact(&live, 1, s_stock);
+	rc = ufm_store_compact(&live, 1);
 	t0 = k_cyc_to_us_ceil32(k_cycle_get_32() - t0);
 	ufm_arm_writes(was);
 	shell_print(sh, "ufm compact-test: %s (%d), erase %u us, %u us total", rc ? "FAIL" : "ok", rc,
 		    ufm_last_erase_us(), t0);
 	return rc;
-}
-
-static int cmd_restore_stock(const struct shell *sh, size_t argc, char **argv)
-{
-	int rc;
-
-	if (!yes(sh, argc, argv)) {
-		return -EPERM;
-	}
-	bool was = ufm_writes_armed();
-
-	ufm_arm_writes(true);
-	rc = ufm_restore_stock(s_stock);
-	ufm_arm_writes(was);
-	shell_print(sh, "ufm restore-stock: %s (%d)", rc ? "FAIL" : "ok", rc);
-	return rc;
-}
-
-uint8_t *ufm_shell_scratch(void)
-{
-	return s_stock;
 }
 
 SHELL_STATIC_SUBCMD_SET_CREATE(sub_ufm,
@@ -181,12 +158,9 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sub_ufm,
 	SHELL_CMD_ARG(load, NULL, "load <id>: latest blob (read-only)", cmd_load, 2, 0),
 	SHELL_CMD_ARG(save-test, NULL, "save-test --yes: append a 32 B record (programs UFM)",
 		      cmd_save_test, 2, 0),
-	SHELL_CMD_ARG(compact-test, NULL, "compact-test --yes: ERASE whole UFM, restore stock + test",
+	SHELL_CMD_ARG(compact-test, NULL, "compact-test --yes: ERASE whole UFM, rewrite test record",
 		      cmd_compact_test, 2, 0),
-	SHELL_CMD_ARG(restore-stock, NULL,
-		      "restore-stock --yes: MCU backup -> blank UFM stock pages (programs UFM)",
-		      cmd_restore_stock, 2, 0),
 	SHELL_SUBCMD_SET_END);
-SHELL_CMD_REGISTER(ufm, &sub_ufm, "MachXO2 UFM storage (aw2 region p64..)", NULL);
+SHELL_CMD_REGISTER(ufm, &sub_ufm, "MachXO2 UFM storage (whole UFM)", NULL);
 
 #endif

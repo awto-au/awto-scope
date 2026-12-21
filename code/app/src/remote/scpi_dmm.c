@@ -53,6 +53,10 @@ scpi_result_t scpi_opc_q(scpi_t *ctx)
 {
 	if (dmm_switch_wait() || scope_acq_settle_wait()) {
 		SCPI_ErrorPush(ctx, SCPI_ERROR_EXECUTION_ERROR);
+		/* libscpi omits the reply terminator when an error is set, so the host waits out its own timeout (#337) */
+		ctx->first_output = FALSE;
+		SCPI_ResultInt32(ctx, 0);
+		return SCPI_RES_OK;
 	}
 	return SCPI_CoreOpcQ(ctx);
 }

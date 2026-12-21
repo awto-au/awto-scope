@@ -15,9 +15,6 @@
 #include "a2k_board/persist.h"
 #include "screens/screen_menu.h"
 #include "screens/ui_overlay.h"
-#if defined(CONFIG_AW2_KEY_TEST) && defined(CONFIG_AW2_STOCK_FPGA)
-#include "screens/screen_relaytest.h"
-#endif
 #include "a2k_board/diag_log.h"
 #include "remote/scpi_port.h"
 #if defined(CONFIG_AW2_CONSOLE_USB)
@@ -36,7 +33,7 @@ static void go(const a2k_screen_ops_t *ops)
 
 /* App-wide keys, before the top screen sees them. Only one screen's objects live at a time.
  * Mode keys (Head/Scope/DMM/AWG/Menu) always work. CONFIG_AW2_KEY_TEST adds, on the Menu screen:
- * F2 key-test grid, F3 register page, F4 relay test; the bench log is System info (F1 stays Vehicle diagnosis). Those pages get every
+ * F2 key-test grid, F3 register page; the bench log is System info (F1 stays Vehicle diagnosis). Those pages get every
  * key and return by themselves; bench commands post DIAG_KEY_SHOW for the log. */
 static bool app_key(uint8_t key)
 {
@@ -47,27 +44,16 @@ static bool app_key(uint8_t key)
 		go(&screen_home_ops);
 		return true;
 	}
-	if (top == &screen_boot_ops
-#if defined(CONFIG_AW2_STOCK_FPGA)
-	    || top == &screen_relaytest_ops
-#endif
-	    ) {
+	if (top == &screen_boot_ops) {
 		return false;
 	}
 	if (top == &screen_menu_ops || top == &screen_home_ops) {
 		switch (key) {
 		case KEY_F2: go(&screen_boot_ops); return true;
 		case KEY_F3: go(&screen_diagpage_ops); return true;
-		case KEY_F4: go(&screen_relaytest_ops); return true;
 		default: break;
 		}
 	}
-#if defined(CONFIG_AW2_STOCK_FPGA)
-	if (key == DIAG_KEY_RELAYTEST) {
-		go(&screen_relaytest_ops);
-		return true;
-	}
-#endif
 #endif
 	switch (key) {
 	case KEY_DMM:   go(&screen_dmm_ops); persist_last_mode_set(PERSIST_MODE_DMM); return true;

@@ -20,6 +20,8 @@
 #define MX2_OP_DISABLE    0x26
 #define MX2_OP_NOOP       0xFF
 
+#define MX2_USERCODE_AW2G 0x41573247U   /* aw2 scope image with the EFB runtime link */
+
 #define MX2_ST_READ_EN BIT(11)   /* 0 = read-protected (security bit or password) */
 
 /* One CS-framed transaction: ncmd command bytes (opcode + operands), then n bytes read. */

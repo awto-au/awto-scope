@@ -193,5 +193,4 @@ const struct persist_sys *persist_sys_get(void) { return &s_sys; }
 void persist_sys_set(const struct persist_sys *s) { s_sys = *s; }
 bool persist_scope_get(struct persist_scope_settings *out) { *out = s_scope; return s_scope.valid == 1; }
 void persist_scope_set(const struct persist_scope_settings *in) { s_scope = *in; s_scope.valid = 1; }
-float persist_dmm_ma_factor(bool ac) { (void)ac; return 1.0f; }
 #endif

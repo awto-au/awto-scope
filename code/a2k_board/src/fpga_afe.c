@@ -6,9 +6,6 @@
 #include <errno.h>
 #include "fpga_priv.h"
 #include "a2k/util/hexarg.h"
-#ifdef CONFIG_AW2_STOCK_FPGA
-#include "a2k_board/stock_fpga.h"
-#endif
 #ifdef CONFIG_AW2_UFM
 #include "a2k_board/persist.h"
 #endif
@@ -52,11 +49,6 @@ int fpga_afe_set(unsigned int ch, uint8_t cfg)
 	if (ch > 1) {
 		return -EINVAL;
 	}
-#ifdef CONFIG_AW2_STOCK_FPGA
-	if (!fpga_status()->ok && stock_fpga_v07()) {
-		return stock_fpga_afe_set(ch, cfg);   /* V07 front end: REG 00/01, not SPI-v2 */
-	}
-#endif
 	const uint16_t reg = FPGA_REG_AFE1 + ch;
 	struct a2k_afe_step st[2];
 	size_t n = a2k_afe_relay_seq(cfg, st);
@@ -77,11 +69,6 @@ int fpga_afe_set(unsigned int ch, uint8_t cfg)
 /* Coil bits cleared, one write, no waits: the relay stays latched. */
 static int afe_hold(unsigned int ch, uint8_t cfg)
 {
-#ifdef CONFIG_AW2_STOCK_FPGA
-	if (!fpga_status()->ok && stock_fpga_v07()) {
-		return stock_fpga_afe_hold(ch, cfg);
-	}
-#endif
 	const uint8_t held = cfg & (uint8_t)~FPGA_AFE_COILS;
 
 	return fpga_write(FPGA_REG_AFE1 + ch, &held, 1);

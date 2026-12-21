@@ -109,9 +109,8 @@ int              fpga_ring_stream(uint16_t idx, size_t n, uint8_t *buf, fpga_chu
 /* AWG on the aw2 DDS (EFB image, version >= 7): the FPGA plays a table of final DAC codes at hz <= 62.5 MHz;
  * the MCU computes it. fpga_awg_table holds the output (frequency 0) while it rewrites the table,
  * so fpga_awg_set follows it. pin60 = level on pin 60 (role unconfirmed). hz = 0 stops the output. */
-/* Stock volts -> words: amp = trunc(A * cal / 2.5 * 32767), off = 32767 - (V + trim) * cal / 2.5 * 32767,
- * cal/trim from the stock UFM block (1 / 0 when absent; *cal_ok tells which). */
-void             fpga_awg_volts(int32_t peak_mv, int32_t off_mv, uint16_t *amp, uint16_t *off, bool *cal_ok);
+/* Volts -> words, nominal (no cal until #246): amp = trunc(A / 2.5 * 32767), off = 32767 - V / 2.5 * 32767. */
+void             fpga_awg_volts(int32_t peak_mv, int32_t off_mv, uint16_t *amp, uint16_t *off);
 /* Table from sample(ctx, i), i < FPGA_AWG_PTS, logical -32767..32767 (+ = positive output), scaled by the stock amp/off words:
  * code = round((off - sample * amp / 32767) / 16), clamped to the 12-bit DAC range. Skipped when the table already holds
  * these amp/off and force (shape changed) is false; the cache clears on every image load. -ENOTSUP before image version 7. */

@@ -77,15 +77,8 @@ struct persist_settings {
 #define PERSIST_MODE_AWG      2
 #define PERSIST_MODE_DMM      3
 
-/* After calibration_init (stock backup) and fpga_init: read-only scan + load. Never writes. */
+/* After fpga_init: read-only scan + load. Never writes. */
 int persist_init(void);
-
-/* Stock volt-cal gains read from UFM pages 31..41 (read-only); NULL if the stock image has
- * no valid volt block (flags at 0x1f8 / 0x2f4 != 1): callers use unity. */
-const struct a2k_cal *persist_stock_cal(void);
-
-/* Stock AWG cal factor and offset trim from UFM (flag 0x29C == 1); false = absent, use 1 and 0. */
-bool persist_stock_awg_cal(float *cal, float *trim);
 
 /* Apply loaded settings to the drivers. Call once, after all drivers are up and before arming. */
 void persist_apply_settings(void);
@@ -120,9 +113,6 @@ static inline uint32_t persist_sys_off_s(const struct persist_sys *s)
 bool persist_scope_get(struct persist_scope_settings *out);
 void persist_scope_set(const struct persist_scope_settings *in);
 
-/* Stock DMM mA factor (UFM 0x2e4): DC or AC; 1.0 when absent or not enabled. */
-float persist_dmm_ma_factor(bool ac);
-
 #if defined(CONFIG_AW2_UFM)
 uint8_t persist_boot_get(void);
 void persist_boot_set(uint8_t boot_to);      /* saved ~5 s later */
@@ -146,7 +136,7 @@ struct persist_cal_dmm   *persist_cal_dmm(void);
 /* Explicit request only: UFM_ID_CAL_SCOPE / _AWG / _DMM. */
 int persist_cal_save(uint8_t id);
 
-/* Explicit request only; scratch holds UFM_STOCK_BYTES. Erases the whole UFM (see ufm.h). */
-int persist_compact(uint8_t *scratch);
+/* Explicit request only. Erases the whole UFM (see ufm.h). */
+int persist_compact(void);
 
 #endif /* A2K_BOARD_PERSIST_H */

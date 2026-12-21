@@ -13,9 +13,6 @@
 #include "a2k_board/unit_id.h"
 #include "a2k_board/usb_scope.h"
 #include "scope_acq.h"
-#if defined(CONFIG_AW2_STOCK_FPGA)
-#include "a2k_board/stock_fpga.h"
-#endif
 
 LOG_MODULE_REGISTER(hantek, LOG_LEVEL_INF);
 
@@ -343,17 +340,11 @@ static int awg_apply(void)
 	const int32_t amp_mv = MIN((int32_t)s_awg.amp_mv, AWG_MAX_MV);
 	const int32_t off_mv = MIN((int32_t)s_awg.off_mv, AWG_MAX_MV) * (s_awg.off_neg ? -1 : 1);
 	uint16_t amp, off;
-	bool cal_ok;
 
 	if (unit_id_awg_present() == 0) {
 		return -ENODEV;
 	}
-	fpga_awg_volts(amp_mv, off_mv, &amp, &off, &cal_ok);
-#if defined(CONFIG_AW2_STOCK_FPGA)
-	if (!fpga_status()->ok && stock_fpga_v07()) {
-		return stock_fpga_awg(amp, off, hz);
-	}
-#endif
+	fpga_awg_volts(amp_mv, off_mv, &amp, &off);
 	static const struct a2k_awg_shape sine = { .type = A2K_AWG_SINE };
 	int rc = hz ? fpga_awg_table(awg_sine, (void *)&sine, amp, off, false) : 0;
 
@@ -418,7 +409,7 @@ static void sys_set(const struct ht_req *r)
 static void sys_read(const struct ht_req *r)
 {
 	size_t len = 0;
-	uint8_t id[8] = { 0 };
+	uint8_t id[8] = { 0 };   /* ident byte 6: no stock V07 design, reports 0 */
 
 	switch (r->cmd) {
 	case 0:
@@ -447,11 +438,6 @@ static void sys_read(const struct ht_req *r)
 		len = ht_sys_pack_text(0x0a, FW_VERSION, VERSION_LEN, s_tx);
 		break;
 	case 0x0c:
-#if defined(CONFIG_AW2_STOCK_FPGA)
-		if (stock_fpga_ident(id) != 0) {
-			id[6] = 0;
-		}
-#endif
 		len = ht_sys_pack_byte(0x0c, id[6], s_tx);
 		break;
 	default:
