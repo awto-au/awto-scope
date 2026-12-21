@@ -214,11 +214,15 @@ static void wave_read(const struct ht_req *r)
 		s_cursor = 0;   /* stock underflows here; start over */
 	}
 	if (s_cursor == 0) {
-		if (scope_acq_running()) {
+		/* Captures run on demand while running: wait for one under the current settings, then freeze. */
+		const bool was_running = scope_acq_running();
+		const bool ok = end != 0 && scope_acq_fresh(&s_frame);
+
+		if (was_running) {
 			s_rearm = true;
 			scope_acq_stop();
 		}
-		if (end == 0 || !scope_acq_fresh(&s_frame)) {
+		if (!ok) {
 			memcpy(s_tx, NOT_READY, sizeof(NOT_READY));
 			send(sizeof(NOT_READY));
 			wave_done();
