@@ -844,17 +844,20 @@ static int cmd_adcab(const struct shell *sh, size_t argc, char **argv)
 		static const uint16_t mv[10] = { 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000 };
 		struct a2k_adc_b t;
 
-		scope_acq_adc_b(0, 0, mv[i], &t);
-		shell_print(sh, "adcab %5u mV: cal gain %u/32768 add %d/16, capture add %d/16 (%s)", mv[i], t.g_q15, (int)t.add,
-			    (int)s_il[0][i].bal, s_il[0][i].valid ? "valid" : "none yet");
+		for (unsigned int ch = 0; ch < 2; ch++) {
+			scope_acq_adc_b(0, ch, mv[i], &t);
+			shell_print(sh, "adcab %5u mV ch %u: cal gain %u/32768 add %d/16, capture add %d/16 (%s)", mv[i], ch + 1, t.g_q15,
+				    (int)t.add, (int)s_il[ch][i].bal, s_il[ch][i].valid ? "valid" : "none yet");
+		}
 	}
 	return 0;
 }
 
-/* adcab cap [frames]: forced 512-byte captures at the current range; per-ADC means raw and with the stored trim. */
+/* adcab cap [frames] [ch 0|1]: forced 512-byte captures at the channel's current range; per-ADC means raw and with the stored trim. */
 static int cmd_adcab_cap(const struct shell *sh, size_t argc, char **argv)
 {
 	const unsigned int frames = argc > 1 ? CLAMP(strtoul(argv[1], NULL, 0), 1, 64) : 20;
+	const unsigned int ch = argc > 2 ? CLAMP(strtoul(argv[2], NULL, 0), 0, 1) : 0;
 	struct fpga_afe afe;
 	struct a2k_adc_b t;
 	float a = 0, b = 0, aa = 0, bb = 0, clip = 0;
@@ -865,10 +868,10 @@ static int cmd_adcab_cap(const struct shell *sh, size_t argc, char **argv)
 		shell_error(sh, "adcab cap: acq not parked (%d)", rc);
 		return rc;
 	}
-	scope_acq_afe(0, &afe);
-	scope_acq_adc_b(0, 0, afe.mv_per_div, &t);
+	scope_acq_afe(ch, &afe);
+	scope_acq_adc_b(0, ch, afe.mv_per_div, &t);
 	for (unsigned int i = 0; i < frames; i++) {
-		rc = scope_acq_cal_capture(0, 512, &aa, &bb);
+		rc = scope_acq_cal_capture(ch, 512, &aa, &bb);
 		if (rc && rc != -ERANGE) {
 			break;
 		}
@@ -888,9 +891,9 @@ static int cmd_adcab_cap(const struct shell *sh, size_t argc, char **argv)
 	b /= frames;
 	const float bt = 128.0f + (float)t.g_q15 / 32768.0f * (b - 128.0f) + (float)t.add / 16.0f;
 
-	shell_print(sh, "adcab cap %u mV: A %d B %d B-A %d trimB %d trimB-A %d mcode (%u frames, %u clipped)", afe.mv_per_div,
+	shell_print(sh, "adcab cap %u mV: A %d B %d B-A %d trimB %d trimB-A %d mcode (%u frames, %u clipped) ch %u", afe.mv_per_div,
 		    (int)lroundf(a * 1000.0f), (int)lroundf(b * 1000.0f), (int)lroundf((b - a) * 1000.0f), (int)lroundf(bt * 1000.0f),
-		    (int)lroundf((bt - a) * 1000.0f), frames, (unsigned int)clip);
+		    (int)lroundf((bt - a) * 1000.0f), frames, (unsigned int)clip, ch + 1);
 	return 0;
 }
 
@@ -904,7 +907,7 @@ static int cmd_adcab_trim(const struct shell *sh, size_t argc, char **argv)
 }
 
 SHELL_STATIC_SUBCMD_SET_CREATE(sub_adcab, SHELL_CMD_ARG(trim, NULL, "trim <on|off>: apply the calibrated B trim (off = bench baseline)", cmd_adcab_trim, 2, 0),
-			       SHELL_CMD_ARG(cap, NULL, "cap [frames]: per-ADC means at the current range", cmd_adcab_cap, 1, 1),
+			       SHELL_CMD_ARG(cap, NULL, "cap [frames] [ch]: per-ADC means at the channel's range", cmd_adcab_cap, 1, 2),
 			       SHELL_SUBCMD_SET_END);
 SHELL_CMD_REGISTER(adcab, &sub_adcab, "adcab: calibrated ADC B trim and per-capture offset per range (awto-2000#340)", cmd_adcab);
 #endif
