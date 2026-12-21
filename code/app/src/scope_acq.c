@@ -224,7 +224,12 @@ uint16_t scope_acq_gain_ch(unsigned int ch)
 	bool dual = false;
 
 #if defined(CONFIG_AW2_STOCK_FPGA)
-	dual = s_be == &acq_stock;
+	if (s_be == &acq_stock) {   /* stock row: max(active channels - 1, 0) */
+		struct scope_cfg c;
+
+		scope_cfg_get(&c);
+		dual = c.ch[0].on && c.ch[1].on;
+	}
 #endif
 	return scope_acq_cal_gain(dual, ch, fpga_afe_get(ch, &a) ? FPGA_AFE_DEFAULT.mv_per_div : a.mv_per_div);
 }
@@ -412,8 +417,12 @@ static int arm(const struct fpga_trigger *t)
 static int capture(const struct fpga_trigger *t, atomic_val_t gen, uint16_t *wp)
 {
 	uint8_t st = 0;
-	int rc = arm(t);
+	const uint8_t off = 0, on = 1;
+	const int64_t t_force = k_uptime_get() + t->auto_ms;
+	bool forced = false;
+	int rc = fpga_write(FPGA_REG_FORCE, &off, 1);
 
+	rc = rc ?: arm(t);
 	while (rc == 0) {
 		rc = fpga_read(FPGA_REG_STATUS, &st, 1);
 		if (rc == 0 && (st & FPGA_STATUS_FROZEN)) {
@@ -421,12 +430,20 @@ static int capture(const struct fpga_trigger *t, atomic_val_t gen, uint16_t *wp)
 
 			rc = fpga_read(FPGA_REG_WPTRIG, w, fpga_ring_depth() > FPGA_CAPTURE_DEPTH ? 2 : 1);
 			*wp = w[0] | w[1] << 8;
-			return rc;
+			break;
 		}
 		if (scope_acq_cancelled(gen)) {
-			return -EAGAIN;
+			rc = -EAGAIN;
+			break;
+		}
+		if (rc == 0 && t->auto_ms && !forced && k_uptime_get() >= t_force) {
+			rc = fpga_write(FPGA_REG_FORCE, &on, 1);   /* AUTO: fires once the ring has filled */
+			forced = true;
 		}
 		k_sleep(K_MSEC(WAIT_POLL_MS));
+	}
+	if (forced) {
+		(void)fpga_write(FPGA_REG_FORCE, &off, 1);
 	}
 	return rc;
 }
@@ -680,6 +697,8 @@ static int aw2_capture(struct scope_frame *f, atomic_val_t gen)
 	} else if (fpga_has_pre()) {   /* the frame reads 128 frame bytes = 128 k ring bytes before the trigger */
 		trig.pre = SCOPE_ACQ_TRIG_INDEX * pl.k;
 	}
+	/* AUTO: force after 2 records (fill + post), floor 100 ms so a 10 Hz edge still wins */
+	trig.auto_ms = MAX(100, 2 * fpga_capture_window_ms(&trig));
 	static struct il_state il[10];   /* per range: slice B (odd ring bytes) follows slice A; offset balance is MCU-only */
 	struct fpga_afe afe;
 	uint16_t wp;

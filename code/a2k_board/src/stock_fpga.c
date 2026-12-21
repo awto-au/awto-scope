@@ -535,6 +535,8 @@ int stock_fpga_awg_set(const struct stock_awg *a)
 			buf[3 + 2 * i] = v & 0xff;
 		}
 		rc = rc ?: sfpga_xfer(buf, sizeof(buf), 0);
+		/* the frame after a table write lands in table word 0 unless it is 1-3 bytes (awto-2000#312) */
+		rc = rc ?: sfpga_xfer(mute, 1, 0);
 		rc = rc ?: sfpga_write(0x1c, amp_le, 2);
 	}
 	rc = rc ?: sfpga_write(0x02, &en, 1);

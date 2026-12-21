@@ -63,6 +63,7 @@ struct fpga_trigger {
 	uint16_t post;   /* < ring depth - 2; the ring holds depth - post - 2 samples before the trigger */
 	uint16_t pre;    /* ring bytes written before the trigger before an edge counts (the frame reads this far back); 0 = fill the ring; needs fpga_has_pre() */
 	uint8_t decim;   /* log2; 0 = 250 MSa/s */
+	uint16_t auto_ms; /* capture(): no freeze after this long -> write FPGA_REG_FORCE (AUTO sweep); 0 = wait for an edge */
 	bool    force;   /* trigger without an edge once the ring has filled (EFB image only) */
 	bool    minmax;  /* decim >= 1: (min, max) pairs; needs fpga_has_minmax() */
 	bool    digital; /* run-length words (a2k/dsp/dig_decode.h), post = bytes after the trigger word's first, even; needs fpga_has_digital() */
@@ -95,6 +96,8 @@ static inline uint8_t fpga_decim_byte(const struct fpga_trigger *t)
 }
 int              fpga_read(uint16_t addr, uint8_t *buf, size_t n);
 int              fpga_write(uint16_t addr, const uint8_t *buf, size_t n);
+/* Time the ring needs to fill and the post part to run, x1.25 + 2 ms. */
+int64_t          fpga_capture_window_ms(const struct fpga_trigger *trig);
 /* Set the trigger, arm, wait for the freeze; *wp_trig = ring index of the trigger sample. */
 int              fpga_capture(const struct fpga_trigger *trig, uint16_t *wp_trig);
 /* Ring bytes [idx, idx + n) (wrapping at the ring depth) into buf; split into page-bounded bursts. */

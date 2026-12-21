@@ -352,8 +352,8 @@ static int stock_capture(struct scope_frame *f, atomic_val_t gen)
 	}
 	f->mv_per_div = afe[0].mv_per_div;
 	f->mv_per_div2 = afe[1].mv_per_div;
-	f->gain = scope_acq_cal_gain(1, 0, f->mv_per_div);
-	f->gain2 = scope_acq_cal_gain(1, 1, f->mv_per_div2);
+	f->gain = scope_acq_cal_gain(one < 0, 0, f->mv_per_div);   /* stock row: max(active - 1, 0) */
+	f->gain2 = scope_acq_cal_gain(one < 0, 1, f->mv_per_div2);
 	a2k_cal_apply(f->gain, f->s, sizeof(f->s));
 	a2k_cal_apply(f->gain2, f->s2, sizeof(f->s2));
 	f->ts = (float)r.ns / (float)il * 1e-9f;

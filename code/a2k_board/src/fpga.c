@@ -139,6 +139,17 @@ uint8_t fpga_last_status(void)
 	return s_last_status;
 }
 
+int64_t fpga_capture_window_ms(const struct fpga_trigger *trig)
+{
+	/* Fill + post at 250 MSa/s >> decim, x1.25 (aggressive limit) + 2 ms of SPI poll overhead.
+	 * Digital: a word ends at the latest after 16384 clocks = 131072 ns; fill + post + the trigger word. */
+	const uint32_t depth = fpga_ring_depth();
+
+	return trig->digital ?
+		(((int64_t)depth / 2 + trig->post / 2 + 1) * 131072 * 5 / 4) / 1000000 + 2 :
+		(((((uint32_t)depth + trig->post) << trig->decim) / 250u) * 5u / 4u) / 1000u + 2;
+}
+
 int fpga_capture(const struct fpga_trigger *trig, uint16_t *wp_trig)
 {
 	const uint8_t tcfg[] = { trig->edge, trig->level, trig->hyst };
@@ -147,12 +158,7 @@ int fpga_capture(const struct fpga_trigger *trig, uint16_t *wp_trig)
 	const uint8_t decim = fpga_decim_byte(trig);
 	uint8_t st = 0;
 	int rc;
-	/* Fill + post at 250 MSa/s >> decim, x1.25 (aggressive limit) + 2 ms of SPI poll overhead.
-	 * Digital: a word ends at the latest after 16384 clocks = 131072 ns; fill + post + the trigger word. */
-	const uint32_t depth = fpga_ring_depth();
-	const int64_t limit_ms = trig->digital ?
-		(((int64_t)depth / 2 + trig->post / 2 + 1) * 131072 * 5 / 4) / 1000000 + 2 :
-		(((((uint32_t)depth + trig->post) << trig->decim) / 250u) * 5u / 4u) / 1000u + 2;
+	const int64_t limit_ms = fpga_capture_window_ms(trig);
 	const uint8_t post[2] = { trig->post, trig->post >> 8 };
 	const size_t pn = s_ver >= 5 ? 2 : 1;
 	const int64_t end = k_uptime_get() + limit_ms;
