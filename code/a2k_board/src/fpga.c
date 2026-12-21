@@ -62,7 +62,8 @@ bool fpga_has_pre(void)
 
 int fpga_write_pre(const struct fpga_trigger *t)
 {
-	const uint16_t w = t->pre ? (uint16_t)(MIN(t->pre, FPGA_RING_DEPTH) | FPGA_PRE_EN) : 0;
+	/* register = ring bytes before the trigger counts, post included */
+	const uint16_t w = t->pre ? (uint16_t)(MIN(t->pre + t->post, FPGA_RING_DEPTH - 2) | FPGA_PRE_EN) : 0;
 	const uint8_t b[2] = { w, w >> 8 };
 
 	return fpga_has_pre() ? fpga_write(FPGA_REG_PRE, b, sizeof(b)) : 0;
