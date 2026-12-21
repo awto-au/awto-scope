@@ -341,6 +341,17 @@ static int do_defaults(void *a)
 
 int awg_defaults(void) { return set_locked(do_defaults, NULL); }
 
+int awg_resync(void)
+{
+	k_mutex_lock(&s_lock, K_FOREVER);
+	s_table_ok = false;   /* the FPGA was reloaded: table and DDS word are gone */
+	int rc = s_cfg.on ? awg_apply(true) : 0;
+
+	atomic_inc(&s_gen);
+	k_mutex_unlock(&s_lock);
+	return rc;
+}
+
 const struct awg_cfg *awg_cfg(void) { return &s_cfg; }
 
 uint32_t awg_gen(void) { return (uint32_t)atomic_get(&s_gen); }

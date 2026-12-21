@@ -12,6 +12,7 @@
 #include <zephyr/shell/shell.h>
 #include "a2k_board/fpga.h"
 #include "a2k/util/hexarg.h"
+#include "a2k_board/td.h"
 
 #define TD_RD       0x1F00u   /* read window */
 #define TD_CTRL     0x1C80u
@@ -33,6 +34,7 @@
 #define CTRL_AWG_START BIT(2)
 #define CTRL_AWG_STOP  BIT(3)
 
+static K_MUTEX_DEFINE(s_td_lock);   /* one capture / AWG sequence at a time: shell and Diag screen */
 static uint8_t s_buf[1024];
 static uint8_t s_awg_ctrl;    /* shadow of 0x1E20: bit0 dc_en, bit3 mute, bits5:4 pin 61 */
 
@@ -160,7 +162,7 @@ static int cap_run(const struct shell *sh, bool once, uint32_t dump, struct chan
 }
 
 /* td cap [once|ring] [dump <words>]: start, wait, read all 512 words (4 x 18 bit), summarise */
-static int cmd_cap(const struct shell *sh, size_t argc, char **argv)
+static int cmd_cap_locked(const struct shell *sh, size_t argc, char **argv)
 {
 	bool once = !(argc > 1 && !strcmp(argv[1], "ring"));
 	uint32_t dump = 0, ev = 0;
@@ -198,7 +200,7 @@ static void print_chan(const struct shell *sh, const char *name, const struct ch
 }
 
 /* td meter [captures 1..32] [lo hi]: raw captures, mean / RMS / min / max / rising Schmitt crossings per channel (codes) */
-static int cmd_meter(const struct shell *sh, size_t argc, char **argv)
+static int cmd_meter_locked(const struct shell *sh, size_t argc, char **argv)
 {
 	uint32_t caps = 1, lo = 112, hi = 144;
 
@@ -222,6 +224,15 @@ static int cmd_meter(const struct shell *sh, size_t argc, char **argv)
 	print_chan(sh, "B", &ch[1]);
 	return rc;
 }
+
+#define LOCKED(fn)                                                                                   \
+	static int fn(const struct shell *sh, size_t argc, char **argv)                              \
+	{                                                                                            \
+		k_mutex_lock(&s_td_lock, K_FOREVER);                                                 \
+		int rc = fn##_locked(sh, argc, argv);                                                \
+		k_mutex_unlock(&s_td_lock);                                                          \
+		return rc;                                                                           \
+	}
 
 /* Sample generators: value 0..4095 around the 0x800 midpoint, amplitude amp (codes, peak). */
 static uint16_t shape_val(char kind, uint32_t i, uint32_t n, int32_t amp)
@@ -271,7 +282,7 @@ static int awg_play(const struct shell *sh, uint32_t n, uint32_t div, char kind,
 	rc = rc ?: wr16(TD_AWG_DIV, div - 1);   /* register = period - 1 */
 	rc = rc ?: wr8(TD_AWG_CTRL, s_awg_ctrl);
 	rc = rc ?: wr8(TD_CTRL, CTRL_AWG_START);
-	if (!rc) {
+	if (!rc && sh) {
 		/* sample period = div bus clocks (62.5 MHz) */
 		shell_print(sh, "td awg: %u samples, div %u: %u S/s, loop %u Hz", n, div, 62500000U / div,
 			    62500000U / div / n);
@@ -280,7 +291,7 @@ static int awg_play(const struct shell *sh, uint32_t n, uint32_t div, char kind,
 }
 
 /* td awg <sine|square|tri|ramp> [len 2..2048] [div 2..65536] [amp 0..2047] | list <div> <v0> [v1..] | dc <hex12> | mute <0|1> | p61 <0..3> | stop */
-static int cmd_awg(const struct shell *sh, size_t argc, char **argv)
+static int cmd_awg_locked(const struct shell *sh, size_t argc, char **argv)
 {
 	const char *c = argv[1];
 	uint32_t len = 256, div = 62, amp = 2047, v;
@@ -332,6 +343,10 @@ static int cmd_awg(const struct shell *sh, size_t argc, char **argv)
 	return rc;
 }
 
+LOCKED(cmd_cap)
+LOCKED(cmd_meter)
+LOCKED(cmd_awg)
+
 SHELL_STATIC_SUBCMD_SET_CREATE(sub_td,
 	SHELL_CMD_ARG(ident, NULL, "td ident: version, ident of the loaded image", cmd_ident, 1, 0),
 	SHELL_CMD_ARG(cap, NULL, "td cap [once|ring] [dump <words>]: raw capture, read all 512 words", cmd_cap, 1, 3),
@@ -342,5 +357,66 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sub_td,
 		      cmd_meter, 1, 3),
 	SHELL_SUBCMD_SET_END);
 SHELL_CMD_REGISTER(td, &sub_td, "Test & Diag gateware", NULL);
+
+/* Diag screen entry points (same code as the shell, no shell handle). */
+int td_ident(uint8_t *ver, bool *is_td)
+{
+	uint8_t b[10];
+	int rc = rd(0x03, b, sizeof(b));
+
+	if (!rc) {
+		*ver = b[0];
+		*is_td = memcmp(&b[2], "TDG1", 4) == 0;
+	}
+	return rc;
+}
+
+static void stat_of(const struct chan *c, struct td_stat *o)
+{
+	const uint64_t n = c->n;
+
+	memset(o, 0, sizeof(*o));
+	if (!n) {
+		return;
+	}
+	o->n = c->n;
+	o->min = c->min;
+	o->max = c->max;
+	o->clip = c->clip;
+	o->cross = c->cross;
+	o->mean_m = (uint32_t)(c->sum * 1000U / n);
+	o->rms_c = isqrt64(c->sumsq * 10000U / n);
+	o->ac_c = isqrt64((n * c->sumsq - c->sum * c->sum) * 10000U / (n * n));
+}
+
+int td_measure(struct td_stat out[2])
+{
+	struct chan ch[2];
+	uint32_t ev = 0;
+	uint8_t st;
+	uint16_t wp;
+
+	chan_init(&ch[0]);
+	chan_init(&ch[1]);
+	k_mutex_lock(&s_td_lock, K_FOREVER);
+	int rc = cap_run(NULL, true, 0, ch, &ev, &st, &wp, 112, 144);
+
+	k_mutex_unlock(&s_td_lock);
+	stat_of(&ch[0], &out[0]);
+	stat_of(&ch[1], &out[1]);
+	return rc;
+}
+
+int td_awg(char kind, uint32_t len, uint32_t div, int32_t amp)
+{
+	if (kind && (len < 2 || len > AWG_MAX || div < 2 || div > 65536 || amp < 0 || amp > 2047)) {
+		return -EINVAL;
+	}
+	k_mutex_lock(&s_td_lock, K_FOREVER);
+	int rc = kind ? awg_play(NULL, len, div, kind, amp, NULL) : wr8(TD_CTRL, CTRL_AWG_STOP);
+
+	k_mutex_unlock(&s_td_lock);
+	return rc;
+}
 
 #endif

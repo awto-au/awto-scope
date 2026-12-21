@@ -4,6 +4,9 @@
  * shell posts virtual keys UI_CAL_* so the work runs on the UI thread. cal_run.c does the calibrating. */
 #include "screens/screen_cal.h"
 #include "screens/keys.h"
+#ifdef CONFIG_AW2_DIAG_MODE
+#include "screens/screen_diag.h"
+#endif
 #include "a2k/ui/screen_mgr.h"
 #include "a2k_board/supervisor.h"
 #include "cal_run.h"
@@ -433,7 +436,16 @@ static int cmd_ui_cal(const struct shell *sh, size_t argc, char **argv)
 	shell_error(sh, "ui cal open|run|verify|show|diff|result|abort|back");
 	return -EINVAL;
 }
+#ifdef CONFIG_AW2_DIAG_MODE
+static int cmd_ui_diag(const struct shell *sh, size_t argc, char **argv)
+{
+	return screen_diag_shell(sh, argc, argv);
+}
+#endif
 SHELL_STATIC_SUBCMD_SET_CREATE(sub_ui, SHELL_CMD_ARG(cal, NULL, "cal <cmd>: cal screen actions", cmd_ui_cal, 2, 0),
+#ifdef CONFIG_AW2_DIAG_MODE
+			       SHELL_CMD_ARG(diag, NULL, "diag <open|close|wave|rate|status>: Diag screen", cmd_ui_diag, 2, 0),
+#endif
 			       SHELL_SUBCMD_SET_END);
 SHELL_CMD_REGISTER(ui, &sub_ui, "UI actions without the keypad", NULL);
 #endif

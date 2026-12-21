@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <zephyr/logging/log.h>
 #include "a2k_board/drv.h"
+#include "a2k_board/fpga_diag.h"
 #include "fpga_priv.h"
 #include "a2k_board/machxo2_sspi.h"
 #ifdef CONFIG_AW2_UFM
@@ -358,6 +359,9 @@ int fpga_awg_table(int16_t (*sample)(void *ctx, unsigned int i), void *ctx, uint
 
 int fpga_awg_set(uint32_t hz, bool pin60, unsigned int p61)
 {
+	if (fpga_diag_active()) {   /* the Test & Diag image owns 0x1E20.. */
+		return -EBUSY;
+	}
 	if (hz > 62500000u) {
 		return -EINVAL;
 	}
