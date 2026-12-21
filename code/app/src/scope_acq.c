@@ -769,7 +769,7 @@ static struct {
 	size_t n;
 	uint16_t depth;
 	bool end, abort;
-	bool dig, inv[2], gnd[2], dual;
+	bool dig, inv[2], dual;
 	uint16_t gain[2];       /* dual: by ring byte parity; single: [0] */
 	struct a2k_adc_b b1;    /* dual: trim of the CH1 parity (ADC B) onto A */
 	struct k_sem ready, done;
@@ -786,15 +786,9 @@ static void ring_chunk(uint8_t *t, size_t n, void *ctx)
 			const unsigned int p = s_ring.dual ? (unsigned int)(i & 1u) : 0u;
 
 			if (s_ring.dual) {
-				if (s_ring.gnd[p]) {
-					t[i] = A2K_ZERO_CODE;
-				} else {
-					const int v = a2k_cal_fwd(s_ring.gain[p], p == AW2_DUAL_CH1_PAR ? a2k_adc_b_apply(&s_ring.b1, t[i]) : t[i]);
+				const int v = a2k_cal_fwd(s_ring.gain[p], p == AW2_DUAL_CH1_PAR ? a2k_adc_b_apply(&s_ring.b1, t[i]) : t[i]);
 
-					t[i] = (uint8_t)CLAMP(s_ring.inv[p] ? 256 - v : v, 0, 255);
-				}
-			} else if (s_ring.gnd[0]) {
-				memset(t, A2K_ZERO_CODE, n);
+				t[i] = (uint8_t)CLAMP(s_ring.inv[p] ? 256 - v : v, 0, 255);
 			} else {
 				a2k_cal_apply(s_ring.gain[0], t, n);
 				if (s_ring.inv[0]) {
@@ -827,7 +821,6 @@ static void ring_serve(const struct scope_frame *f, uint16_t oldest, uint16_t de
 	for (unsigned int p = 0; p < 2; p++) {
 		const unsigned int c = s_ring.dual ? (p == AW2_DUAL_CH1_PAR ? 0u : 1u) : (unsigned int)ch;
 
-		s_ring.gnd[p] = cfg.ch[c].coupling == SCOPE_CPL_GND;
 		s_ring.inv[p] = cfg.ch[c].invert;
 		s_ring.gain[p] = scope_acq_cal_gain(s_ring.dual, c, c ? f->mv_per_div2 : f->mv_per_div);
 	}
@@ -1614,9 +1607,7 @@ static void acq_thread(void *a, void *b, void *c)
 		for (unsigned int ch = 0; ch < SCOPE_CHANNELS; ch++) {   /* the copy only: roll keeps raw history */
 			uint8_t *d = ch ? s_latest.s2 : s_latest.s;
 
-			if (cfg.ch[ch].coupling == SCOPE_CPL_GND) {   /* the zero line: RANGE 111 offset is uncalibrated (#293) */
-				memset(d, CLAMP(A2K_ZERO_CODE + s_work.vpos[ch], 0, 255), FPGA_CAPTURE_DEPTH);
-			} else if (cfg.ch[ch].invert) {
+			if (cfg.ch[ch].invert) {
 				invert(d, FPGA_CAPTURE_DEPTH);
 			}
 		}
