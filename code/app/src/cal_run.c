@@ -1272,8 +1272,8 @@ static int cmd_status(const struct shell *sh, size_t argc, char **argv)
 		    (unsigned)s->cond.unix_s);
 	for (unsigned int ch = 0; ch < 2; ch++) {
 		for (unsigned int i = 0; (s->ch_mask & BIT(ch)) && i < PERSIST_STEPS; i++) {
-			shell_print(sh, "  CH%u step %u: word %04x gain %u zero %d", ch + 1, i, s->dac[ch][i], s->gain_q15[ch][i],
-				    s->offset[ch][i]);
+			shell_print(sh, "  CH%u step %u: word %04x gain %u zero %d, adc B gain %u add %d", ch + 1, i, s->dac[ch][i],
+				    s->gain_q15[ch][i], s->offset[ch][i], s->b_gain_q15[ch][i], s->b_add[ch][i]);
 		}
 	}
 	return 0;
