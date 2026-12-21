@@ -4,11 +4,12 @@
 #include <string.h>
 #include <zephyr/sys/util.h>
 #if defined(CONFIG_AW2_SETTINGS_PERSIST)
+#include <zephyr/init.h>
 #include "a2k_board/ufm.h"
+#include "a2k_board/persist.h"
 #endif
 
-/* UFM record id for the setups blob; ufm.h's enum has no name for it yet (ids < UFM_ID_COUNT work). */
-#define SETUP_UFM_ID 5
+#define SETUP_UFM_ID UFM_ID_SETUPS
 #define SETUP_VER    1
 
 struct setups_blob {
@@ -38,6 +39,28 @@ static void load_once(void)
 	}
 #endif
 }
+
+#if defined(CONFIG_AW2_SETTINGS_PERSIST)
+BUILD_ASSERT(sizeof(struct setups_blob) <= UFM_MAX_BLOB);
+
+/* persist_compact() rewrites this record; without it a compact drops the saved setups. */
+static bool setups_blob(struct ufm_blob *out)
+{
+	load_once();
+	if (!s_setups.used) {
+		return false;
+	}
+	*out = (struct ufm_blob){ SETUP_UFM_ID, (const uint8_t *)&s_setups, sizeof(s_setups) };
+	return true;
+}
+
+static int setups_register(void)
+{
+	persist_register_blob(setups_blob);
+	return 0;
+}
+SYS_INIT(setups_register, APPLICATION, 90);
+#endif
 
 int scope_store_save_setup(unsigned int n, const struct scope_setup *s)
 {

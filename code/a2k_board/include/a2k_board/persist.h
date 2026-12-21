@@ -105,6 +105,9 @@ void persist_apply_settings(void);
 uint8_t persist_usb_mode_get(void);
 int persist_usb_mode_set(uint8_t mode);
 
+/* A record owned elsewhere that persist_compact() must carry over: fill *out, false = none. */
+void persist_register_blob(bool (*get)(struct ufm_blob *out));
+
 /* Allow writes. Call once boot has finished. */
 void persist_arm(void);
 

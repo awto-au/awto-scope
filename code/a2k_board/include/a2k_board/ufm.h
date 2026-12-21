@@ -22,8 +22,9 @@ enum ufm_id {
 	UFM_ID_SETTINGS  = 4,
 	UFM_ID_SERIAL    = 5,   /* Hantek serial text, no NUL (awto-2000#253) */
 	UFM_ID_USB_MODE  = 6,   /* USB mode byte: 0 SCPI + shell, 1 Hantek (awto-2000#375) */
-	UFM_ID_TEST      = 7,   /* shell save-test only */
-	UFM_ID_COUNT     = 8,
+	UFM_ID_SETUPS    = 7,   /* *SAV setups blob (scope_store.c) */
+	UFM_ID_TEST      = 8,   /* shell save-test only */
+	UFM_ID_COUNT     = 9,
 };
 
 struct ufm_blob {
@@ -40,6 +41,9 @@ struct ufm_stats {
 
 /* Elapsed us of the last erase (or last busy wait), for measuring. */
 uint32_t ufm_last_erase_us(void);
+
+/* Page-program busy time maxima since boot, us: lo = last BUSY poll start, hi = idle poll end. */
+void ufm_prog_stats(uint32_t *lo_max, uint32_t *hi_max, uint32_t *n);
 
 /* Read-only: pages [first, first+n) of the whole UFM into buf (n * 16 B). */
 int ufm_read(unsigned int first, unsigned int n, uint8_t *buf);

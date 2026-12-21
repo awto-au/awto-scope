@@ -28,7 +28,8 @@ static struct spi_dt_spec s_sspi = SPI_DT_SPEC_GET(
 /* Erase: FPGA-TN-02163-2.9 Table 20.1 tErase(max), "recommended for time-outs", LCMXO2-1200:
  * 15000 ms. x 1.25. Typ-max UFM erase is 700 ms (an average). Expiry: log op + elapsed. */
 #define ERASE_LIMIT_US  18750000U
-/* Page program: 200 us per page (fpga.md, TN-02155 flow). 1.25 x. Expiry as above. */
+/* Page program: TN-02163 Table 20.1 gives 0.2 ms per page as an average, no max; limit = 1.25 x.
+ * Judged on the time BEFORE the poll that read BUSY (preemption cannot inflate it). awto-2000#377. */
 #define PROG_LIMIT_US   250U
 /* ISC_ENABLE_X settle: 5 us (TN-02155), polled 8 x ~1 us. Expiry: -ETIMEDOUT. */
 #define ENABLE_POLLS    8
@@ -67,6 +68,16 @@ static int status(uint32_t *st)
 }
 
 static uint32_t s_last_us, s_erase_us;
+static uint32_t s_prog_lo_max, s_prog_hi_max, s_prog_n;
+
+/* Busy time of a page program: lo = start of the last poll that read BUSY, hi = end of the poll
+ * that read idle (includes preemption and lock waits). Max over all programs since boot. */
+void ufm_prog_stats(uint32_t *lo_max, uint32_t *hi_max, uint32_t *n)
+{
+	*lo_max = s_prog_lo_max;
+	*hi_max = s_prog_hi_max;
+	*n = s_prog_n;
+}
 
 uint32_t ufm_last_erase_us(void)
 {
@@ -76,11 +87,13 @@ uint32_t ufm_last_erase_us(void)
 /* Poll until BUSY clears; expiry or FAIL flag is an error. Sets s_last_us (elapsed). */
 static int wait_idle(const char *what, uint32_t limit_us, uint32_t poll_us)
 {
-	uint32_t t0 = k_cycle_get_32(), st, us;
+	uint32_t t0 = k_cycle_get_32(), st, us, pre = 0, busy_lo = 0;
 
 	for (;;) {
-		int rc = status(&st);
+		int rc;
 
+		pre = k_cyc_to_us_ceil32(k_cycle_get_32() - t0);
+		rc = status(&st);
 		us = k_cyc_to_us_ceil32(k_cycle_get_32() - t0);
 		s_last_us = us;
 		if (rc) {
@@ -89,13 +102,19 @@ static int wait_idle(const char *what, uint32_t limit_us, uint32_t poll_us)
 		if (!(st & ST_BUSY)) {
 			break;
 		}
-		if (us > limit_us) {
-			LOG_ERR("%s: busy after %u us, limit %u us", what, us, limit_us);
+		busy_lo = pre;
+		if (pre > limit_us) {
+			LOG_ERR("%s: busy at %u us, limit %u us (poll ended %u us)", what, pre, limit_us, us);
 			return -ETIMEDOUT;
 		}
 		if (poll_us) {
 			k_usleep(poll_us);
 		}
+	}
+	if (limit_us == PROG_LIMIT_US) {
+		s_prog_n++;
+		s_prog_lo_max = MAX(s_prog_lo_max, busy_lo);
+		s_prog_hi_max = MAX(s_prog_hi_max, us);
 	}
 	if (st & ST_FAIL) {
 		LOG_ERR("%s: FAIL flag, status 0x%08x, %u us", what, st, us);

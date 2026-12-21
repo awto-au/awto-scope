@@ -32,6 +32,9 @@ static int64_t  s_deadline;
 static uint8_t  s_boot_to, s_last_mode;   /* live copies of the settings fields */
 static struct persist_sys s_sys;
 static struct persist_scope_settings s_scope_set;
+static bool (*s_extra_blob)(struct ufm_blob *out);
+
+void persist_register_blob(bool (*get)(struct ufm_blob *out)) { s_extra_blob = get; }
 
 static int load_blob(uint8_t id, uint8_t ver, void *dst, size_t len)
 {
@@ -262,7 +265,7 @@ int persist_cal_save(uint8_t id)
 
 int persist_compact(void)
 {
-	struct ufm_blob live[6];
+	struct ufm_blob live[7];
 	uint8_t usb_mode = persist_usb_mode_get();
 	struct persist_settings set;
 	size_t n = 0;
@@ -282,6 +285,9 @@ int persist_compact(void)
 	}
 	if (usb_mode) {
 		live[n++] = (struct ufm_blob){ UFM_ID_USB_MODE, &usb_mode, 1 };
+	}
+	if (s_extra_blob && s_extra_blob(&live[n])) {
+		n++;
 	}
 	if (unit_id_serial_valid()) {
 		live[n++] = (struct ufm_blob){ UFM_ID_SERIAL, (const uint8_t *)unit_id_hantek_serial(),
@@ -346,12 +352,39 @@ static int cmd_compact(const struct shell *sh, size_t argc, char **argv)
 
 static int cmd_pinfo(const struct shell *sh, size_t argc, char **argv)
 {
+	uint32_t lo, hi, n;
+
+	ufm_prog_stats(&lo, &hi, &n);
 	shell_print(sh, "have 0x%02x armed %d pending %d; scope valid %u awg valid %u dmm valid %u",
 		    s_have, s_armed, s_pending, s_scope.valid, s_awg.valid, s_dmm.valid);
+	shell_print(sh, "prog pages %u busy max lo %u hi %u us", n, lo, hi);
+	return 0;
+}
+
+static int cmd_boot(const struct shell *sh, size_t argc, char **argv)
+{
+	persist_boot_set(!strcmp(argv[1], "last") ? PERSIST_BOOT_LAST : PERSIST_BOOT_COMBINED);
+	shell_print(sh, "boot_to %u", persist_boot_get());
+	return 0;
+}
+
+static int cmd_state(const struct shell *sh, size_t argc, char **argv)
+{
+	struct persist_settings now;
+
+	collect(&now);
+	shell_print(sh, "boot %u last_mode %u bl %u dim %u off %u snd_off %u awg_hz %u dmm %u",
+		    now.boot_to, now.last_mode, persist_sys_backlight(&now.sys), now.sys.dim,
+		    now.sys.auto_off, now.sys.key_sound_off, now.awg_hz, now.dmm_func);
+	shell_print(sh, "afe1 %u mV fl %u afe2 %u mV fl %u; saved==live %d",
+		    now.afe_mv[0], now.afe_flags[0], now.afe_mv[1], now.afe_flags[1],
+		    !memcmp(&now, &s_saved, sizeof(now)));
 	return 0;
 }
 
 SHELL_STATIC_SUBCMD_SET_CREATE(sub_persist,
+	SHELL_CMD_ARG(boot, NULL, "boot <combined|last>: boot-to setting (bench hook)", cmd_boot, 2, 0),
+	SHELL_CMD(state, NULL, "live settings and whether they match the saved record", cmd_state),
 	SHELL_CMD(info, NULL, "loaded blobs, armed, pending settings save", cmd_pinfo),
 	SHELL_CMD_ARG(save, NULL, "save <scope|awg|dmm> --yes: append the live cal blob",
 		      cmd_save, 3, 0),
