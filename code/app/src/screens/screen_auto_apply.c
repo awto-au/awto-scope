@@ -1,5 +1,5 @@
 /* Vehicle diagnosis: apply a preset through the public scope_acq / fpga API, plus bench shell `auto`.
- * hpos and sweep: see ACQ_HONOURS_HPOS_SWEEP. */
+ */
 #include "screens/screen_auto.h"
 #include "scope_acq.h"
 #include "scope_cfg.h"
@@ -15,10 +15,6 @@
 LOG_MODULE_REGISTER(aw2_auto, LOG_LEVEL_INF);
 
 #define MAX_TB_NS 2000000u   /* a2k_tb_ns[] last step; 500 s/div needs WS-S */
-
-/* hpos and sweep reach the capture only when scope_acq honours them (awto-2000#386 items 1, 2); until
- * then a preset that needs either returns -ENOTSUP after applying the rest. */
-#define ACQ_HONOURS_HPOS_SWEEP 0
 
 /* Relays of both channels: 2 x (pulse + settle), one acquisition poll to see the change, x1.25. */
 #define AFE_VERIFY_MS ((2 * (FPGA_AFE_PULSE_MS + FPGA_AFE_SETTLE_MS) + CONFIG_LV_DEF_REFR_PERIOD) * 5 / 4)
@@ -52,21 +48,16 @@ static int afe_verify(bool ch2)
 	return 0;
 }
 
+/* Trigger position (% of the screen from the left) and sweep; -ENOTSUP where the position can't be placed (roll, digital). */
 static int hpos_sweep_apply(const struct auto_preset *p)
 {
-	const bool needs = p->hpos_pct != 50 || (p->flags & AUTO_F_AUTO);
+	const int want = ((50 - (int)p->hpos_pct) * SCOPE_HPOS_UNIT * A2K_HDIV) / 100;
 
-	if (!needs) {
-		return 0;
-	}
-	if (!ACQ_HONOURS_HPOS_SWEEP) {
-		return -ENOTSUP;
-	}
-	scope_set_hpos(CLAMP((50 - (int)p->hpos_pct) * (SCOPE_HPOS_UNIT / 10), -SCOPE_HPOS_MAX, SCOPE_HPOS_MAX));
+	scope_set_hpos(CLAMP(want, -SCOPE_HPOS_MAX, SCOPE_HPOS_MAX));
 	if (p->flags & AUTO_F_AUTO) {
 		scope_set_sweep(SCOPE_SWEEP_AUTO);
 	}
-	return 0;
+	return p->hpos_pct != 50 && scope_acq_hpos_effective() == 0 ? -ENOTSUP : 0;
 }
 
 static unsigned int probe_index(uint8_t x)
