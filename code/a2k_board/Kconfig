@@ -236,7 +236,12 @@ config AW2_ISR_STACK_WATCH
 
 config AW2_STOCK_DFU
     bool "Jump to the stock bootloader's USB DFU (shell: dfu, SCPI: SYST:DFU)"
-    depends on CRC && GPIO
+    depends on CRC && GPIO && !BOOTLOADER_MCUBOOT
+
+config AW2_BOOT_RECOVERY
+    bool "Reboot into MCUboot USB serial recovery (shell: dfu, SCPI: SYST:DFU)"
+    depends on BOOTLOADER_MCUBOOT && RETENTION_BOOT_MODE
+    default y
 
 config AW2_PROBE_COMP
     bool "Probe compensation GPIO"

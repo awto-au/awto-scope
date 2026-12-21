@@ -1,0 +1,30 @@
+/*
+ * MCUboot-only: serial-recovery entry key and USB.
+ * F1 held at power-on = PB12 low with PD13 driven low (same as the stock bootloader's DFU entry);
+ * PD13 is driven by boards/hantek_2d82/mcuboot_f1.c (the STM32 GPIO binding has no hogs).
+ */
+
+/ {
+	chosen {
+		/* link limit: the build fails if MCUboot outgrows its partition */
+		zephyr,code-partition = &boot_partition;
+	};
+
+	aliases {
+		mcuboot-button0 = &boot_f1;
+		mcuboot-led0 = &led_power;
+	};
+
+	boot_keys: boot-keys {
+		compatible = "gpio-keys";
+		boot_f1: f1 {
+			gpios = <&gpiob 12 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>;
+			label = "F1";
+		};
+	};
+};
+
+/* mcuboot's CDC serial takes the first CDC ACM node; drop the app's console port */
+&cdc_acm_uart1 {
+	status = "disabled";
+};

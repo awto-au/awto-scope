@@ -1,48 +1,15 @@
 /*
- * MCUboot flash-partition overlay for hantek_2d82 — Option C variant.
- * Applied to BOTH the mcuboot image and the app app image (via the
- * mcuboot-hantek_2d82 snippet, so they can't disagree about the layout).
- *
- * Replaces the Option B (vendor-DFU-preserving) partition table in
- * hantek_2d82.dts with a single-slot MCUboot layout:
- *
- *   0x08000000  mcuboot    48 KB  (0xC000)
- *   0x0800C000  slot0/app 460 KB  (0x73000)  <- app links here
- *   0x0807F000  nvs         4 KB  (0x1000)
- *
- * MCUboot's real footprint here (ED25519 + software SHA256 via mbedTLS, no
- * hardware crypto on this MCU, log level WRN, serial recovery NOT yet
- * enabled — see sysbuild/mcuboot.conf) measured at ~43.5 KB during Renode
- * build verification (32 KB overflowed by 11548 B) — 48 KB gives sector-
- * aligned headroom (2KB erase sectors on this part) for that plus any log
- * level / feature growth without immediately re-tuning this overlay again.
- *
- * No slot1/scratch: MCUBOOT_MODE_SINGLE_APP does not support in-field OTA —
- * intended update path is MCUboot's own serial recovery (USART1), NOT YET
- * enabled (see sysbuild/mcuboot.conf for why) — until it is, Option C
- * updates require SWD, same as Option A. See docs/hantek/flash-layout.md,
- * "Option C" for the full picture.
- *
- * Not used by the default (Option B) build — hantek_2d82.dts's own &flash0
- * partitions node (20 KB vendor-bootloader-preserving layout) is untouched
- * and remains the default for a plain `west build` without --sysbuild.
+ * MCUboot flash map + boot-mode retention for hantek_2d82, applied to BOTH the
+ * mcuboot and the app image (snippet), so the two cannot disagree.
+ * Layout and rationale: docs/hantek/flash-layout.md, awto-2000#231.
+ * No zephyr,code-partition here: each image sets its own (mcuboot -> boot_partition,
+ * app -> slot0_partition in boards/hantek_2d82.overlay).
  */
 
 /delete-node/ &boot_partition;
 /delete-node/ &slot0_partition;
+/delete-node/ &arb_partition;
 /delete-node/ &nvs_partition;
-
-/* NOTE: no zephyr,code-partition chosen node here. This overlay (via the
- * snippet) is applied to BOTH the mcuboot image and the app app
- * image — a chosen override here would apply to both identically, but the
- * two need DIFFERENT code-partitions (mcuboot -> boot_partition, app ->
- * slot0_partition). MCUboot's own build (ExternalZephyrProject_Add
- * APP_TYPE BOOTLOADER) sets its own zephyr,code-partition = &boot_partition
- * internally; the app side sets zephyr,code-partition = &slot0_partition in
- * its own boards/hantek_2d82.overlay (app/boards/, not this
- * snippet's boards/) — found the hard way during Renode build verification:
- * putting it here made MCUboot itself link at slot0's address (0x0800C000)
- * instead of 0x08000000. */
 
 &flash0 {
 	partitions {
@@ -52,16 +19,50 @@
 
 		boot_partition: partition@0 {
 			label = "mcuboot";
-			reg = <0x00000000 0x0000C000>;    /* 48 KB */
+			reg = <0x00000000 0x0000F000>;     /* 60 KB = 15 WRP sectors */
 			read-only;
 		};
-		slot0_partition: partition@c000 {
-			label = "image-0";                /* app links here */
-			reg = <0x0000C000 0x00073000>;    /* 460 KB — 4KB carved off end for NVS */
+		slot0_partition: partition@f000 {
+			label = "image-0";
+			reg = <0x0000F000 0x0006E000>;     /* 440 KB */
+		};
+		arb_partition: partition@7d000 {
+			label = "arb";
+			reg = <0x0007D000 0x00002000>;
 		};
 		nvs_partition: partition@7f000 {
 			label = "nvs";
-			reg = <0x0007F000 0x00001000>;    /* 4 KB NVS at top of flash */
+			reg = <0x0007F000 0x00001000>;
 		};
+	};
+};
+
+/* Top 16 B of SRAM: boot-mode flag, app -> MCUboot across a warm reset. Outside sram0 so no linker uses it. */
+&sram0 {
+	reg = <0x20000000 0x1FFF0>;
+};
+
+/ {
+	sram1: memory@2001fff0 {
+		compatible = "zephyr,memory-region", "mmio-sram";
+		reg = <0x2001FFF0 0x10>;
+		zephyr,memory-region = "RetainedMem";
+
+		retainedmem {
+			compatible = "zephyr,retained-ram";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			retention0: retention@0 {
+				compatible = "zephyr,retention";
+				reg = <0x0 0x10>;
+				prefix = [08 04];
+				checksum = <1>;
+			};
+		};
+	};
+
+	chosen {
+		zephyr,boot-mode = &retention0;
 	};
 };

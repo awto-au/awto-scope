@@ -17,6 +17,7 @@
 #include "a2k/dsp/scale.h"
 #include "a2k_board/fpga.h"
 #include "a2k_board/stock_dfu.h"
+#include "a2k_board/boot_recovery.h"
 #include "scope_cfg.h"
 
 #if !USE_FULL_ERROR_LIST
@@ -63,11 +64,15 @@ static scpi_result_t core_rst(scpi_t *ctx)
 	return SCPI_CoreRst(ctx);
 }
 
-#if defined(CONFIG_AW2_STOCK_DFU)
-/* SYST:DFU: hand over to the stock bootloader's USB DFU; returns only on failure */
+#if defined(CONFIG_AW2_STOCK_DFU) || defined(CONFIG_AW2_BOOT_RECOVERY)
+/* SYST:DFU: hand over to the bootloader's USB update mode; returns only on failure */
 static scpi_result_t syst_dfu(scpi_t *ctx)
 {
+#if defined(CONFIG_AW2_BOOT_RECOVERY)
+	a2k_recovery_enter();
+#else
 	a2k_stock_dfu_enter();
+#endif
 	SCPI_ErrorPush(ctx, SCPI_ERROR_EXECUTION_ERROR);
 	return SCPI_RES_ERR;
 }
@@ -425,7 +430,7 @@ const scpi_command_t scpi_cmds[] = {
 	{ .pattern = "SYSTem:ERRor[:NEXT]?", .callback = SCPI_SystemErrorNextQ },
 	{ .pattern = "SYSTem:ERRor:COUNt?", .callback = SCPI_SystemErrorCountQ },
 	{ .pattern = "SYSTem:VERSion?", .callback = SCPI_SystemVersionQ },
-#if defined(CONFIG_AW2_STOCK_DFU)
+#if defined(CONFIG_AW2_STOCK_DFU) || defined(CONFIG_AW2_BOOT_RECOVERY)
 	{ .pattern = "SYSTem:DFU", .callback = syst_dfu },
 #endif
 	{ .pattern = "STATus:QUEStionable[:EVENt]?", .callback = SCPI_StatusQuestionableEventQ },
