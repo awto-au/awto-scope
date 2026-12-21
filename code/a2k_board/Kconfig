@@ -247,8 +247,8 @@ config AW2_BOOT_RECOVERY
     default y
 
 config AW2_PROBE_COMP
-    bool "Probe compensation GPIO"
-    depends on GPIO
+    bool "Probe compensation (AWG at stock defaults on Gen-Out; shell: pcomp, SCPI: SOURce:PCOMp)"
+    depends on AW2_AWG
 
 config AW2_HW_VALIDATED
     bool "Enable hardware-only code paths (disable for Renode)"

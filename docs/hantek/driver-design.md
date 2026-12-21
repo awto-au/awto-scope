@@ -36,7 +36,7 @@ code/
       backlight.c             <- TIM1_CH1 PA8 PWM
       battery.c               <- ADC1 -> voltage divider -> level 0-4
       calibration.c           <- NVS load/save calibration image (stock layout 0x2f8 B)
-      probe_comp.c            <- probe compensation GPIO output + sense
+      probe_comp.c            <- probe compensation = AWG preset (no pin)
 ```
 
 **Two EXTRA_ZEPHYR_MODULES in app CMakeLists.txt:**
@@ -218,7 +218,7 @@ bool hantek_is_renode(void) {
 | 18 | hantek_board | `usb_scope.c` — USB bulk, device USB protocol, `MSG_USB_CMD` | USB config |
 | 19 | hantek_board | FPGA fast path — DMA capture, render thread, `MSG_CAPTURE_DONE` | steps 11 + 8 |
 | 20 | awto_board | Rotary encoder — `awto,gpio-encoder` DT node (polled, not IRQ) | encoder pins → DT gate |
-| 21 | hantek_board | `probe_comp.c` — GPIO square-wave + sense | pin → DT gate |
+| 21 | hantek_board | `probe_comp.c` — AWG preset, done (#385) | none |
 | 22 | hantek_board | Power-hold GPIO — assert at boot or device powers off (RESOLVED: no power-hold exists; PE1 = FPGA board enable, [gpio-pinout.md](gpio-pinout.md)) | pin → DT gate |
 | 23 | awto_board | `CONFIG_AWTO_WATCHDOG=y` → watchdog on `wdt0` | `wdt0` DT node |
 
@@ -493,5 +493,5 @@ Keypad rows: PD13, PD12, PC3, PB14, PB13. Cols: PB6, PB5, PC6, PB12 (all confirm
 | DMM data pin | Likely PE0 (see issue #45) |
 | Rotary encoder pins | Not traced yet |
 | Power-hold GPIO | Resolved 2026-12-17: none in stock; the MCU stays up on USB. PE1 is the FPGA board enable ([gpio-pinout.md](gpio-pinout.md)) |
-| Probe comp GPIO | Not traced yet |
+| Probe comp GPIO | Resolved 2026-12-22: none. Stock's probe comp is the AWG at factory defaults on Gen-Out (awto-2000#385) |
 | Keypad silkscreen labels | Nice-to-have; functions known from firmware |

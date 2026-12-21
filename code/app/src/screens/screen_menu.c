@@ -15,12 +15,16 @@
 #include "a2k/ui/screen_mgr.h"
 #include "a2k_board/backlight.h"
 #include "a2k_board/persist.h"
+#include "a2k_board/probe_comp.h"
 #include "a2k_board/usbd_dev.h"
 #include <stdio.h>
 #include <zephyr/sys/util.h>
 #include <lvgl.h>
 
 enum { R_BACKLIGHT, R_DIM, R_OFF, R_SOUND, R_BOOT, R_USB, R_LANG, R_CAL,
+#ifdef CONFIG_AW2_PROBE_COMP
+       R_PCOMP,
+#endif
 #ifdef CONFIG_AW2_DIAG_MODE
        R_DIAG,
 #endif
@@ -38,6 +42,9 @@ enum { R_BACKLIGHT, R_DIM, R_OFF, R_SOUND, R_BOOT, R_USB, R_LANG, R_CAL,
 
 static const char *const s_name[N_ROWS] = {
 	"Backlight", "Dim after", "Auto power off", "Key sound", "Boot to", "USB mode", "Language", "Calibrate",
+#ifdef CONFIG_AW2_PROBE_COMP
+	"Probe comp",
+#endif
 #ifdef CONFIG_AW2_DIAG_MODE
 	"Diag",
 #endif
@@ -67,6 +74,9 @@ static const char *value_text(int row)
 		       (persist_usb_mode_get() ? "Hantek, reboot" : "SCPI, reboot") :
 		       (persist_usb_mode_get() ? "Hantek" : "SCPI + shell");
 	case R_LANG:      return "English";
+#ifdef CONFIG_AW2_PROBE_COMP
+	case R_PCOMP:     return probe_comp_active() ? "On" : "Off";
+#endif
 	default:          return LV_SYMBOL_RIGHT;
 	}
 }
@@ -190,6 +200,15 @@ static void change(int row, int dir)
 			persist_usb_mode_set(persist_usb_mode_get() ? 0 : 1);
 		}
 		return;
+#ifdef CONFIG_AW2_PROBE_COMP
+	case R_PCOMP:
+		if (probe_comp_active()) {
+			probe_comp_stop();
+		} else {
+			probe_comp_start();
+		}
+		return;
+#endif
 	default:
 		return;
 	}

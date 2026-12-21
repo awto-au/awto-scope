@@ -73,6 +73,7 @@ The aw2 firmware speaks SCPI text. The commands are IEEE 488.2 common commands p
 | `:SOURce:FUNCtion:RAMP:SYMMetry <pct>` `[?]` | Ramp symmetry (rising share of the period), 1..99 |
 | `:SOURce:FUNCtion:TRAPezoid:RISE\|HIGH\|FALL <pct>` `[?]` | Trapezoid segment shares, each >= 1, sum <= 100 (the rest is the low level); defaults 25/25/25. Lower another field first to make room. |
 | `:OUTPut ON\|OFF` `[?]` | Output on writes shape, frequency, amplitude and offset (V07: table, REG18, REG1c/1e, REG02 bit6); off writes amplitude 0 and clears REG02 bit6. Starts off. Defaults: sine 1 kHz, 1 V peak, 0 V. |
+| `:SOURce:PCOMp[:STATe] ON\|OFF` `[?]` | Probe comp: ON loads the stock AWG factory defaults (SQU, 1 kHz, 2 V peak = 4 Vpp, 50 %, 0 V) and switches the AWG output on; OFF switches it off. Query = 1 only while the AWG is on with exactly those settings. Gen-Out BNC; no separate pin (awto-2000#385). Shell: `pcomp [show\|on\|off]`; Menu row "Probe comp". |
 | `DMM:HOLD ON\|OFF` `[?]` | Same state as the DMM screen's HOLD key; `DMM:MEASure?` returns the frozen reading. Entering the DMM screen clears it. |
 | `*SAV <1\|2>` / `*RCL <n>` | Custom1 / Custom2 scope setup (channels, trigger, timebase). Saves to the UFM log once persistence is armed; -200 otherwise or if the slot is empty. Other slots give -222. |
 | `:SAVE:WAVeform <1>` / `:LOAD:WAVeform <1>` | Stored waveform, one RAM slot. Load stops the run and shows the stored frame; measurements and `:WAV:DATA?` read it. |

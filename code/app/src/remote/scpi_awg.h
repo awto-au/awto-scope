@@ -31,5 +31,7 @@ scpi_result_t scpi_awg_trap_fall_q(scpi_t *ctx);
 scpi_result_t scpi_awg_arb_data(scpi_t *ctx);
 scpi_result_t scpi_awg_func(scpi_t *ctx);
 scpi_result_t scpi_awg_func_q(scpi_t *ctx);
+scpi_result_t scpi_pcomp(scpi_t *ctx);
+scpi_result_t scpi_pcomp_q(scpi_t *ctx);
 
 #endif

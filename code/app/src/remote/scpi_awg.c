@@ -6,6 +6,8 @@
 #include <math.h>
 #include <string.h>
 
+#include "a2k_board/probe_comp.h"
+
 #if defined(CONFIG_AW2_AWG)
 #include "a2k_board/awg.h"
 
@@ -155,6 +157,20 @@ scpi_result_t scpi_awg_output_q(scpi_t *ctx)
 	return SCPI_RES_OK;
 }
 
+/* SOURce:PCOMp[:STATe] <bool>: probe-comp signal = AWG square 1 kHz, 2 V peak (awto-2000#385). Query = live state. */
+scpi_result_t scpi_pcomp(scpi_t *ctx)
+{
+	scpi_bool_t on;
+
+	return SCPI_ParamBool(ctx, &on, TRUE) ? res(ctx, on ? probe_comp_start() : probe_comp_stop()) : SCPI_RES_ERR;
+}
+
+scpi_result_t scpi_pcomp_q(scpi_t *ctx)
+{
+	SCPI_ResultBool(ctx, probe_comp_active());
+	return SCPI_RES_OK;
+}
+
 #else   /* no AWG driver: every command is a hardware error */
 
 #define NOAWG(name) scpi_result_t name(scpi_t *ctx) { SCPI_ErrorPush(ctx, SCPI_ERROR_HARDWARE_ERROR); return SCPI_RES_ERR; }
@@ -162,6 +178,6 @@ NOAWG(scpi_awg_volt) NOAWG(scpi_awg_volt_q) NOAWG(scpi_awg_offs) NOAWG(scpi_awg_
 NOAWG(scpi_awg_output) NOAWG(scpi_awg_output_q) NOAWG(scpi_awg_freq) NOAWG(scpi_awg_freq_q)
 NOAWG(scpi_awg_dcycle) NOAWG(scpi_awg_dcycle_q) NOAWG(scpi_awg_symm) NOAWG(scpi_awg_symm_q)
 NOAWG(scpi_awg_trap_rise) NOAWG(scpi_awg_trap_rise_q) NOAWG(scpi_awg_trap_high) NOAWG(scpi_awg_trap_high_q)
-NOAWG(scpi_awg_trap_fall) NOAWG(scpi_awg_trap_fall_q) NOAWG(scpi_awg_arb_data) NOAWG(scpi_awg_func) NOAWG(scpi_awg_func_q)
+NOAWG(scpi_awg_trap_fall) NOAWG(scpi_awg_trap_fall_q) NOAWG(scpi_awg_arb_data) NOAWG(scpi_awg_func) NOAWG(scpi_awg_func_q) NOAWG(scpi_pcomp) NOAWG(scpi_pcomp_q)
 
 #endif

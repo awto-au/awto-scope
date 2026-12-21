@@ -136,9 +136,6 @@ void supervisor_init(void)
 #if defined(CONFIG_AW2_UFM)
     persist_init();
 #endif
-#if defined(CONFIG_AW2_PROBE_COMP)
-    probe_comp_init();
-#endif
 #if defined(CONFIG_AW2_USB)
     usb_scope_init();
 #endif
@@ -148,6 +145,9 @@ void supervisor_init(void)
 #endif
 #if defined(CONFIG_AW2_AWG)
     awg_init();
+#endif
+#if defined(CONFIG_AW2_PROBE_COMP)
+    probe_comp_init();
 #endif
 #if defined(CONFIG_AW2_KEYPAD)
     keypad_init();
