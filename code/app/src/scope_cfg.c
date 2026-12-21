@@ -72,11 +72,21 @@ void scope_persist_touch(void)
 	if (s_restoring) {
 		return;
 	}
+	struct persist_scope_settings p = { 0 };
+
 	scope_setup_get(&s);
-	persist_scope_set(&(struct persist_scope_settings){
-		.tb = s.tb, .trig_level = s.level, .trig_edge = s.edge, .trig_mode = s.cfg.sweep,
-		.trig_src = s.cfg.trig_src, .hpos = s.cfg.hpos,
-	});
+	p.tb = s.tb;
+	p.trig_level = s.level;
+	p.trig_edge = s.edge;
+	p.trig_mode = s.cfg.sweep;
+	p.trig_src = s.cfg.trig_src;
+	p.hpos = s.cfg.hpos;
+	for (unsigned int i = 0; i < SCOPE_CHANNELS; i++) {
+		p.ch_flags[i] = (s.cfg.ch[i].on ? 1 : 0) | (s.cfg.ch[i].invert ? 2 : 0);
+		p.ch_probe[i] = s.cfg.ch[i].probe;
+		p.ch_vpos[i] = s.cfg.ch[i].vpos;
+	}
+	persist_scope_set(&p);
 }
 
 void scope_persist_restore(void)
@@ -94,6 +104,20 @@ void scope_persist_restore(void)
 	s.cfg.sweep = p.trig_mode;
 	s.cfg.trig_src = p.trig_src;
 	s.cfg.hpos = p.hpos;
+	for (unsigned int i = 0; i < SCOPE_CHANNELS; i++) {
+		s.cfg.ch[i].on = p.ch_flags[i] & 1;
+		s.cfg.ch[i].invert = p.ch_flags[i] & 2;
+		s.cfg.ch[i].probe = p.ch_probe[i];
+		s.cfg.ch[i].vpos = p.ch_vpos[i];
+		/* V/div, coupling, BW limit were restored into the AFE by persist_apply_settings */
+		struct fpga_afe a;
+
+		if (fpga_afe_get(i, &a) == 0 && a.mv_per_div) {
+			s.cfg.ch[i].vdiv = scope_vdiv_step_ceil(a.mv_per_div);
+			s.cfg.ch[i].coupling = a.gnd ? SCOPE_CPL_GND : a.dc ? SCOPE_CPL_DC : SCOPE_CPL_AC;
+			s.cfg.ch[i].bw_limit = a.bw_limit;
+		}
+	}
 	s_restoring = true;
 	scope_setup_apply(&s);   /* each setter clamps its own field */
 	s_restoring = false;

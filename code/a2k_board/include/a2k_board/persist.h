@@ -71,7 +71,9 @@ struct persist_scope_settings {
 	uint8_t trig_mode;       /* caller-defined (auto / normal / single) */
 	uint8_t trig_src;        /* caller-defined */
 	int16_t hpos;            /* caller-defined horizontal position */
-	uint8_t spare[4];
+	uint8_t ch_flags[2];     /* bit0 on, bit1 invert */
+	uint8_t ch_probe[2];     /* enum scope_probe */
+	int16_t ch_vpos[2];      /* codes */
 } __packed;
 
 /* mv_per_div == 0: channel not set. */
