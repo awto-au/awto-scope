@@ -34,6 +34,16 @@ SHELL_CMD_REGISTER(lvmem, NULL, "LVGL heap used/peak/free", cmd_lvmem);
 
 LOG_MODULE_REGISTER(a2k_lvgl, LOG_LEVEL_INF);
 
+#ifdef CONFIG_LVGL
+static uint32_t s_refr_n, s_refr_t0;                  /* display refreshes since `lvperf reset` */
+
+static void refr_finish_cb(lv_event_t *e)
+{
+	ARG_UNUSED(e);
+	s_refr_n++;
+}
+#endif
+
 void a2k_lvgl_task_init(void)
 {
 #ifdef CONFIG_LVGL
@@ -46,6 +56,7 @@ void a2k_lvgl_task_init(void)
 		return;
 	}
 	lv_tick_set_cb(k_uptime_get_32);   /* LVGL time = wall time, not loop passes */
+	lv_display_add_event_cb(disp, refr_finish_cb, LV_EVENT_REFR_START, NULL);
 	LOG_INF("lvgl: display ready, %dx%d",
 		lv_display_get_horizontal_resolution(disp),
 		lv_display_get_vertical_resolution(disp));
@@ -137,10 +148,16 @@ void a2k_lvgl_run(void)
 /* `lvperf [reset]`: last and worst lv_timer_handler time; runs over 20 ms */
 static int cmd_lvperf(const struct shell *sh, size_t argc, char **argv)
 {
+	uint32_t ms = k_uptime_get_32() - s_refr_t0;
+
 	shell_print(sh, "lv_timer_handler: last %u us, max %u us, >20ms %u",
 		    s_run_us, s_run_max_us, s_run_slow);
+	shell_print(sh, "lv_tick %u ms, uptime %u ms; %u refreshes in %u ms",
+		    lv_tick_get(), k_uptime_get_32(), s_refr_n, ms);
 	if (argc > 1) {
 		s_run_max_us = s_run_slow = 0;
+		s_refr_n = 0;
+		s_refr_t0 = k_uptime_get_32();
 	}
 	ARG_UNUSED(argv);
 	return 0;
