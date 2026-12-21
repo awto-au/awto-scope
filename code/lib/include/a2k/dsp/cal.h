@@ -28,4 +28,15 @@ int  a2k_cal_inv(uint16_t gain, int code);
 /* In place, clamped to 0..255. */
 void a2k_cal_apply(uint16_t gain, uint8_t *s, size_t n);
 
+/* Per-ADC trim of the interleaved pair (awto-2000#318): ADC B (odd ring bytes) mapped onto ADC A's scale,
+ * b' = 128 + g * (b - 128) + add. g Q15 (0x8000 = 1), add in 1/16 code. A is the reference and is not touched. */
+#define A2K_ADC_FRAC 4
+struct a2k_adc_b {
+	uint16_t g_q15;
+	int32_t  add;
+};
+uint8_t a2k_adc_b_apply(const struct a2k_adc_b *t, uint8_t b);
+/* add that makes B's mean (sum_b / cnt_b) equal A's under gain g; 1/16 code. */
+int32_t a2k_adc_b_balance(uint16_t g_q15, int64_t sum_a, uint32_t cnt_a, int64_t sum_b, uint32_t cnt_b);
+
 #endif /* A2K_DSP_CAL_H */

@@ -13,7 +13,7 @@ Issue awto-2000#246. Source: `code/app/src/cal_run.c`; capture path `scope_acq_c
 - Settle times: PWM offset word 28 ms (measured step response, 22 ms x 1.25); AWG DC step 2 ms (first 1 ms frame is settled); DMM frame 2 after an AWG change (250 ms frames); relays 50 ms pulse + 50 ms settle (stock values, `fpga_afe_set`).
 - Stage 3, verify (last stage of `cal run`): 7 AWG points vs DMM (+-2 V); per range 9 AWG points across the span, line fit: gain error, offset at 0 V, INL (max deviation), all in codes. Limits: offset 0.5 code, INL 1 code, gain 1 % (>= 50 mV/div), each + 3 x the standard error of the readings; INL also + the AWG's own deviation inside the span. FAIL marks the record invalid and saves that.
 - Time (measured 2026-12-21, CH1): AWG 4.6 s (DMM frames) + scope 3.7 s + store 5 ms = 8.4 s; verify 11.4 s (AWG 5.2 s, scope 6.2 s). Run limit 14 s each, from the measured times x 1.25.
-- Records (UFM log, `persist.h`): `persist_cal_awg` v2 {valid, gain_q15, offset_uv, cond}; `persist_cal_scope` v2 {valid, ch_mask, cond, dac[2][10] offset word, offset[2][10] zero trim 1/16 code, gain_q15[2][10]}; `cond` = {unix_s, seq, temp_c10, vbat_mv}.
+- Records (UFM log, `persist.h`): `persist_cal_awg` v2 {valid, gain_q15, offset_uv, cond}; `persist_cal_scope` v3 {valid, ch_mask, cond, dac[2][10] offset word, offset[2][10] zero trim 1/16 code, gain_q15[2][10], b_gain_q15[2][10], b_add[2][10] 1/16 code}; `cond` = {unix_s, seq, temp_c10, vbat_mv}.
 - Use: `fpga_awg_volts` applies the AWG cal; `fpga_afe_apply` writes the range's offset word; `scope_acq_cal_gain` and `meter.c` apply gain and trim.
 - Shell: `cal run [unix]`, `cal verify`, `cal vtable`, `cal status`, `cal abort`, `cal show`, `cal diff`, `cal times`.
 - SCPI: `:CALibrate:STARt [unix]`, `:STATus?`, `:ABORt`, `:VERify:STARt`, `:VERify?`, `:TIMes?`, `:SHOW?`, `:DIFF?` (details in `scpi.md`). Same text lines as the screen and the shell.
@@ -26,7 +26,8 @@ Issue awto-2000#246. Source: `code/app/src/cal_run.c`; capture path `scope_acq_c
   - An abort before the store leaves the previous record; the screen then shows the stored record. After the store only the verify can still be aborted.
   - Bench path: `ui cal open|run|verify|show|diff|result|abort|back` (UART shell) calls the same handlers as the keys.
 - External reference hook (#334): every reference reading goes through `ref_uv()` in `cal_run.c` (today the built-in DMM); an external DMM/source will supply it there, e.g. firmware sets the level, reports "waiting for reference", host answers `:CALibrate:REFerence <V>`.
-- Known limits: CH2 not calibrated (#338); 10 mV/div reads 18 codes high through the normal acquisition path because |A - B| exceeds the 16 code interleave balance window (#318).
+- ADC B (odd ring bytes) is trimmed onto A per channel and range: gain from the +-level spans, offset from the 0 V means of the same captures; stored in the scope record (`b_gain_q15`, `b_add`) and applied per sample in the MCU (`scope_acq.c`, #340). Shell `adcab` shows it, `adcab cap` measures it.
+- Known limits: CH2 not calibrated (#338); dual-channel mode not calibrated.
 
 ## Stock firmware (reference only; not used by aw2)
 

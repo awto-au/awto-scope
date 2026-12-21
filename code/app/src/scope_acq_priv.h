@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <zephyr/sys/atomic.h>
+#include "a2k/dsp/cal.h"
 #include "scope_acq.h"
 
 /* The capture design behind scope_acq: aw2_gateware (scope_acq.c). */
@@ -28,12 +29,16 @@ uint16_t scope_acq_cal_gain(unsigned int mode, unsigned int ch, uint16_t mv_per_
 /* Polling period while armed: one display refresh, a result can't be shown sooner. */
 #define SCOPE_ACQ_POLL_MS CONFIG_LV_DEF_REFR_PERIOD
 
-/* Even/odd offset balance (awto-2000#318): whole-record mean difference, applied to ring-byte parity corr (record
- * starts at ring byte `start`). Clipped or implausible records keep st's last value (fallback_codes until first). */
+/* ADC B (odd ring bytes) trim onto ADC A for mode / channel / range, from the scope cal; unity until it ran. */
+void scope_acq_adc_b(unsigned int mode, unsigned int ch, uint16_t mv_per_div, struct a2k_adc_b *t);
+
+/* Even/odd balance (awto-2000#318, #340): the calibrated B gain, and the offset from the whole-record mean difference,
+ * applied to ring-byte parity corr (record starts at ring byte `start`). A clipped record, or one more than 16 codes
+ * from the calibrated offset, keeps st's last value (the calibrated offset until the first). */
 struct il_state {
 	int32_t bal;   /* 1 / 16 codes */
 	bool    valid;
 };
-void il_balance_apply(uint8_t *d, size_t n, uint16_t start, unsigned int corr, struct il_state *st, int32_t fallback_codes);
+void il_balance_apply(uint8_t *d, size_t n, uint16_t start, unsigned int corr, struct il_state *st, const struct a2k_adc_b *cal);
 
 #endif /* SCOPE_ACQ_PRIV_H */

@@ -186,7 +186,7 @@ chip-ID, pin-status and the JTAG hooks; none of it is in `aw2_gateware` yet.
 
 - Removed from the aw2 image:
   - Interleave cal (`rtl/interleave_cal.py`) and its `0x1F04` measured-offset read. The even/odd offset balance is MCU-only
-    (`scope_acq.c il_balance_apply`, whole-record mean difference on the odd ring bytes, decim 0 only; MINMAX and SAMPLE decim > 0 are not balanced).
+    (`scope_acq.c il_balance_apply`: per-range cal trim of the odd ring bytes (gain, offset; `persist_cal_scope.b_gain_q15 / b_add`, awto-2000#340) plus the whole-record mean difference, decim 0; MINMAX and SAMPLE decim > 0: see below).
   - The 1024 x 8 config shadow EBR: config registers (pages `0x1C`-`0x1E`) are write-only, reads return `0xA5`.
     Firmware serves reads of them from its own copy (`fpga_frame.c`, reset to the gateware's reset values at image load); STATUS and WPTRIG stay live.
   - Debug / bench registers: `0x1F28` ring write address, `0x1D03` AFE LSB-first / invert, `0x1D04-05` AFE raw bit-bang (AfeShift keeps the ports for its own self-check).
@@ -211,7 +211,7 @@ chip-ID, pin-status and the JTAG hooks; none of it is in `aw2_gateware` yet.
 - 18-bit RUN/LIT (`capture/dig_enc.py` v2) at 2 samples/clock was not ported: the 1-wide encoder alone is 71 LUT4 + 16 CCU2D + 78 FF in yosys (own comparators, 18-bit output and trigger-offset registers included),
   a 2-wide port plus the 18-bit packing into the 16-bit ring needs several times the 66 free slices of image version 4; the 16-bit run words stay.
 - Frames at decim >= 1 render one (min, max) pair per window of 2 << decim samples (`a2k_dig_render_mm`), ordered along the waveform like MINMAX frames.
-- MCU offset for MINMAX frames (decim >= 2): half of the last decim-0 balance of the same range is added to every byte (an extreme may come from either slice); SAMPLE frames repeat slice A, the reference.
+- MCU trim for MINMAX frames (decim >= 2): each min byte becomes max(byte, B-trimmed byte), each max byte min(byte, B-trimmed byte), so the extreme of whichever ADC reads further out is replaced by the other ADC's equivalent (the envelope no longer widens by |A - B|); SAMPLE frames repeat slice A, the reference.
   Shell `fpga il on|off` switches the MCU correction for A/B benches.
 
 ## aw2 evolution, step 4: 6144-byte ring (awto-2000#316, image version 5)

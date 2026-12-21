@@ -10,7 +10,7 @@
  * aw2-owned cal + settings in the UFM log (awto-2000#248). Stock's pages 0..47 are never touched.
  * Each blob carries its own version byte; a mismatch loads defaults and keeps the stored record.
  */
-#define PERSIST_VER_SCOPE  2
+#define PERSIST_VER_SCOPE  3
 #define PERSIST_VER_AWG    2
 #define PERSIST_VER_DMM    1
 #define PERSIST_VER_SET    3
@@ -35,6 +35,9 @@ struct persist_cal_scope {
 	uint16_t dac[2][PERSIST_STEPS];        /* offset PWM word that puts 0 V at code 128; 0 = not set */
 	int16_t  offset[2][PERSIST_STEPS];     /* residual at 0 V after gain, 1/16 code (A2K_METER_ZERO_Q) */
 	uint16_t gain_q15[2][PERSIST_STEPS];   /* 0x8000 = 1.0; 0 = not set */
+	/* ADC B (odd ring bytes) onto ADC A (even) with both on the channel, a2k_adc_b (awto-2000#318, #340). */
+	uint16_t b_gain_q15[2][PERSIST_STEPS]; /* 0x8000 = equal to A; 0 = not set */
+	int16_t  b_add[2][PERSIST_STEPS];      /* 1/16 code, raw A scale, at 0 V */
 } __packed;
 
 /* AWG: output volts = gain * requested + offset. */

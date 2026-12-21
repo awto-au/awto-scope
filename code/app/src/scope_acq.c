@@ -219,6 +219,25 @@ uint16_t scope_acq_cal_gain(unsigned int mode, unsigned int ch, uint16_t mv_per_
 	return A2K_CAL_UNITY;
 }
 
+static bool s_trim_off;   /* shell `adcab trim off`: bench A/B against the uncalibrated per-capture balance */
+
+/* ADC B onto ADC A from the cal record, keyed by mode, channel and range; unity / 0 until the cal ran (awto-2000#340). */
+void scope_acq_adc_b(unsigned int mode, unsigned int ch, uint16_t mv_per_div, struct a2k_adc_b *t)
+{
+	*t = (struct a2k_adc_b){ A2K_CAL_UNITY, 0 };
+#ifdef CONFIG_AW2_UFM
+	const struct persist_cal_scope *c = persist_cal_scope();
+	const int step = a2k_cal_step(mv_per_div);
+
+	if (!s_trim_off && mode == 0 && c->valid && ch < 2 && step >= 0 && c->b_gain_q15[ch][step]) {   /* dual mode: not calibrated yet */
+		t->g_q15 = c->b_gain_q15[ch][step];
+		t->add = c->b_add[ch][step];
+	}
+#else
+	ARG_UNUSED(mode); ARG_UNUSED(ch); ARG_UNUSED(mv_per_div);
+#endif
+}
+
 uint16_t scope_acq_gain_ch(unsigned int ch)
 {
 	struct fpga_afe a;
@@ -437,14 +456,23 @@ static int capture(const struct fpga_trigger *t, atomic_val_t gen, uint16_t *wp)
 	return rc;
 }
 
-/* Per-capture even/odd offset balance. */
-#define IL_FRAC_BITS 4
+/* Per-capture even/odd balance: the calibrated B trim (gain, offset) plus the offset that puts this record's means
+ * together. A record is accepted when its offset is within IL_MAX_DIFF of the calibrated one. */
+#define IL_FRAC_BITS A2K_ADC_FRAC
 #define IL_MAX_DIFF  (16 << IL_FRAC_BITS)
 
-void il_balance_apply(uint8_t *d, size_t n, uint16_t start, unsigned int corr, struct il_state *st, int32_t fallback_codes)
+static void il_take(struct il_state *st, const struct a2k_adc_b *cal, int32_t diff)
 {
-	int32_t sum[2] = { 0, 0 };
-	size_t cnt[2] = { 0, 0 };
+	if (diff > cal->add - IL_MAX_DIFF && diff < cal->add + IL_MAX_DIFF) {
+		st->bal = diff;
+		st->valid = true;
+	}
+}
+
+void il_balance_apply(uint8_t *d, size_t n, uint16_t start, unsigned int corr, struct il_state *st, const struct a2k_adc_b *cal)
+{
+	int64_t sum[2] = { 0, 0 };
+	uint32_t cnt[2] = { 0, 0 };
 	bool clipped = false;
 
 	for (size_t i = 0; i < n; i++) {
@@ -455,35 +483,22 @@ void il_balance_apply(uint8_t *d, size_t n, uint16_t start, unsigned int corr, s
 		clipped |= d[i] == 0 || d[i] == 255;
 	}
 	if (!clipped && cnt[0] && cnt[1]) {
-		const int64_t diff = ((int64_t)sum[corr ^ 1] * cnt[corr] - (int64_t)sum[corr] * cnt[corr ^ 1]) *
-				     (1 << IL_FRAC_BITS) / ((int64_t)cnt[0] * cnt[1]);
-
-		if (diff > -IL_MAX_DIFF && diff < IL_MAX_DIFF) {
-			st->bal = (int32_t)diff;
-			st->valid = true;
-		}
+		il_take(st, cal, a2k_adc_b_balance(cal->g_q15, sum[corr ^ 1], cnt[corr ^ 1], sum[corr], cnt[corr]));
 	}
-	const int32_t c = st->valid ? st->bal : fallback_codes * (1 << IL_FRAC_BITS);
+	const struct a2k_adc_b t = { cal->g_q15, st->valid ? st->bal : cal->add };
 
 	for (size_t i = 0; i < n; i++) {
 		if (((start + i) & 1) == corr) {
-			d[i] = (uint8_t)CLAMP(((int32_t)d[i] * (1 << IL_FRAC_BITS) + c + (1 << (IL_FRAC_BITS - 1))) >> IL_FRAC_BITS,
-					      0, 255);
+			d[i] = a2k_adc_b_apply(&t, d[i]);
 		}
 	}
 }
 
 /* End of a streamed record: the balance of the parity sums, as il_balance_apply (corr = 1). */
-static void il_acc_finish(const struct a2k_il_acc *a, struct il_state *st)
+static void il_acc_finish(const struct a2k_il_acc *a, struct il_state *st, const struct a2k_adc_b *cal)
 {
 	if (!a->clipped && a->cnt[0] && a->cnt[1]) {
-		const int64_t diff = ((int64_t)a->sum[0] * a->cnt[1] - (int64_t)a->sum[1] * a->cnt[0]) * (1 << IL_FRAC_BITS) /
-				     ((int64_t)a->cnt[0] * a->cnt[1]);
-
-		if (diff > -IL_MAX_DIFF && diff < IL_MAX_DIFF) {
-			st->bal = (int32_t)diff;
-			st->valid = true;
-		}
+		il_take(st, cal, a2k_adc_b_balance(cal->g_q15, a->sum[0], a->cnt[0], a->sum[1], a->cnt[1]));
 	}
 }
 
@@ -537,8 +552,9 @@ struct aw2_stream {
 	struct a2k_il_acc acc;
 	uint32_t idx;      /* ring index of the next byte */
 	uint16_t depth;
-	int32_t half;      /* MINMAX: offset added to every byte, 1 / 16 codes; 0 = none */
-	int32_t odd;       /* decim 0, k > 1: offset added to odd ring bytes, 1 / 16 codes; INT32_MIN = none */
+	struct a2k_adc_b odd;   /* ADC B's trim: decim 0, k > 1 on the odd ring bytes; MINMAX on both parities (below) */
+	bool    odd_on;
+	bool    mm_on;     /* MINMAX ring: even address = min, odd = max over both ADCs */
 	bool    acc_on;
 };
 
@@ -550,13 +566,13 @@ static void aw2_chunk(uint8_t *t, size_t n, void *ctx)
 		a2k_il_acc_add(&s->acc, t, n, s->idx);
 	}
 	for (size_t i = 0; i < n; i++) {
-		int32_t add = s->half;
+		if (s->odd_on && ((s->idx + i) & 1)) {
+			t[i] = a2k_adc_b_apply(&s->odd, t[i]);
+		} else if (s->mm_on) {
+			/* the extreme comes from whichever ADC reads further out: the other ADC's equivalent is the true one */
+			const uint8_t b = a2k_adc_b_apply(&s->odd, t[i]);
 
-		if (s->odd != INT32_MIN && ((s->idx + i) & 1)) {
-			add = s->odd;
-		}
-		if (add) {
-			t[i] = (uint8_t)CLAMP((((int32_t)t[i] << IL_FRAC_BITS) + add + (1 << (IL_FRAC_BITS - 1))) >> IL_FRAC_BITS, 0, 255);
+			t[i] = ((s->idx + i) & 1) ? MIN(t[i], b) : MAX(t[i], b);
 		}
 	}
 	a2k_reduce_feed(&s->red, t, n);
@@ -658,6 +674,83 @@ static void ring_serve(const struct scope_frame *f, uint16_t oldest, uint16_t de
 	atomic_set(&s_ring.req, 0);
 }
 
+static struct il_state s_il[10];   /* per range: slice B (odd ring bytes) follows slice A; the balance is MCU-only */
+
+#ifdef CONFIG_SHELL
+#include <zephyr/shell/shell.h>
+
+/* adcab: per range, the calibrated ADC B trim and the per-capture offset in use. */
+static int cmd_adcab(const struct shell *sh, size_t argc, char **argv)
+{
+	ARG_UNUSED(argc); ARG_UNUSED(argv);
+	for (unsigned int i = 0; i < ARRAY_SIZE(s_il); i++) {
+		static const uint16_t mv[10] = { 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000 };
+		struct a2k_adc_b t;
+
+		scope_acq_adc_b(0, 0, mv[i], &t);
+		shell_print(sh, "adcab %5u mV: cal gain %u/32768 add %d/16, capture add %d/16 (%s)", mv[i], t.g_q15, (int)t.add,
+			    (int)s_il[i].bal, s_il[i].valid ? "valid" : "none yet");
+	}
+	return 0;
+}
+
+/* adcab cap [frames]: forced 512-byte captures at the current range; per-ADC means raw and with the stored trim. */
+static int cmd_adcab_cap(const struct shell *sh, size_t argc, char **argv)
+{
+	const unsigned int frames = argc > 1 ? CLAMP(strtoul(argv[1], NULL, 0), 1, 64) : 20;
+	struct fpga_afe afe;
+	struct a2k_adc_b t;
+	float a = 0, b = 0, aa = 0, bb = 0, clip = 0;
+	const bool was = scope_acq_running();
+	int rc = scope_acq_cal_begin();
+
+	if (rc) {
+		shell_error(sh, "adcab cap: acq not parked (%d)", rc);
+		return rc;
+	}
+	scope_acq_afe(0, &afe);
+	scope_acq_adc_b(0, 0, afe.mv_per_div, &t);
+	for (unsigned int i = 0; i < frames; i++) {
+		rc = scope_acq_cal_capture(0, 512, &aa, &bb);
+		if (rc && rc != -ERANGE) {
+			break;
+		}
+		clip += rc == -ERANGE;
+		a += aa;
+		b += bb;
+		rc = 0;
+	}
+	scope_acq_cal_end();
+	if (was) {
+		scope_acq_start();
+	}
+	if (rc) {
+		return rc;
+	}
+	a /= frames;
+	b /= frames;
+	const float bt = 128.0f + (float)t.g_q15 / 32768.0f * (b - 128.0f) + (float)t.add / 16.0f;
+
+	shell_print(sh, "adcab cap %u mV: A %.3f B %.3f B-A %.3f; trimmed B %.3f B-A %.3f (%u frames, %u clipped)", afe.mv_per_div, (double)a,
+		    (double)b, (double)(b - a), (double)bt, (double)(bt - a), frames, (unsigned int)clip);
+	return 0;
+}
+
+static int cmd_adcab_trim(const struct shell *sh, size_t argc, char **argv)
+{
+	ARG_UNUSED(argc);
+	s_trim_off = !strcmp(argv[1], "off");
+	memset(s_il, 0, sizeof(s_il));   /* offsets measured under the other setting */
+	shell_print(sh, "adcab trim: %s", s_trim_off ? "off" : "on");
+	return 0;
+}
+
+SHELL_STATIC_SUBCMD_SET_CREATE(sub_adcab, SHELL_CMD_ARG(trim, NULL, "trim <on|off>: apply the calibrated B trim (off = bench baseline)", cmd_adcab_trim, 2, 0),
+			       SHELL_CMD_ARG(cap, NULL, "cap [frames]: per-ADC means at the current range", cmd_adcab_cap, 1, 1),
+			       SHELL_SUBCMD_SET_END);
+SHELL_CMD_REGISTER(adcab, &sub_adcab, "adcab: calibrated ADC B trim and per-capture offset per range (awto-2000#340)", cmd_adcab);
+#endif
+
 static int aw2_capture(struct scope_frame *f, atomic_val_t gen)
 {
 	const uint16_t depth = fpga_ring_depth();
@@ -684,12 +777,14 @@ static int aw2_capture(struct scope_frame *f, atomic_val_t gen)
 	}
 	/* AUTO: force after 2 records (fill + post), floor 100 ms so a 10 Hz edge still wins */
 	trig.auto_ms = MAX(100, 2 * fpga_capture_window_ms(&trig));
-	static struct il_state il[10];   /* per range: slice B (odd ring bytes) follows slice A; offset balance is MCU-only */
 	struct fpga_afe afe;
 	uint16_t wp;
 
 	scope_acq_afe(0, &afe);
-	struct il_state *st = &il[CLAMP(a2k_cal_step(afe.mv_per_div), 0, 9)];
+	struct il_state *st = &s_il[CLAMP(a2k_cal_step(afe.mv_per_div), 0, 9)];
+	struct a2k_adc_b adc_cal;
+
+	scope_acq_adc_b(0, 0, afe.mv_per_div, &adc_cal);
 	int rc = fpga_fast_set(FPGA_FAST_CH1, true);   /* both ADCs on CH1: aw2 pairs are one channel */
 
 	rc = rc ?: capture(&trig, gen, &wp);
@@ -708,26 +803,22 @@ static int aw2_capture(struct scope_frame *f, atomic_val_t gen)
 		} else {
 			/* frame byte 0 sits (depth / 2 - 128 k) ring bytes after the oldest, the trigger at frame byte 128 */
 			const uint16_t first = (uint16_t)((oldest + depth / 2 - (FPGA_CAPTURE_DEPTH / 2) * pl.k) % depth);
-			const bool il_on = fpga_il_enabled() && st->valid;
-			struct aw2_stream as = { .depth = depth, .idx = first, .odd = INT32_MIN,
+			const struct a2k_adc_b cur = { adc_cal.g_q15, st->valid ? st->bal : adc_cal.add };
+			struct aw2_stream as = { .depth = depth, .idx = first, .odd = cur,
 						 .acc_on = pl.decim == 0 && pl.k > 1 && fpga_il_enabled() };
 
 			a2k_reduce_init(&as.red, f->s, sizeof(f->s), pl.k);
-			if (trig.minmax && il_on) {   /* B's offset from the last decim 0 record of this range; an extreme can come from either slice: half */
-				as.half = st->bal / 2;
-			}
-			if (as.acc_on && st->valid) {
-				as.odd = st->bal;
-			}
+			as.mm_on = trig.minmax && fpga_il_enabled();   /* B's offset: the last decim 0 record of this range, else the cal */
+			as.odd_on = as.acc_on;
 			rc = fpga_ring_stream(first, (size_t)FPGA_CAPTURE_DEPTH * pl.k, chunk, aw2_chunk, &as);
 			a2k_reduce_end(&as.red, A2K_ZERO_CODE);
 			if (rc == 0 && (trig.minmax || pl.k > 1)) {
 				minmax_order(f->s, sizeof(f->s));
 			}
 			if (rc == 0 && as.acc_on) {
-				il_acc_finish(&as.acc, st);
+				il_acc_finish(&as.acc, st, &adc_cal);
 			} else if (rc == 0 && pl.decim == 0 && fpga_il_enabled()) {   /* decim > 0 SAMPLE repeats slice A, the reference: nothing to correct */
-				il_balance_apply(f->s, sizeof(f->s), first, 1, st, 0);
+				il_balance_apply(f->s, sizeof(f->s), first, 1, st, &adc_cal);
 			}
 		}
 	}

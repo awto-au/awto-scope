@@ -72,3 +72,22 @@ void a2k_cal_apply(uint16_t gain, uint8_t *s, size_t n)
 		s[i] = (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
 	}
 }
+
+uint8_t a2k_adc_b_apply(const struct a2k_adc_b *t, uint8_t b)
+{
+	const int32_t q = 1 << A2K_ADC_FRAC;
+	const int32_t d = ((int32_t)b - ZERO) * q * (int32_t)t->g_q15;
+	const int32_t v = ZERO * q + (d + (d < 0 ? -0x4000 : 0x4000)) / 0x8000 + t->add + q / 2;
+	const int32_t r = v >> A2K_ADC_FRAC;
+
+	return (uint8_t)(r < 0 ? 0 : r > 255 ? 255 : r);
+}
+
+int32_t a2k_adc_b_balance(uint16_t g_q15, int64_t sum_a, uint32_t cnt_a, int64_t sum_b, uint32_t cnt_b)
+{
+	const int64_t q = 1 << A2K_ADC_FRAC;
+	const int64_t ma = sum_a * q / (int64_t)cnt_a - ZERO * q;
+	const int64_t mb = sum_b * q / (int64_t)cnt_b - ZERO * q;
+
+	return (int32_t)(ma - mb * g_q15 / 0x8000);
+}

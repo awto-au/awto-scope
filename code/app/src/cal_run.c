@@ -349,7 +349,7 @@ static int level_mv(unsigned int step)
 
 /* Zero word for one range: nominal word, measure, change by error / slope, confirm. A third capture only when the
  * confirm is still outside tolerance (the table slope was off): the slope is then taken from the two points. */
-static int zero_range(unsigned int ch, unsigned int step, float v0_uv, uint16_t *word, float *m_final)
+static int zero_range(unsigned int ch, unsigned int step, float v0_uv, uint16_t *word, float *m_final, float *mo_final)
 {
 	const float want = (float)A2K_ZERO_CODE + v0_uv / uv_per_code(step);
 	float cpw = 1.0f / WORDS_PER_CODE[step], m = 0, mprev = 0, err = 0;
@@ -387,6 +387,8 @@ static int zero_range(unsigned int ch, unsigned int step, float v0_uv, uint16_t 
 		return -ERANGE;
 	}
 	*word = w;
+	float mo = s_cap_odd;
+
 	for (int i = 1; i < ZERO_AVG_CAPS; i++) {   /* the trim carries the residual: average the drift */
 		float x;
 		int rc = cap(ch, &x);
@@ -395,14 +397,18 @@ static int zero_range(unsigned int ch, unsigned int step, float v0_uv, uint16_t 
 			return rc;
 		}
 		m += x;
+		mo += s_cap_odd;
 	}
 	*m_final = m / ZERO_AVG_CAPS;
+	*mo_final = mo / ZERO_AVG_CAPS;
 	return 0;
 }
 
 struct range_res {
 	uint16_t word;
 	float m0;        /* raw mean at the AWG's 0 with the final word */
+	float m0b;       /* the same for ADC B (odd ring bytes) */
+	float spanb;     /* ADC B's raw codes between +level and -level */
 	float span;      /* raw codes between +level and -level; 0 = no gain point */
 	float a;         /* raw gain: raw codes per nominal code */
 };
@@ -411,13 +417,17 @@ struct range_res {
 static int level_range(unsigned int ch, unsigned int step, struct range_res *r)
 {
 	const int lv = level_mv(step);
-	float tp, tn, eq, mp, mn;
-	int rc = awg_dc(lv, &tp, &eq) ?: cap(ch, &mp) ?: awg_dc(-lv, &tn, &eq) ?: cap(ch, &mn);
+	float tp, tn, eq, mp, mn, mpb, mnb;
+	int rc = awg_dc(lv, &tp, &eq) ?: cap(ch, &mp);
 
+	mpb = s_cap_odd;
+	rc = rc ?: awg_dc(-lv, &tn, &eq) ?: cap(ch, &mn);
+	mnb = s_cap_odd;
 	if (rc) {
 		return rc;
 	}
 	r->span = mp - mn;
+	r->spanb = mpb - mnb;
 	r->a = r->span / ((tp - tn) / uv_per_code(step));
 	LOG_INF("cal: CH%u %u mV: levels +-%d mV span %d/1000 code raw gain %d/1000", ch + 1, scope_vdiv_mv(step), lv,
 		MILLI(r->span), MILLI(r->a));
@@ -427,7 +437,7 @@ static int level_range(unsigned int ch, unsigned int step, struct range_res *r)
 static int stage_scope(unsigned int ch, struct persist_cal_scope *sc)
 {
 	struct range_res rr[NSTEP] = { 0 };
-	float wsum[2] = { 0, 0 }, asum[2] = { 0, 0 }, v0, eq;
+	float wsum[2] = { 0, 0 }, asum[2] = { 0, 0 }, bsum[2] = { 0, 0 }, v0, eq;
 	int rc = awg_dc(0, &v0, &eq);
 
 	for (int step = NSTEP - 1; rc == 0 && step >= 0; step--) {
@@ -435,7 +445,7 @@ static int stage_scope(unsigned int ch, struct persist_cal_scope *sc)
 
 		msg("CH%u %u mV", ch + 1, scope_vdiv_mv(s));
 		scope_ch_set_vdiv(ch, s);
-		rc = zero_range(ch, s, v0, &rr[s].word, &rr[s].m0);
+		rc = zero_range(ch, s, v0, &rr[s].word, &rr[s].m0, &rr[s].m0b);
 		if (rc == 0 && scope_vdiv_mv(s) >= NOISY_MV && (float)level_mv(s) * 25.0f / (float)scope_vdiv_mv(s) >= (float)GAIN_MIN_CODES) {
 			float tr;
 
@@ -445,6 +455,7 @@ static int stage_scope(unsigned int ch, struct persist_cal_scope *sc)
 
 				wsum[g] += rr[s].span * rr[s].span;
 				asum[g] += rr[s].span * rr[s].span * rr[s].a;
+				bsum[g] += rr[s].span * rr[s].span * (rr[s].spanb > 0.0f ? rr[s].span / rr[s].spanb : 1.0f);
 			}
 		}
 	}
@@ -466,6 +477,14 @@ static int stage_scope(unsigned int ch, struct persist_cal_scope *sc)
 		sc->dac[ch][s] = rr[s].word;
 		sc->gain_q15[ch][s] = (uint16_t)CLAMP(lroundf(gain * 32768.0f), 0x4000, 0xFFFF);
 		sc->offset[ch][s] = (int16_t)CLAMP(lroundf(res * A2K_METER_ZERO_Q), INT16_MIN, INT16_MAX);
+		/* ADC B onto A (#340): gain = A span / B span, weighted like A's; add = what moves B's mean at 0 V onto A's */
+		const float gb = bsum[g] / wsum[g];
+
+		sc->b_gain_q15[ch][s] = (uint16_t)CLAMP(lroundf(gb * 32768.0f), 0x4000, 0xFFFF);
+		sc->b_add[ch][s] = (int16_t)CLAMP(lroundf((rr[s].m0 - (float)A2K_ZERO_CODE - gb * (rr[s].m0b - (float)A2K_ZERO_CODE)) *
+							A2K_METER_ZERO_Q), INT16_MIN, INT16_MAX);
+		LOG_INF("cal: CH%u %u mV: adc B on A gain %d/1000 add %d/16 code (B 0 V mean %d/1000, A %d/1000)", ch + 1, scope_vdiv_mv(s), MILLI(gb),
+			sc->b_add[ch][s], MILLI(rr[s].m0b), MILLI(rr[s].m0));
 		LOG_INF("cal: CH%u %u mV: word %04x gain q15 %u (raw %d/1000) zero %d/16 code", ch + 1, scope_vdiv_mv(s),
 			sc->dac[ch][s], sc->gain_q15[ch][s], MILLI(a), sc->offset[ch][s]);
 	}
@@ -494,6 +513,7 @@ struct vrow {
 	int32_t worst_mv;       /* AWG level of the worst point */
 	int32_t span_mcode;     /* tested span, milli-codes */
 	int32_t lim_inl_mcode, lim_off_mcode, lim_gain_ppm, se_mcode;
+	int32_t ab_mcode;       /* max |ADC B trimmed - ADC A| over the points, milli-codes (#340) */
 	bool gain_checked, pass;
 };
 static struct vrow s_v[2][NSTEP];
@@ -556,7 +576,7 @@ static int verify_range(unsigned int ch, unsigned int step)
 	const int lv = level_mv(step);
 	const float upc = uv_per_code(step);
 	struct fit f = { 0 };
-	float tru[VER_POINTS], rd[VER_POINTS], m, tr, eq, a, b, inl = 0, se_max = 0;
+	float tru[VER_POINTS], rd[VER_POINTS], m, tr, eq, a, b, inl = 0, se_max = 0, ab_max = 0;
 	struct vrow *v = &s_v[ch][step];
 	int worst = 0;
 
@@ -568,6 +588,12 @@ static int verify_range(unsigned int ch, unsigned int step)
 		rc = awg_dc(lv * (i - VER_POINTS / 2) / (VER_POINTS / 2), &tr, &eq);
 		rc = rc ?: cap(ch, &m);
 		rc = rc == -ERANGE ? 0 : rc;   /* a clipped point still reads: it shows as INL */
+		const float gb = (float)c->b_gain_q15[ch][step] / 32768.0f;
+
+		if (rc == 0 && gb > 0.0f) {
+			ab_max = MAX(ab_max, fabsf((float)A2K_ZERO_CODE + gb * (s_cap_odd - (float)A2K_ZERO_CODE) +
+						   (float)c->b_add[ch][step] / A2K_METER_ZERO_Q - m));
+		}
 		tru[i] = tr;
 		se_max = MAX(se_max, s_cap_se);
 		rd[i] = reading_uv(c, ch, step, m);
@@ -585,6 +611,7 @@ static int verify_range(unsigned int ch, unsigned int step)
 		}
 	}
 	v->mv = scope_vdiv_mv(step);
+	v->ab_mcode = MILLI(ab_max);
 	v->gain_ppm = (int32_t)lroundf((a - 1.0f) * 1e6f);
 	v->off_mcode = MILLI((rd[VER_POINTS / 2] - tru[VER_POINTS / 2]) / upc);   /* the point at the AWG's 0: what the cal trimmed */
 	v->inl_mcode = MILLI(inl / upc);
@@ -608,8 +635,8 @@ static int verify_range(unsigned int ch, unsigned int step)
 	v->lim_gain_ppm = LIM_GAIN_PPM + (int32_t)(3.0e6f * 1.414f * se_max / MAX(fabsf(tru[VER_POINTS - 1] - tru[0]) / upc, 1.0f));
 	v->pass = v->inl_mcode <= v->lim_inl_mcode && labs(v->off_mcode) <= v->lim_off_mcode &&
 		  (!v->gain_checked || labs(v->gain_ppm) <= v->lim_gain_ppm);
-	LOG_INF("cal: verify CH%u %u mV: gain %d ppm off %d mcode inl %d mcode (limit %d) span %d mcode: %s", ch + 1, v->mv,
-		v->gain_ppm, v->off_mcode, v->inl_mcode, v->lim_inl_mcode, v->span_mcode, v->pass ? "PASS" : "FAIL");
+	LOG_INF("cal: verify CH%u %u mV: gain %d ppm off %d mcode inl %d mcode (limit %d) span %d mcode, A-B %d mcode: %s", ch + 1, v->mv,
+		v->gain_ppm, v->off_mcode, v->inl_mcode, v->lim_inl_mcode, v->span_mcode, v->ab_mcode, v->pass ? "PASS" : "FAIL");
 	return 0;
 }
 
