@@ -19,12 +19,14 @@
 #define FPGA_DECIM_DIGITAL  BIT(5)    /* image version >= 4: ring holds run-length words of the Schmitt bits (level +- hyst), decim must be 0 */
 #define FPGA_DECIM_MINMAX   BIT(4)    /* ring holds (min, max) per window of 2^n clocks instead of subsampled A */
 #define FPGA_REG_POSTDLY    0x1C18u   /* samples captured after the trigger, 2 bytes LE from image version 5 (1 before) */
+#define FPGA_REG_PRE        0x1C1Au   /* ring bytes written before a trigger counts, 2 bytes LE [12:0], bit 15 enables; 0 = whole ring (image version >= 6) */
+#define FPGA_PRE_EN         BIT(15)
 #define FPGA_REG_FORCE      0x1C08u   /* bit0: forced trigger, fires once the ring is full (EFB image) */
 #define FPGA_REG_AWG_CTRL   0x1E20u   /* [0] run, [2:1] wave, [3] pin 60 level (EFB image) */
 #define FPGA_REG_AWG_FREQ   0x1E24u   /* 4 bytes LE, f = word * 125 MHz / 2^32 */
 #define FPGA_REG_AWG_AMP    0x1E28u   /* 2 bytes LE, stock REG1c scale; bits [14:11] used: gain = word / 0x8000, max 15/16 */
 #define FPGA_REG_AWG_OFF    0x1E2Au   /* 2 bytes LE, stock REG1e scale: 0x7FFF = 0 V; bits [15:4] used */
-#define FPGA_REG_VER        0x1F08u   /* image version byte: 2 = MINMAX decimation, 3 = no on-chip interleave cal, config regs write-only, 4 = digital mode, 5 = ring 6144 B, 13-bit wp_trig / post */
+#define FPGA_REG_VER        0x1F08u   /* image version byte: 2 = MINMAX decimation, 3 = no on-chip interleave cal, config regs write-only, 4 = digital mode, 5 = ring 6144 B, 13-bit wp_trig / post, 6 = pre-trigger fill register */
 #define FPGA_REG_PWM1       0x1D10u   /* CH1 offset PWM word, 2 bytes LE, pad 3; CH2 at +2, pad 2 */
 #define FPGA_REG_FAST       0x1D20u   /* bit0 FAST CH1, bit1 FAST CH2, bit2 drive the CH2 offset pad (EFB image) */
 #define FPGA_FAST_CH1       BIT(0)
@@ -59,6 +61,7 @@ struct fpga_trigger {
 	uint8_t level;
 	uint8_t hyst;
 	uint16_t post;   /* < ring depth - 2; the ring holds depth - post - 2 samples before the trigger */
+	uint16_t pre;    /* ring bytes written before the trigger before an edge counts (the frame reads this far back); 0 = fill the ring; needs fpga_has_pre() */
 	uint8_t decim;   /* log2; 0 = 250 MSa/s */
 	bool    force;   /* trigger without an edge once the ring has filled (EFB image only) */
 	bool    minmax;  /* decim >= 1: (min, max) pairs; needs fpga_has_minmax() */
@@ -73,6 +76,10 @@ void             fpga_set_efb_framing(bool efb);
 bool             fpga_has_minmax(void);
 /* Loaded image implements FPGA_DECIM_DIGITAL (version >= 4). */
 bool             fpga_has_digital(void);
+/* Loaded image implements FPGA_REG_PRE (version >= 6). */
+bool             fpga_has_pre(void);
+/* Write FPGA_REG_PRE from t->pre (no-op before version 6). */
+int              fpga_write_pre(const struct fpga_trigger *t);
 /* Ring depth of the loaded image: FPGA_RING_DEPTH from version 5, else FPGA_CAPTURE_DEPTH. */
 uint16_t         fpga_ring_depth(void);
 /* Digital mode requested by the user (shell `fpga dig on|off`); the scope backend follows it when the image has it. */

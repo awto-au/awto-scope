@@ -5,9 +5,10 @@
 - Ring: depth/2 x 16 bits in one EBR, byte write enables; readback is per sample (byte).
   split_mem (Diamond build): depth/4 words of 4 samples; words [0, 1024) in 4 byte-lane EBRs (1024 x 8),
   the rest in 2 EBRs of 512 x 16 (one pair each); depth 6144 = 4096 + 2048 B, 6 EBR, any depth/4 <= 1536.
-  A pair memory is written whole: a lone last sample (post + trigger lane odd) also overwrites the oldest slot there,
-  so ring byte 0 (oldest) is not reliable in that case; consumers skip it.
+  A pair memory has no byte enables: a lone last sample (post + trigger lane odd) is merged with the read-back word
+  (rmw), so ring byte 0 (oldest) keeps its value.
   Ring address = sample index (linear), the write pointer wraps at depth/2 pairs.
+- Pre-fill (fill_len, fill_len_en): a trigger counts once fill_len - post + 2 bytes were written; off = whole ring.
 - Trigger: both samples compared per clock, first crossing wins. Data is delayed to line up
   with the trigger pipeline, so wp_trig names the first sample past the threshold.
 - Contract (firmware scope_acq.c): wp_trig = trigger sample index; post_delay + 1 samples
@@ -34,7 +35,7 @@ EDGE_RISING, EDGE_FALLING, EDGE_ANY = 0, 1, 2
 
 
 class ScopeCapture(Elaboratable):
-    LATENCY = 3   # input pair -> ring write (2 compare stages + Schmitt/edge stage)
+    LATENCY = 4   # input pair -> ring write (2 compare stages, Schmitt state stage, edge stage); arm is delayed to match
 
     def __init__(self, depth=256, sw=8, rd_domain="sync", split_mem=False, wr_domain="bus", pbits=16):
         # split_mem: 4 byte-lane memories written one 4-sample word per wr_domain clock (half the
@@ -65,6 +66,8 @@ class ScopeCapture(Elaboratable):
         self.pbits = pbits
         self.dig        = Signal()         # digital mode (run-length words in the ring), set while idle
         self.force      = Signal()         # level: trigger on the next pair once the ring has filled (auto/forced)
+        self.fill_len   = Signal(pbits)    # fill_len_en: pre-trigger bytes + post before a trigger counts (default: depth - 2, whole ring)
+        self.fill_len_en = Signal()
         # status registers
         self.armed      = Signal()
         self.triggered  = Signal()
@@ -97,7 +100,6 @@ class ScopeCapture(Elaboratable):
             rd_sel = Signal(2); rd_b = Signal()
             m.d[self.rd_domain] += [rd_sel.eq(self.rd_addr[:2]), rd_b.eq(self.rd_addr >= 4 * wa if wb else 0)]
             m.d.comb += [r.addr.eq(self.rd_addr[2:2 + abits]) for r in rports]
-            m.d.comb += [r.addr.eq(self.rd_addr[2:2 + bbits]) for r in brports]
             with m.Switch(rd_sel):
                 for i in range(4):
                     with m.Case(i):
@@ -113,6 +115,10 @@ class ScopeCapture(Elaboratable):
             m.d.comb += [rdp.addr.eq(self.rd_addr[1:]),
                          self.rd_data.eq(Mux(rd_hi, rdp.data[sw:], rdp.data[:sw]))]
 
+        # arm lags by the extra pipeline stage: input sample -> ring index stays as it was at 3 stages
+        arm_q = Signal()
+        m.d.sync += arm_q.eq(self.arm)
+
         # ── trigger pipeline ───────────────────────────────────────────────
         # thresholds: registered twice (they change only on a config write), saturated to
         # sw bits so the per-sample compares are plain sw-bit unsigned
@@ -123,7 +129,7 @@ class ScopeCapture(Elaboratable):
                      lo.eq(Mux(lo_r[-1], 0, lo_r[:sw]))]
         # stage 1: compare per nibble (a full 8-bit compare + routing misses 8 ns)
         h = sw // 2
-        a0 = Signal(sw); b0 = Signal(sw); v0 = Signal()
+        a0 = Signal(sw, reset_less=True); b0 = Signal(sw, reset_less=True); v0 = Signal()
         m.d.sync += [a0.eq(self.a), b0.eq(self.b), v0.eq(self.stb)]
         def nib(x, name):
             gt, eq, ge, lt, le = (Signal(name=f"{name}_{n}") for n in ("gt", "eq", "ge", "lt", "le"))
@@ -134,37 +140,45 @@ class ScopeCapture(Elaboratable):
             return gt | (eq & ge), lt | (eql & le)
         a_hi, a_lo = nib(self.a, "a"); b_hi, b_lo = nib(self.b, "b")
         # stage 1b: combine the nibbles
-        a1 = Signal(sw); b1 = Signal(sw); v1 = Signal()
+        a1 = Signal(sw, reset_less=True); b1 = Signal(sw, reset_less=True); v1 = Signal()
         ah = Signal(); al = Signal(); bh = Signal(); bl = Signal()
         m.d.sync += [a1.eq(a0), b1.eq(b0), v1.eq(v0),
                      ah.eq(a_hi), al.eq(a_lo), bh.eq(b_hi), bl.eq(b_lo)]
-        # stage 2: Schmitt state through a then b; edge per sample
+        # stage 2: Schmitt state through a then b (the only loop: sch)
         sch = Signal()
         s0 = Mux(ah, 1, Mux(al, 0, sch))
         s1 = Mux(bh, 1, Mux(bl, 0, s0))
-        a2 = Signal(sw); b2 = Signal(sw); v2 = Signal(); ev0 = Signal(); fire = Signal()
+        a1b = Signal(sw, reset_less=True); b1b = Signal(sw, reset_less=True); v1b = Signal(); s0r = Signal(); s1r = Signal(); spr = Signal()
+        m.d.sync += [a1b.eq(a1), b1b.eq(b1), v1b.eq(v1), s0r.eq(s0), s1r.eq(s1), spr.eq(sch)]
+        with m.If(v1):
+            m.d.sync += sch.eq(s1)
+        # stage 3: edge per sample from the registered states
+        a2 = Signal(sw, reset_less=True); b2 = Signal(sw, reset_less=True); v2 = Signal(); ev0 = Signal(); fire = Signal()
         e0 = Signal(); e1 = Signal()
         with m.Switch(self.trig_edge):
             with m.Case(EDGE_RISING):
-                m.d.comb += [e0.eq(s0 & ~sch), e1.eq(s1 & ~s0)]
+                m.d.comb += [e0.eq(s0r & ~spr), e1.eq(s1r & ~s0r)]
             with m.Case(EDGE_FALLING):
-                m.d.comb += [e0.eq(~s0 & sch), e1.eq(~s1 & s0)]
+                m.d.comb += [e0.eq(~s0r & spr), e1.eq(~s1r & s0r)]
             with m.Default():
-                m.d.comb += [e0.eq(s0 ^ sch), e1.eq(s1 ^ s0)]
-        m.d.sync += [a2.eq(a1), b2.eq(b1), v2.eq(v1), ev0.eq(0), fire.eq(0)]
-        with m.If(v1):
-            m.d.sync += [sch.eq(s1), ev0.eq(e0 | self.force), fire.eq(e0 | e1 | self.force)]   # fire: edge on a or b, or forced
+                m.d.comb += [e0.eq(s0r ^ spr), e1.eq(s1r ^ s0r)]
+        m.d.sync += [a2.eq(a1b), b2.eq(b1b), v2.eq(v1b), ev0.eq(0), fire.eq(0)]
+        with m.If(v1b):
+            m.d.sync += [ev0.eq(e0 | self.force), fire.eq(e0 | e1 | self.force)]   # fire: edge on a or b, or forced
 
-        # digital mode: run-length encode the symbol (s0, s1) per clock; the emitted word replaces the sample pair
+        # digital mode: run-length encode the symbol (s0, s1) per clock; the emitted word replaces the sample pair.
+        # One stage behind the raw path (registered symbol and edge flag), so the run logic stays short.
+        v1d = Signal(); s0d = Signal(); s1d = Signal(); te = Signal()
+        m.d.sync += [v1d.eq(v1b), s0d.eq(s0r), s1d.eq(s1r), te.eq(e0 | e1 | self.force)]
         cur = Signal(2); cnt = Signal(14); full = Signal(); vrun = Signal(); tmark = Signal()
-        te = Signal(); chg = Signal(); emit = Signal()
-        m.d.comb += [te.eq(e0 | e1 | self.force), chg.eq((Cat(s0, s1) != cur) | full | te)]
-        m.d.comb += emit.eq(v1 & chg & vrun)
-        with m.If(self.arm):
+        chg = Signal(); emit = Signal()
+        m.d.comb += chg.eq((Cat(s0d, s1d) != cur) | full | te)
+        m.d.comb += emit.eq(v1d & chg & vrun)
+        with m.If(arm_q):
             m.d.sync += [vrun.eq(0), full.eq(0), tmark.eq(0)]
-        with m.Elif(v1):
+        with m.Elif(v1d):
             with m.If(chg | ~vrun):
-                m.d.sync += [cur.eq(Cat(s0, s1)), cnt.eq(0), full.eq(0), tmark.eq(te), vrun.eq(1)]
+                m.d.sync += [cur.eq(Cat(s0d, s1d)), cnt.eq(0), full.eq(0), tmark.eq(te), vrun.eq(1)]
             with m.Else():
                 m.d.sync += [cnt.eq(cnt + 1), full.eq(cnt == 0x3FFE)]
         with m.If(self.dig):
@@ -179,34 +193,52 @@ class ScopeCapture(Elaboratable):
             # stage pairs into a 32-bit word (lane = 2*(pair&1) + slice); commit on the odd pair,
             # or flush a lone even pair once frozen. Committed word/enables hold for 2 sync clocks
             # = one wr_domain period (same-PLL clocks), so each commit is sampled exactly once.
-            wd = Signal(32); he = Signal(4); wadr = Signal(pw - 1)
-            cw = Signal(32); cadr = Signal(pw - 1); cen = Signal(4); hc = Signal(2)
+            wd = Signal(32, reset_less=True); he = Signal(4); wadr = Signal(pw - 1, reset_less=True)
+            cw = Signal(32, reset_less=True); cadr = Signal(pw - 1, reset_less=True); cen = Signal(4); hc = Signal(2)
             odd_done = Signal(); wr_ev = Signal()
             m.d.comb += wr_ev.eq(v2 & (en_a | en_b))
             m.d.sync += odd_done.eq(wr_ev & wr[0])
+            # A pair memory has no byte enables (LSE does not infer them): a word with one lane of a pair missing (the lone
+            # last sample) is read back and merged into the write data, else the stale lane clobbers the oldest ring byte.
+            rmw = Signal(2); ovr = Signal()
+            m.d.comb += ovr.eq((rmw != 0) | (hc != 0))
+            m.d.comb += [r.addr.eq(Mux(ovr, cadr[:bbits], self.rd_addr[2:2 + bbits])) for r in brports]
+            hany = Signal()       # he != 0, one cycle late (the flush waits 2 cycles for hc, so a stale 1 is harmless)
+            m.d.sync += hany.eq(he != 0)
+            lone = Signal()       # the word being staged holds a lone sample in a pair memory (set with the last pair, cleared by the merge)
+            m.d.sync += lone.eq(lone | (wr_ev & ~en_b & (wr >= 2 * wa if wb else 0)))
+            defer = lone
             with m.If(wr_ev):
                 m.d.sync += wadr.eq(wr[1:])
                 with m.If(wr[0]):
                     m.d.sync += [wd[16:24].eq(a2), wd[24:32].eq(b2), he[2].eq(en_a), he[3].eq(en_b)]
                 with m.Else():
                     m.d.sync += [wd[0:8].eq(a2), wd[8:16].eq(b2), he[0].eq(en_a), he[1].eq(en_b)]
-            with m.If(odd_done):
+            with m.If(odd_done & ~defer):
                 # a new even pair may land on this edge: keep its enables
                 m.d.sync += [cw.eq(wd), cadr.eq(wadr), cen.eq(he), hc.eq(2), he[2:].eq(0),
                              he[:2].eq(Mux(wr_ev, Cat(en_a, en_b), 0))]
-            with m.Elif(self.frozen & (he != 0) & (hc == 0)):   # wait out the previous commit
-                m.d.sync += [cw.eq(wd), cadr.eq(wadr), cen.eq(he), he.eq(0), hc.eq(2)]
+            with m.Elif(rmw != 0):
+                m.d.sync += rmw.eq(rmw - 1)
+                with m.If(rmw == 1):   # the old word is on the read port, held through the write
+                    m.d.sync += [cw.eq(wd), cen.eq(he), he.eq(0), hc.eq(2), lone.eq(0)]
+            with m.Elif(self.frozen & hany & (hc == 0)):   # wait out the previous commit
+                with m.If(defer):
+                    m.d.sync += [rmw.eq(3), cadr.eq(wadr)]
+                with m.Else():
+                    m.d.sync += [cw.eq(wd), cadr.eq(wadr), cen.eq(he), he.eq(0), hc.eq(2)]
             with m.Elif(hc != 0):
                 m.d.sync += hc.eq(hc - 1)
-            with m.If(self.arm):
-                m.d.sync += [he.eq(0), hc.eq(0)]
+            with m.If(arm_q):
+                m.d.sync += [he.eq(0), hc.eq(0), rmw.eq(0), lone.eq(0)]
             in_b = Signal()
             m.d.comb += in_b.eq(cadr >= wa if wb else 0)
             for i, wp_ in enumerate(wports):
                 m.d.comb += [wp_.addr.eq(cadr[:abits]), wp_.data.eq(cw[8 * i:8 * i + 8]),
                              wp_.en.eq(cen[i] & (hc != 0) & ~in_b)]
             for j, wp_ in enumerate(bwports):
-                m.d.comb += [wp_.addr.eq(cadr[:bbits]), wp_.data.eq(cw[16 * j:16 * j + 16]),
+                m.d.comb += [wp_.addr.eq(cadr[:bbits]),
+                             wp_.data.eq(Cat(cw[16 * j:16 * j + 8], Mux(cen[2 * j + 1], cw[16 * j + 8:16 * j + 16], brports[j].data[8:16]))),
                              wp_.en.eq((hc != 0) & in_b & (cen[2 * j] | cen[2 * j + 1]))]
         else:
             m.d.comb += [wrp.addr.eq(wr), wrp.data.eq(Cat(a2, b2)),
@@ -222,6 +254,8 @@ class ScopeCapture(Elaboratable):
             m.d.sync += [wr.eq(Mux(wlast, 0, wr + 1)), wlast.eq(wr == half - 2)]
         post_r = Signal(self.pbits)          # post_delay comes from the bus clock: one register before any logic
         m.d.sync += [fill_ok.eq(fp_ok), post_r.eq(self.post_delay)]
+        fp0 = Signal(self.pbits - 1, reset_less=True)   # static config, written long before arm
+        m.d.sync += fp0.eq(Mux(self.fill_len_en, self.fill_len[1:], half - 1))
         # Pairs after the trigger pair: n = (post >> 1) + cin, cin = post[0] for a trigger on a, 1 on b; `left` counts from
         # post >> 1, `last` flags the final pair. An odd (post[0] ^ k) writes only a in the last pair.
         p2 = post_r[1:]
@@ -233,23 +267,31 @@ class ScopeCapture(Elaboratable):
         post_zero = Signal()
         m.d.sync += post_zero.eq(post_r == 0)
         left = Signal(self.pbits - 1); last = Signal(); odd = Signal(); cin = Signal()
+        zl = Signal()        # left < 16 one cycle ago (left only falls): the end compare needs 4 bits
+        m.d.sync += zl.eq(left[4:] == 0)
+
+        # fp counts one pair late (own enable flop: v2 fans out widely), only more conservative
+        fp_en = Signal()
+        m.d.sync += fp_en.eq(v2 & self.armed)
+        with m.If(arm_q & self.frozen):
+            m.d.sync += [fp.eq(fp0), fp_ok.eq(0), fill_ok.eq(0)]   # fill_ok must not outlive the old fill
+        with m.Elif(fp_en & ~fp_ok):
+            m.d.sync += [fp.eq(fp - 1), fp_ok.eq((fp << 1) <= post_r)]
 
         with m.FSM():
             with m.State("IDLE"):
                 m.d.comb += self.frozen.eq(1)
-                with m.If(self.arm):
-                    m.d.sync += [wr.eq(0), wlast.eq(0), fp.eq(half - 1), fp_ok.eq(0), fill_ok.eq(0)]   # fill_ok must not outlive the old fill
+                with m.If(arm_q):
+                    m.d.sync += [wr.eq(0), wlast.eq(0)]
                     m.next = "ARMED"
             with m.State("ARMED"):
                 m.d.comb += [self.armed.eq(1), en_a.eq(1), en_b.eq(1)]
                 with m.If(v2):
                     advance()
-                    with m.If(~fp_ok):
-                        m.d.sync += [fp.eq(fp - 1), fp_ok.eq((fp << 1) <= post_r)]
                     with m.If(fire & fill_ok):
                         # trigger at a (k=0) or b (k=1); k=0 already wrote 1 post sample (b)
                         m.d.sync += [self.wp_trig.eq(Cat(~ev0, wr)),
-                                     left.eq(p2), cin.eq(Mux(ev0, post_r[0], 1)),
+                                     left.eq(p2), zl.eq(p2[4:] == 0), cin.eq(Mux(ev0, post_r[0], 1)),
                                      last.eq(Mux(ev0, nlast[0], nlast[1])),
                                      odd.eq(Mux(ev0, nodd[0], nodd[1]))]
                         with m.If(ev0 & post_zero):
@@ -261,13 +303,13 @@ class ScopeCapture(Elaboratable):
                              en_a.eq(1), en_b.eq(~(last & odd))]
                 with m.If(v2):
                     advance()
-                    m.d.sync += [left.eq(left - 1), last.eq(left == 2 - cin)]
+                    m.d.sync += [left.eq(left - 1), last.eq(zl & (left[:4] == 2 - cin))]
                     with m.If(last):
                         m.next = "FROZEN"
             with m.State("FROZEN"):
                 m.d.comb += [self.triggered.eq(1), self.frozen.eq(1)]
-                with m.If(self.arm):
-                    m.d.sync += [wr.eq(0), wlast.eq(0), fp.eq(half - 1), fp_ok.eq(0), fill_ok.eq(0)]   # fill_ok must not outlive the old fill
+                with m.If(arm_q):
+                    m.d.sync += [wr.eq(0), wlast.eq(0)]
                     m.next = "ARMED"
         return m
 

@@ -55,6 +55,19 @@ bool fpga_has_digital(void)
 	return s_status.ok && s_ver >= 4;
 }
 
+bool fpga_has_pre(void)
+{
+	return s_status.ok && s_ver >= 6;
+}
+
+int fpga_write_pre(const struct fpga_trigger *t)
+{
+	const uint16_t w = t->pre ? (uint16_t)(MIN(t->pre, FPGA_RING_DEPTH) | FPGA_PRE_EN) : 0;
+	const uint8_t b[2] = { w, w >> 8 };
+
+	return fpga_has_pre() ? fpga_write(FPGA_REG_PRE, b, sizeof(b)) : 0;
+}
+
 uint16_t fpga_ring_depth(void)
 {
 	return s_status.ok && s_ver >= 5 ? FPGA_RING_DEPTH : FPGA_CAPTURE_DEPTH;
@@ -147,6 +160,7 @@ int fpga_capture(const struct fpga_trigger *trig, uint16_t *wp_trig)
 	rc = rc ?: fpga_write(FPGA_REG_TEDGE, tcfg, sizeof(tcfg));
 	rc = rc ?: fpga_write(FPGA_REG_DECIM, &decim, 1);
 	rc = rc ?: fpga_write(FPGA_REG_POSTDLY, post, pn);
+	rc = rc ?: fpga_write_pre(trig);
 	rc = rc ?: fpga_write(FPGA_REG_CTRL, &arm, 1);
 	for (int i = 0; rc == 0 && (i < CAPTURE_POLLS || k_uptime_get() < end); i++) {
 		rc = fpga_read(FPGA_REG_STATUS, &st, 1);

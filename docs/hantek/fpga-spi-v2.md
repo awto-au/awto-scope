@@ -238,3 +238,28 @@ chip-ID, pin-status and the JTAG hooks; none of it is in `aw2_gateware` yet.
   - Even/odd offset balance: decimation 0 with k > 1 corrects odd ring bytes with the last balance of the range (record statistics updated per chunk); k = 1 as before.
 - Whole-ring read at 24 MHz SCK (`fpga ring`, 24 pages of 256 B, 20 passes, 2026-12-18): 6.9 ms per pass (288 us per page; wire time of 6144 B alone is 2.05 ms).
 - Bench: `fpga/hantek/scripts/ring_bench.py` (V07 vs aw2 frames, trigger position, digital mode).
+
+## aw2 evolution, step 5: timing margin, pre-trigger fill register, oldest byte (awto-2000#327, image version 6)
+
+- Version 6 = additive register `0x1C1A` (2 bytes LE): ring bytes written before a trigger counts, **including post** (`fill = pre + post`).
+  - [12:0] value, bit 15 = enable; disabled (reset default) = whole ring, as version 5. Written before arm like the other config registers.
+  - Hold-off counter starts at `fill >> 1` pairs instead of `(depth - 2) / 2`; the compare against post is unchanged, so `fill = depth - 2` equals the old behaviour.
+  - Guarantee: at least `fill - post + 2` ring bytes precede the trigger sample (>= pre + 2 for `fill = pre + post`). Older ring bytes are the previous capture's.
+  - Raw and digital share the counter (digital counts words as 2 bytes each). Firmware (`scope_acq.c`, `fpga_write_pre`): raw `pre = 128 k` ring bytes (the frame reads 128 frame bytes back); digital `pre = 2 x SCOPE_ACQ_DIG_PRE_WORDS`, the backward pass stops at the last valid word.
+  - Sim: `--ring-sim` captures with an early edge inside the fill (must not trigger) and checks every byte from `depth - post - 2 - pre` on; digital with pre 64.
+- Oldest byte (ring byte 0): root cause = the pair memories are written whole; a record that ends on a lone `a` sample left the `b` half of the word to the staging register (stale, 4 samples old), which overwrote the oldest ring byte. `--ring-sim` with the old RTL: byte 0 wrong for oldest in the upper 2 KB (2 of 7 cases).
+  Fix: the lone word is read back (read port steered to the write address for the merge and the write) and its `b` lane is written from the read data. Byte 0 is now compared in `--ring-sim`, digital includes the oldest word.
+  The merge runs after `frozen` rises (about 6 bus clocks); the CPU's first ring read follows a status read and a header, far later.
+- Fire path: Schmitt state (`sch` loop) and the edge / `force` / digital-run logic are separate stages (`LATENCY` 4, one more data stage); `arm` is delayed one clock so wp_trig for a given input is unchanged (`scope_capture.py` and `--ring-sim` compare absolute wp_trig).
+  Other cuts for the same closure: end-of-post compare on 4 bits plus a registered `left < 16` flag, fill counter with its own enable flop (one pair late, only more conservative), AFE step pulse registered, DDS accumulator as 2 x 16 bit with a registered carry (high half one clock late),
+  data registers reset-less (reset fan-out was in the enable path of the staging registers), sine table as `pmi_rom` with the EBR output register (`rom_pmi`, Diamond build only; the Amaranth sims keep the behavioural table, iverilog `sim/tb.v` runs the PMI instance against a model and checks the sine span).
+  The 5.2 ns EBR clock-to-out without the output register left 0.1-0.6 ns violations on the sine table in 2 of 3 cost tables.
+- Diamond 3.14, LCMXO2-1200HC (measured 2026-12-21): `--par-cost 1` to `9` all meet clkos 125 MHz except the ENCB ODDR min-pulse item; LUT4 1086 / 1280, FF 1026, slices 612 / 640 (95.6 %), EBR 7 / 7, clkos2 64-73 MHz.
+  - Step 4 image: only cost 1 met 125 MHz (611 slices). Build recipe: any cost table; `diamond_summary.py` on each out dir.
+  - Closure took the cuts above in turn: with the fire-path split alone, cost 1 met and 3 / 5 / 7 failed on the sine table, AFE step, DDS and decimator paths (0.1-0.6 ns each, different per cost table).
+- Bench (2026-12-21, `scripts/prefill_bench.py`, AWG square on CH1, versions 5 and 6 on the same unit):
+  - Raw trigger position at 1 ms/div, 100 us/div and 10 ms/div: rising edge at frame byte 128 in the frames where the edge is a clean pair; the same +10 byte alternation as version 5 (crude edge finder, not a regression).
+  - Digital first frame after `fpga dig on`: 1 kHz 0.24 s (version 5: 0.47 s), 100 Hz 0.23 s (0.47 s), 10 kHz 0.24 s (0.23 s). The frame fetch itself takes 0.23 s, so the floor is 0.23 s.
+    A flat stretch is cut into 16384-clock words (131 us), so the version 5 fill of 3072 words took at most 0.4 s, not the 1.5 s estimated from edges only.
+  - Known digital columns at 1 ms/div: 192 / 256 in both versions (32 post words reach 4 periods right of the trigger at 1 kHz); not changed by the fill register.
+- `0x1F08` version = 6.

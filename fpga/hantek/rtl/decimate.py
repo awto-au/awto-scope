@@ -48,7 +48,7 @@ class Decimate(Elaboratable):
 
         # stage 0: window counter. `keep` = this clock opens a window (registered).
         cnt = Signal(self.CW); keep = Signal(init=1)
-        a0 = Signal(sw); b0 = Signal(sw); f0 = Signal(); v0 = Signal()
+        a0 = Signal(sw, reset_less=True); b0 = Signal(sw, reset_less=True); f0 = Signal(); v0 = Signal()
         m.d.sync += [a0.eq(self.a), b0.eq(self.b), f0.eq(keep), v0.eq(self.stb)]
         with m.If(bypass):
             m.d.sync += [cnt.eq(0), keep.eq(1)]
@@ -59,11 +59,11 @@ class Decimate(Elaboratable):
                 m.d.sync += [cnt.eq(cnt - 1), keep.eq(cnt == 1)]
 
         # stage 1: register the pair compare (own stage: compare + select did not fit 8 ns)
-        gt1 = Signal(); a1 = Signal(sw); b1 = Signal(sw); f1a = Signal(); v1a = Signal()
+        gt1 = Signal(reset_less=True); a1 = Signal(sw, reset_less=True); b1 = Signal(sw, reset_less=True); f1a = Signal(); v1a = Signal()
         m.d.sync += [gt1.eq(a0 > b0), a1.eq(a0), b1.eq(b0), f1a.eq(f0), v1a.eq(v0)]
 
         # stage 2: sort the pair (MINMAX), or pass a / a (SAMPLE), or a / b (bypass)
-        lo1 = Signal(sw); hi1 = Signal(sw); f1 = Signal(); v1 = Signal()
+        lo1 = Signal(sw, reset_less=True); hi1 = Signal(sw, reset_less=True); f1 = Signal(); v1 = Signal()
         sel_lo = Signal(); sel_hi = Signal()
         m.d.comb += [sel_lo.eq(mm & ~bypass & gt1), sel_hi.eq(bypass | (mm & ~gt1))]
         m.d.sync += [lo1.eq(Mux(sel_lo, b1, a1)), hi1.eq(Mux(sel_hi, b1, a1)), f1.eq(f1a), v1.eq(v1a)]
@@ -72,9 +72,9 @@ class Decimate(Elaboratable):
         # stage 2 holds x[k] while mn / mx hold the result through x[k-2], so
         #   x[k] < min(x[0..k-1])  =  (x[k] < mn) & (x[k] < x[k-1])      (x[k-1] opens the window: only the 2nd term)
         # is computed one clock ahead into flag registers. Needs a continuous `stb`.
-        mn = Signal(sw); mx = Signal(sw)
-        lo2 = Signal(sw); hi2 = Signal(sw); f2 = Signal(); v2 = Signal(); fp2 = Signal()
-        lt_a = Signal(); lt_b = Signal(); gt_a = Signal(); gt_b = Signal()
+        mn = Signal(sw, reset_less=True); mx = Signal(sw, reset_less=True)
+        lo2 = Signal(sw, reset_less=True); hi2 = Signal(sw, reset_less=True); f2 = Signal(); v2 = Signal(); fp2 = Signal()
+        lt_a = Signal(reset_less=True); lt_b = Signal(reset_less=True); gt_a = Signal(reset_less=True); gt_b = Signal(reset_less=True)   # flags: no reset term in the compare cone
         m.d.sync += [lo2.eq(lo1), hi2.eq(hi1), f2.eq(f1), v2.eq(v1), fp2.eq(f2),
                      lt_a.eq(lo1 < mn), lt_b.eq(lo1 < lo2), gt_a.eq(hi1 > mx), gt_b.eq(hi1 > hi2)]
         half = Signal(); started = Signal(); emit_s = Signal()

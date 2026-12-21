@@ -20,7 +20,7 @@ import math
 import os
 import re
 import sys
-from amaranth import Elaboratable, Module, Signal, Cat, Const, Mux, signed, ClockDomain, ClockSignal, ResetSignal
+from amaranth import Elaboratable, Instance, Module, Signal, Cat, Const, Mux, signed, ClockDomain, ClockSignal, ResetSignal
 from amaranth.sim import Simulator
 from amaranth.back import verilog
 from amaranth.lib.cdc import FFSynchronizer
@@ -42,6 +42,7 @@ R_TEDGE, R_TLEVEL, R_THYST = 0x1C10, 0x1C11, 0x1C12
 R_DECIM            = 0x1C14           # [3:0] log2 decimation, [4] MINMAX (min/max pair per window), see decimate.py,
                                       # [5] digital mode (run-length words in the ring, decimation 0), see scope_capture.py
 R_POSTDLY          = 0x1C18           # post [7:0]; [12:8] at 0x1C19 (version >= 5)
+R_FILL             = 0x1C1A           # pre-trigger fill + post, ring bytes [7:0]; +1: [4:0] high, bit 7 enable (version >= 6); off = whole ring
 R_AFE1, R_AFE2     = 0x1D00, 0x1D01   # CH1/CH2 front-end byte -> U7/U1 74HC595
 R_AFE_DIV          = 0x1D02           # shift step = value + 1 fabric clocks (default 31)
 AFE_DIV_INIT       = 31
@@ -60,17 +61,23 @@ R_VER, R_PLL       = 0x1F08, 0x1F09   # version byte, bit0 = PLL lock
 RING_END           = 0x1800           # ring reads below this address (6144 B); registers from 0x1C00
 R_IDENT            = 0x1F10           # 4 bytes "AW2G"
 IDENT = b"AW2G"
-VERSION = 5        # 2 MINMAX decimation; 3 no on-chip interleave cal (MCU balances A/B); 4 digital mode; 5 ring 6144 B
+VERSION = 6        # 2 MINMAX decimation; 3 no on-chip interleave cal (MCU balances A/B); 4 digital mode; 5 ring 6144 B; 6 pre-fill reg
 RING_DEPTH = 6144  # byte-frontend ring: 4 x 1024 B + 2 x 512 x 16 bit = 6 EBR (the sine ROM is the 7th)
 POST_BITS = 13
+SINE_MEM = "sine_rom.mem"   # pmi_rom init file, written next to the emitted Verilog
+
+
+def sine_q(i):
+    return round(2047 * math.sin((i + 0.5) * math.pi / 128))
 
 
 class Aw2Gateware(Elaboratable):
-    def __init__(self, depth=256, frontend="sck"):
+    def __init__(self, depth=256, frontend="sck", rom_pmi=False):
         # frontend "sck": fabric SPI slave on SCK (co-sim). "byte": byte-stream port in the
         # "bus" domain for an external SPI front-end (EFB on the 2D82), plus offset/FAST regs.
         assert frontend in ("sck", "byte")
         self.byte_mode = frontend == "byte"
+        self.rom_pmi = rom_pmi      # Diamond build: sine table as pmi_rom with its output register (EBR clock-to-out misses 8 ns otherwise)
         self.depth = depth
         self.aw = (depth - 1).bit_length()
         # AD9288 slices: one pair per fabric clock, A = the earlier sample
@@ -140,10 +147,12 @@ class Aw2Gateware(Elaboratable):
         r_hyst  = Signal(8, init=4)
         r_post  = Signal(POST_BITS if bm else 8, init=30)
         r_decim = Signal(6)
+        r_fill  = Signal(POST_BITS if bm else 8); r_fill_en = Signal()
         arm_tgl = Signal()
         m.d.comb += [cap.trig_edge.eq(r_edge), cap.trig_level.eq(r_level),
                      cap.trig_hyst.eq(r_hyst), cap.post_delay.eq(r_post),
-                     dec.log2.eq(r_decim[:4]), dec.minmax.eq(r_decim[4]), cap.dig.eq(r_decim[5])]
+                     dec.log2.eq(r_decim[:4]), dec.minmax.eq(r_decim[4]), cap.dig.eq(r_decim[5]),
+                     cap.fill_len.eq(r_fill), cap.fill_len_en.eq(r_fill_en)]
 
         # config-domain toggle -> 2-flop sync -> one-cycle pulse in sync
         def toggle_pulse(tgl):
@@ -156,9 +165,9 @@ class Aw2Gateware(Elaboratable):
         afe_val = [Signal(8, name=f"u{c}_val") for c in (1, 7)]
         afe_tgl = [Signal(name=f"u{c}_tgl") for c in (1, 7)]
         r_afe_div = Signal(8, init=AFE_DIV_INIT)
-        pre = Signal(8); afe_step = Signal()
-        m.d.comb += afe_step.eq(pre == 0)
-        m.d.sync += pre.eq(Mux(afe_step, r_afe_div, pre - 1))
+        pre = Signal(8); afe_step = Signal(init=1)
+        m.d.sync += [pre.eq(Mux(afe_step, r_afe_div, pre - 1)),
+                     afe_step.eq(Mux(afe_step, r_afe_div == 0, pre == 1))]   # registered: (pre == 0) of the next cycle
         for c in range(2):
             sh = AfeShift()
             m.submodules[f"u{(1, 7)[c]}"] = sh
@@ -191,16 +200,27 @@ class Aw2Gateware(Elaboratable):
             # Pipelined (phase -> ROM index -> magnitude -> signed value -> scaled code) for timing.
             acc = Signal(32)
             run = r_awg[0]; wave = r_awg[1:3]
-            ph1 = Signal(8); idx1 = Signal(6)
+            ph1 = Signal(8, reset_less=True); idx1 = Signal(6, reset_less=True)
             sg2 = Signal(); sg3 = Signal(); mag2 = Signal(11); mag3 = Signal(11)
-            sv3 = Signal(signed(12))
-            m.d.sync += acc.eq(Mux(run, acc + r_freq, 0))
+            sv3 = Signal(signed(12), reset_less=True)
+            # 2 x 16 bit with a registered carry: the high half trails by one clock (bus -> sync path of the adder is short)
+            acc_c = Signal()
+            m.d.sync += [Cat(acc[:16], acc_c).eq(Mux(run, acc[:16] + r_freq[:16], 0)),
+                         acc[16:].eq(Mux(run, acc[16:] + r_freq[16:] + acc_c, 0))]
             m.d.sync += [ph1.eq(acc[24:]), idx1.eq(acc[24:30] ^ Cat(*[acc[30]] * 6))]
-            m.d.sync += [sg2.eq(ph1[7]), sg3.eq(sg2), mag3.eq(mag2)]   # only the sine path waits for the ROM
-            with m.Switch(idx1):
-                for i in range(64):
-                    with m.Case(i):
-                        m.d.sync += mag2.eq(round(2047 * math.sin((i + 0.5) * math.pi / 128)))
+            m.d.sync += [sg2.eq(ph1[7]), sg3.eq(sg2)]   # only the sine path waits for the ROM
+            if self.rom_pmi:   # address register + output register in the EBR: Q is mag3 (2 clocks after idx1)
+                m.submodules.sin_rom = Instance(
+                    "pmi_rom", p_pmi_addr_depth=64, p_pmi_addr_width=6, p_pmi_data_width=11, p_pmi_regmode="reg",
+                    p_pmi_gsr="disable", p_pmi_resetmode="sync", p_pmi_optimization="speed", p_pmi_init_file=SINE_MEM,
+                    p_pmi_init_file_format="hex", p_pmi_family="XO2", p_module_type="pmi_rom",
+                    i_Address=idx1, i_OutClock=ClockSignal("sync"), i_OutClockEn=Const(1), i_Reset=Const(0), o_Q=mag3)
+            else:
+                m.d.sync += mag3.eq(mag2)
+                with m.Switch(idx1):
+                    for i in range(64):
+                        with m.Case(i):
+                            m.d.sync += mag2.eq(sine_q(i))
             # Adder-free: negative = one's complement; offset binary = flip the sign bit.
             tri = Mux(ph1[7], ~ph1[:7], ph1[:7])
             with m.Switch(wave):
@@ -212,12 +232,14 @@ class Aw2Gateware(Elaboratable):
             # inverting), 12 bit modular. Gain = sum of shifted copies (shift-add, no multiplier).
             nb = AWG_AMP_BITS
             tm = []
+            gate = Signal(nb)
+            m.d.sync += gate.eq(Mux(run, r_amp, 0))
             for i in range(nb):
                 t = Signal(signed(12), name=f"awg_t{i}")
-                m.d.comb += t.eq(Mux(r_amp[i] & run, sv3 >> (nb - i), 0))
+                m.d.comb += t.eq(Mux(gate[i], sv3 >> (nb - i), 0))
                 tm.append(t)
             # One 2-operand adder per clock: (t0+t1), (t2+t3) -> sum -> offset minus sum.
-            pa = Signal(12); pb = Signal(12); pab = Signal(12)
+            pa = Signal(12, reset_less=True); pb = Signal(12, reset_less=True); pab = Signal(12, reset_less=True)
             m.d.sync += [pa.eq(tm[0] + tm[1]), pb.eq(tm[2] + tm[3]), pab.eq(pa + pb)]
             m.d.sync += [self.dac_d.eq(r_off - pab),
                          self.dac_pd.eq(~run), self.awg_mute.eq(r_awg[3]), self.p61.eq(r_awg[4:6])]
@@ -245,7 +267,8 @@ class Aw2Gateware(Elaboratable):
                       (R_PWM2L, [r_pwm[1][:8].eq(data)]), (R_PWM2H, [r_pwm[1][8:].eq(data)]),
                       (R_FAST, [r_fast.eq(data)]), (R_FORCE, [r_force.eq(data)]),
                       (R_AWG_CTRL, [r_awg.eq(data)])]
-                w += [(R_POSTDLY + 1, [r_post[8:].eq(data)])]
+                w += [(R_POSTDLY + 1, [r_post[8:].eq(data)]),
+                      (R_FILL, [r_fill[:8].eq(data)]), (R_FILL + 1, [r_fill[8:].eq(data[:POST_BITS - 8]), r_fill_en.eq(data[7])])]
                 w += [(R_AWG_FREQ + i, [r_freq[8 * i:8 * i + 8].eq(data)]) for i in range(4)]
                 w += [(R_AWG_AMP + 1, [r_amp.eq(data[7 - AWG_AMP_BITS:7])]),
                       (R_AWG_OFF, [r_off[:4].eq(data[4:])]), (R_AWG_OFF + 1, [r_off[4:].eq(data)])]
@@ -625,7 +648,8 @@ def simulate_ring(depth=RING_DEPTH):
     flags = {"go": False, "E": depth + 1000}
 
     def x(i):
-        return 10 + i % 100 if i < flags["E"] else 200 + i % 50
+        hi = i >= flags["E"] or flags.get("G", -9) <= i < flags.get("G", -9) + 6
+        return 200 + i % 50 if hi else 10 + i % 100
 
     async def bus_tick(ctx, n=1):
         for _ in range(n): await ctx.tick("bus")
@@ -664,9 +688,17 @@ def simulate_ring(depth=RING_DEPTH):
     async def tb(ctx):
         ctx.set(dut.pll_lock, 1)
         await bus_tick(ctx, 4)
-        for post, odd_e in ((depth // 2 - 2, 0), (depth // 2 - 3, 0), (depth // 2 - 2, 1), (depth // 2 - 3, 1), (100, 1), (0, 0), (0, 1)):
-            flags["E"] = depth + 1000 + odd_e
-            for reg, v in ((0x1C11, 128), (0x1C12, 8), (0x1C10, 0), (0x1C18, post & 0xFF), (0x1C19, post >> 8), (0x1C14, 0)):
+        full = [(depth // 2 - 2, 0, None, None, 0), (depth // 2 - 3, 0, None, None, 0), (depth // 2 - 2, 1, None, None, 0),
+                (depth // 2 - 3, 1, None, None, 0), (100, 1, None, None, 0), (0, 0, None, None, 0), (0, 1, None, None, 0)]
+        # (post, edge lane, pre, glitch start, edge): the glitch edge comes before `pre` bytes are in the ring and must not trigger
+        short = [(100, 0, 3000, 1000, 3500), (101, 1, 3001, 1000, 3501), (30, 1, 100, 10, 2000), (30, 0, 0, None, 200), (3070, 1, 100, 5, 300)]
+        for post, odd_e, pre, G, E in full + short:
+            flags["E"] = depth + 1000 + odd_e if pre is None else E + odd_e
+            flags["G"] = G if G is not None else -9
+            fw = None if pre is None else pre + post
+            pre_w = [0, 0x00] if pre is None else [fw & 0xFF, 0x80 | fw >> 8]
+            for reg, v in ((0x1C11, 128), (0x1C12, 8), (0x1C10, 0), (0x1C18, post & 0xFF), (0x1C19, post >> 8), (0x1C14, 0),
+                           (0x1C1A, pre_w[0]), (0x1C1B, pre_w[1])):
                 await frame(ctx, CMD_WRITE, reg, data=[v])
             await frame(ctx, CMD_WRITE, 0x1C01, data=[1])
             await bus_tick(ctx, 8)
@@ -682,56 +714,64 @@ def simulate_ring(depth=RING_DEPTH):
             ring = []
             for pos in range(0, depth, 256):
                 ring += await frame(ctx, CMD_READ, pos, reads=256)
-            res[(post, odd_e)] = (wp, oldest, ring, flags["E"])
+            res[(post, odd_e, pre, G)] = (wp, oldest, ring, flags["E"])
             await bus_tick(ctx, 20)
-        # digital mode: the whole ring holds run-length words of the Schmitt bits of a 14-sample square
+        # digital mode: the ring holds run-length words of the Schmitt bits of a 14-sample square; pre None = whole ring
         post = 8
-        for reg, v in ((0x1C11, 128), (0x1C12, 8), (0x1C10, 0), (0x1C18, post), (0x1C19, 0), (0x1C14, 0x20)):
-            await frame(ctx, CMD_WRITE, reg, data=[v])
-        await frame(ctx, CMD_WRITE, 0x1C01, data=[1])
-        await bus_tick(ctx, 8)
-        flags["sq"] = True
-        while True:
-            await bus_tick(ctx, 400)
-            st = (await frame(ctx, CMD_READ, 0x1C00, reads=1))[0]
-            if st & 0b100 and st & 0b010: break
-        flags["sq"] = False
-        wp = await frame(ctx, CMD_READ, 0x1C04, reads=2)
-        ring = []
-        for pos in range(0, depth, 256):
-            ring += await frame(ctx, CMD_READ, pos, reads=256)
-        res["dig"] = (wp[0] | wp[1] << 8, ring, post)
+        for pre in (None, 64):
+            pre_w = [0, 0] if pre is None else [pre + post, 0x80]
+            for reg, v in ((0x1C11, 128), (0x1C12, 8), (0x1C10, 0), (0x1C18, post), (0x1C19, 0), (0x1C14, 0x20),
+                           (0x1C1A, pre_w[0]), (0x1C1B, pre_w[1])):
+                await frame(ctx, CMD_WRITE, reg, data=[v])
+            await frame(ctx, CMD_WRITE, 0x1C01, data=[1])
+            await bus_tick(ctx, 8)
+            flags["sq"] = True
+            while True:
+                await bus_tick(ctx, 400)
+                st = (await frame(ctx, CMD_READ, 0x1C00, reads=1))[0]
+                if st & 0b100 and st & 0b010: break
+            flags["sq"] = False
+            wp = await frame(ctx, CMD_READ, 0x1C04, reads=2)
+            ring = []
+            for pos in range(0, depth, 256):
+                ring += await frame(ctx, CMD_READ, pos, reads=256)
+            res[("dig", pre)] = (wp[0] | wp[1] << 8, ring, post)
         flags["done"] = True
 
     s = Simulator(dut)
     s.add_clock(8e-9, phase=4e-9); s.add_clock(16e-9, phase=4e-9, domain="bus")
     s.add_testbench(tb); s.add_testbench(feeder); s.run()
     allok = True
-    for (post, odd_e), (wp, oldest, ring, E) in [(k, v) for k, v in res.items() if k != "dig"]:
+    for (post, odd_e, pre, G), (wp, oldest, ring, E) in [(k, v) for k, v in res.items() if k[0] != "dig"]:
         lin = [ring[(oldest + j) % depth] for j in range(depth)]
         t0 = E - (depth - post - 2)                    # sample index of the oldest ring byte
-        want = [10 + i % 100 if i < E else 200 + i % 50 for i in range(t0, t0 + depth)]
-        bad = [j for j in range(1, depth) if lin[j] != want[j]]   # byte 0 (oldest) is not reliable, see scope_capture.py
+        want = [200 + i % 50 if i >= E or (G is not None and G <= i < G + 6) else 10 + i % 100 for i in range(t0, t0 + depth)]
+        j0 = 0 if pre is None else depth - post - 2 - pre   # pre fill: older bytes are the previous capture's
+        bad = [j for j in range(max(j0, 0), depth) if lin[j] != want[j]]
         ok = not bad                                   # wp_trig = E + idle pairs before the feed, mod depth
         allok &= ok
-        print(f"  ring {depth}: post {post:5} edge lane {odd_e}: wp_trig {wp}, oldest {oldest}, mismatches {len(bad)}"
+        print(f"  ring {depth}: post {post:5} edge lane {odd_e} pre {pre}: wp_trig {wp}, oldest {oldest}, mismatches {len(bad)}"
               f"{' first ' + str([(j, lin[j], want[j]) for j in bad[:3]]) if bad else ''}  {'PASS' if ok else 'FAIL'}")
-    wp, ring, post = res["dig"]
-    o = (wp + post + 2) % depth
-    lin = ring[o:] + ring[:o]
-    bits = []
-    for k in range(2, depth - 1, 2):     # skip the oldest word: byte 0 is not reliable
-        w = lin[k] | lin[k + 1] << 8
-        bits += [w >> 14 & 1, w >> 15 & 1] * ((w & 0x3FFF) + 1)
-    pat = [1 if (i // 7) % 2 else 0 for i in range(28 + len(bits))]
-    ok = len(bits) > 2 * (depth // 2 - 4) and wp % 2 == 0 and any(pat[q:q + len(bits)] == bits for q in range(0, 28, 2))
-    allok &= ok
-    print(f"  ring {depth}: digital, post {post // 2} words: wp_trig {wp}, {len(bits) // 2} clocks in {depth // 2 - 1} words match the square  {'PASS' if ok else 'FAIL'}")
+    for pre in (None, 64):
+        wp, ring, post = res[("dig", pre)]
+        o = (wp + post + 2) % depth
+        lin = ring[o:] + ring[:o]
+        j0 = 0 if pre is None else depth - post - 2 - pre
+        bits = []
+        for k in range(j0, depth - 1, 2):
+            w = lin[k] | lin[k + 1] << 8
+            bits += [w >> 14 & 1, w >> 15 & 1] * ((w & 0x3FFF) + 1)
+        pat = [1 if (i // 7) % 2 else 0 for i in range(28 + len(bits))]
+        ok = len(bits) > (depth - j0 - 6) and wp % 2 == 0 and any(pat[q:q + len(bits)] == bits for q in range(0, 28, 2))
+        allok &= ok
+        print(f"  ring {depth}: digital, post {post // 2} words, pre {pre}: wp_trig {wp}, {len(bits) // 2} clocks in {(depth - j0) // 2} words match the square  {'PASS' if ok else 'FAIL'}")
     return allok
 
 
 def emit_byte(path):
-    d = Aw2Gateware(depth=RING_DEPTH, frontend="byte")
+    d = Aw2Gateware(depth=RING_DEPTH, frontend="byte", rom_pmi=True)
+    with open(os.path.join(os.path.dirname(os.path.abspath(path)), SINE_MEM), "w") as fh:
+        fh.write("".join(f"{sine_q(i):03x}\n" for i in range(64)))
     v = verilog.convert(d, name="aw2_gateware", ports=d.ports())
     # zero-init blocks of the ring memories stop LSE inferring EBR; EBR powers up zero anyway
     v = re.sub(r"  initial begin\n(?:    \w+\[\d+\] = \d+'h0+;\n)+  end\n", "", v)

@@ -30,7 +30,7 @@ def main() -> int:
              ["vvp", str(a.out / "sim.vvp")]]
     out = ""
     for c in steps:
-        r = subprocess.run(c, capture_output=True, text=True, timeout=STEP_LIMIT_S)
+        r = subprocess.run(c, capture_output=True, text=True, timeout=STEP_LIMIT_S, cwd=a.out)   # pmi_rom reads sine_rom.mem from the cwd
         out += r.stdout + r.stderr
         if r.returncode:
             break

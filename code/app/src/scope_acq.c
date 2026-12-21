@@ -403,6 +403,7 @@ static int arm(const struct fpga_trigger *t)
 	const uint8_t post[2] = { t->post, t->post >> 8 };
 
 	rc = rc ?: fpga_write(FPGA_REG_POSTDLY, post, fpga_ring_depth() > FPGA_CAPTURE_DEPTH ? 2 : 1);
+	rc = rc ?: fpga_write_pre(t);
 	return rc ?: fpga_write(FPGA_REG_CTRL, &go, 1);
 }
 
@@ -565,7 +566,7 @@ static void dig_feed(uint8_t *c, size_t n, void *ctx)
 	a2k_dig_stream_feed(ctx, c, n);
 }
 
-static int aw2_capture_dig(struct scope_frame *f, uint16_t oldest, unsigned tw, uint16_t depth, uint8_t decim, uint8_t *chunk)
+static int aw2_capture_dig(struct scope_frame *f, uint16_t oldest, unsigned tw, unsigned lw, uint16_t depth, uint8_t decim, uint8_t *chunk)
 {
 	const uint8_t hi = (uint8_t)MIN(f->level + SCOPE_ACQ_HYST, 255), lo = (uint8_t)MAX(f->level - SCOPE_ACQ_HYST, 0);
 	const uint32_t need = (uint32_t)SCOPE_ACQ_TRIG_INDEX << decim;   /* samples before the trigger the first column needs */
@@ -574,11 +575,11 @@ static int aw2_capture_dig(struct scope_frame *f, uint16_t oldest, unsigned tw, 
 	int rc = 0;
 
 	/* pass 1: backwards from the trigger word until the left edge of the screen is covered */
-	while (rc == 0 && first > 0 && acc < need) {
+	while (rc == 0 && first > lw && acc < need) {
 		const size_t end = 2u * first;
 		size_t n = (size_t)(((oldest + end - 1) & (FPGA_MAX_BURST - 1)) + 1);   /* bytes back to the page start */
 
-		n = MIN(n, end);
+		n = MIN(n, end - 2u * lw);
 		rc = fpga_ring_read((uint16_t)((oldest + end - n) % depth), chunk, n);
 		for (size_t i = n; rc == 0 && i >= 2 && acc < need; i -= 2) {
 			acc += a2k_dig_word_samples(&chunk[i - 2]);
@@ -671,6 +672,13 @@ static int aw2_capture(struct scope_frame *f, atomic_val_t gen)
 		trig.digital = true;
 		trig.post = 2 * SCOPE_ACQ_DIG_POST_WORDS;
 		trig.minmax = false;
+		/* words before the trigger: DIG_PRE_WORDS of edges, plus the 16384-clock words a flat stretch of the left half screen
+		 * is cut into (2 samples per clock) */
+		const uint32_t flat = (((uint32_t)SCOPE_ACQ_TRIG_INDEX << pl.decim) + 32767u) / 32768u;
+
+		trig.pre = fpga_has_pre() ? (uint16_t)MIN(2u * (SCOPE_ACQ_DIG_PRE_WORDS + flat), (unsigned)(depth - trig.post - 2)) : 0;
+	} else if (fpga_has_pre()) {   /* the frame reads 128 frame bytes = 128 k ring bytes before the trigger */
+		trig.pre = SCOPE_ACQ_TRIG_INDEX * pl.k;
 	}
 	static struct il_state il[10];   /* per range: slice B (odd ring bytes) follows slice A; offset balance is MCU-only */
 	struct fpga_afe afe;
@@ -694,7 +702,9 @@ static int aw2_capture(struct scope_frame *f, atomic_val_t gen)
 		}
 
 		if (dig) {   /* edge words -> one level per column, trigger word at the trigger column */
-			rc = aw2_capture_dig(f, oldest, (depth - trig.post - 2) / 2, depth, pl.decim, chunk);
+			const unsigned tw = (depth - trig.post - 2) / 2;   /* trigger word, counted from the oldest */
+
+			rc = aw2_capture_dig(f, oldest, tw, trig.pre ? tw - trig.pre / 2 : 0, depth, pl.decim, chunk);
 		} else {
 			/* frame byte 0 sits (depth / 2 - 128 k) ring bytes after the oldest, the trigger at frame byte 128 */
 			const uint16_t first = (uint16_t)((oldest + depth / 2 - (FPGA_CAPTURE_DEPTH / 2) * pl.k) % depth);
@@ -750,7 +760,7 @@ static uint32_t aw2_worst_ms(uint8_t tb)
 	const struct aw2_plan pl = aw2_plan_for(tb, dig);
 	const uint32_t read_us = (fpga_ring_depth() / FPGA_MAX_BURST) * AW2_PAGE_US * (dig ? 3u : 1u);
 
-	if (dig) {   /* the ring fills with edges, not samples: 3072 words need 1536 periods; 1 s = signals above 1.5 kHz */
+	if (dig) {   /* the ring fills with edges, not samples: pre + post words need ~80 periods; 1 s = signals above ~100 Hz */
 		return AW2_DIG_WORST_MS + read_us / 1000u;
 	}
 

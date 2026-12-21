@@ -11,7 +11,7 @@ module tb;
     .fast_ch1(f1), .fast_ch2(f2), .u1_ds(a1d), .u1_rclk(a1s), .u1_srclk(a1t),
     .u7_ds(a2d), .u7_rclk(a2s), .u7_srclk(a2t), .awg_mute(mute), .aux61(), .dac_pd(pd), .dac_clk(dclk), .dac_d(dd));
   reg [7:0] m;
-  integer i, n, bad = 0;
+  integer i, n, bad = 0, dmin, dmax;
   reg [7:0] rd [0:15];
   task b(input [7:0] x); begin dut.fe.efb.xfer(x, m); end endtask
   task chk(input [7:0] got, input [7:0] exp, input [255:0] what);
@@ -32,7 +32,7 @@ module tb;
   initial begin
     wait (!dut.rst_bus); repeat (200) @(posedge dut.bus_clk);
     chk(dut.fe.efb.cr1, 8'h80, "cr1 SPE"); chk(dut.fe.efb.cr2, 8'h20, "cr2 SDBRE");
-    readn(16'h1F08, 2);  chk(rd[0], 8'h04, "version"); chk(rd[1], 8'h01, "pll lock");
+    readn(16'h1F08, 2);  chk(rd[0], 8'h06, "version"); chk(rd[1], 8'h01, "pll lock");
     readn(16'h1F10, 4);
     chk(rd[0], "A", "id0"); chk(rd[1], "W", "id1"); chk(rd[2], "2", "id2"); chk(rd[3], "G", "id3");
     writen(16'h1D10, 8'h00, 8'h40); readn(16'h1D10, 2);
@@ -41,6 +41,11 @@ module tb;
     writen(16'h1D20, 8'h01, 8'h00); chk({7'b0, f1}, 8'h01, "fast_ch1"); chk({7'b0, f2}, 8'h00, "fast_ch2");
     chk({7'b0, pd}, 8'h01, "dac_pd"); chk({7'b0, mute}, 8'h00, "mute");
     readn(16'h0000, 2);   // ring read path alive (value not checked)
+    // AWG sine through the pmi_rom model: word 0x01000000 = 256 clocks per period, gain 15/16 -> codes 131..3967 (rtl/aw2_gateware.py --byte-sim)
+    writen(16'h1E26, 8'h00, 8'h01); writen(16'h1E20, 8'h09, 8'h00);
+    repeat (300) @(posedge dut.clkos); dmin = 4095; dmax = 0;
+    repeat (600) begin @(posedge dut.clkos); if (dd < dmin) dmin = dd; if (dd > dmax) dmax = dd; end
+    if (dmin !== 131 || dmax !== 3967) begin bad = bad + 1; $display("FAIL awg sine min %0d max %0d (want 131 3967)", dmin, dmax); end
     if (bad == 0) $display("PASS"); else $display("FAILED %0d", bad);
     $finish;
   end
