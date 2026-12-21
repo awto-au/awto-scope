@@ -401,6 +401,53 @@ static int cmd_stats(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+/* stock awgtbl <w0 hex> <fill hex>: one [50][00] frame, 512 BE words, word 0 = w0, rest = fill (awto-2000#312) */
+static int cmd_awgtbl(const struct shell *sh, size_t argc, char **argv)
+{
+	static uint8_t buf[2 + 2 * AWG_PTS];
+	uint32_t w0, fill;
+
+	if (!arg_hex(sh, argv[1], 0xFFFF, &w0) || !arg_hex(sh, argv[2], 0xFFFF, &fill)) {
+		return -EINVAL;
+	}
+	buf[0] = ST_AWG;
+	buf[1] = 0x00;
+	for (unsigned int i = 0; i < AWG_PTS; i++) {
+		const uint32_t w = i ? fill : w0;
+
+		buf[2 + 2 * i] = w >> 8;
+		buf[3 + 2 * i] = w & 0xff;
+	}
+	k_mutex_lock(&sfpga_lock, K_FOREVER);
+	int rc = sfpga_xfer(buf, sizeof(buf), 0);
+
+	k_mutex_unlock(&sfpga_lock);
+	OUT(sh, "[50][00] table w0=0x%04x fill=0x%04x rc=%d", w0, fill, rc);
+	return rc;
+}
+
+/* stock raw <byte hex>...: one frame of exactly these bytes, no reply */
+static int cmd_raw(const struct shell *sh, size_t argc, char **argv)
+{
+	uint8_t d[16];
+	size_t n = MIN(argc - 1, sizeof(d));
+
+	for (size_t i = 0; i < n; i++) {
+		uint32_t b;
+
+		if (!arg_hex(sh, argv[1 + i], 0xFF, &b)) {
+			return -EINVAL;
+		}
+		d[i] = b;
+	}
+	k_mutex_lock(&sfpga_lock, K_FOREVER);
+	int rc = sfpga_xfer(d, n, 0);
+
+	k_mutex_unlock(&sfpga_lock);
+	OUT(sh, "raw %zu bytes rc=%d", n, rc);
+	return rc;
+}
+
 /* stock caplog: last cap_config calls (REG02, REG03, REG0e as written) */
 static int cmd_caplog(const struct shell *sh, size_t argc, char **argv)
 {
@@ -430,6 +477,8 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sub_stock,
 	SHELL_CMD_ARG(cap, NULL, "cap [div dec] [tbl hex] [n dec]: set rate, arm, wait, read", cmd_cap, 1, 3),
 	SHELL_CMD_ARG(awgsine, NULL, "awgsine [amp hex] [hz dec]: REG1c amp (6665 = 2.0 V peak x 1/cal; ~2.21 V on a unit with cal 0.905), REG1e 0 V, REG18 freq (1000), sine, on", cmd_awgsine, 1, 2),
 	SHELL_CMD_ARG(awgv, NULL, "awgv <hz dec> <peak mV dec> [off mV dec, may be -]: sine, words from the unit's stored cal", cmd_awgv, 3, 1),
+	SHELL_CMD_ARG(awgtbl, NULL, "awgtbl <w0 hex> <fill hex>: AWG table, word 0 = w0, rest = fill", cmd_awgtbl, 3, 0),
+	SHELL_CMD_ARG(raw, NULL, "raw <byte hex>...: one SPI frame of these bytes", cmd_raw, 2, 15),
 	SHELL_CMD_ARG(dummy, NULL, "dummy <ff|00>: read dummy byte", cmd_dummy, 2, 0),
 	SHELL_SUBCMD_SET_END);
 SHELL_CMD_REGISTER(stock, &sub_stock, "Hantek V07 FPGA design, stock SPI protocol (awto-2000#237)", NULL);
