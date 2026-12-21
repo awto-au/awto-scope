@@ -39,6 +39,9 @@ def main() -> int:
     ap.add_argument("--features", default="awg,meter,spitest", help="TdGateware features (capture is always on)")
     ap.add_argument("--bus-from-pll", default="1", choices=["0", "1"])
     ap.add_argument("--par-cost", help="PAR cost table (placement seed); default: TD_PAR_COST env, else Diamond default")
+    ap.add_argument("--synthesis", default="lse", choices=["lse", "synplify"], help="synthesis engine")
+    ap.add_argument("--syn-opts", default="", help="comma list of strategy PROP_X=value (see size_sweep.py presets)")
+    ap.add_argument("--stop", choices=["map", "par"], help="stop after map/par (no bitstream)")
     a = ap.parse_args()
 
     out = Path(a.out)
@@ -54,6 +57,10 @@ def main() -> int:
 
     bindir = f"{a.diamond}/bin/lin64"
     env = dict(os.environ, TD_OUT=str(out), bindir=bindir, TD_BUS_FROM_PLL=a.bus_from_pll)
+    env["TD_SYNTHESIS"] = a.synthesis
+    env["TD_SYN_OPTS"] = a.syn_opts
+    if a.stop:
+        env["TD_STOP"] = a.stop
     if a.par_cost:
         env["TD_PAR_COST"] = a.par_cost
     cmd = f"source {bindir}/diamond_env && exec diamondc {DIA / 'build.tcl'}"

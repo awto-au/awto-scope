@@ -230,7 +230,9 @@ class SpiTest(Elaboratable):
             return Mux(self.pattern == 2, Mux(s[0], 0xAA, 0x55), s)
 
         # ---- checker ----
-        idx = Signal(2); d1 = Signal(8); d2 = Signal(8); eg = Signal(8, init=self.SEED); touched = Signal()
+        # one pattern state for both directions: a frame is either all writes (checker) or all reads (generator)
+        pg = Signal(8, init=self.SEED)
+        idx = Signal(2); d1 = Signal(8); d2 = Signal(8); touched = Signal()
         seq_last = Signal(8, init=0xFF)
         with m.If(self.clr):
             m.d.bus += [self.frames_rx.eq(0), self.err_data.eq(0), self.err_sync.eq(0), self.err_seq.eq(0),
@@ -240,11 +242,11 @@ class SpiTest(Elaboratable):
             with m.If(~idx.all()):
                 m.d.bus += idx.eq(idx + 1)
             with m.If(idx[1]):                     # idx >= 2: d2 is a pattern byte
-                with m.If(d2 != val(eg)):
+                with m.If(d2 != val(pg)):
                     m.d.bus += self.err_data.eq(self.err_data + 1)
-                m.d.bus += eg.eq(nextv(eg))
+                m.d.bus += pg.eq(nextv(pg))
         with m.If(self.frame_end):
-            m.d.bus += [idx.eq(0), eg.eq(self.SEED), touched.eq(0)]
+            m.d.bus += [idx.eq(0), touched.eq(0)]
             with m.If(touched):
                 m.d.bus += [self.frames_rx.eq(self.frames_rx + 1), seq_last.eq(d2)]
                 with m.If(d1 != self.SYNC):
@@ -252,15 +254,15 @@ class SpiTest(Elaboratable):
                 with m.If(d2 != (seq_last + 1)[:8]):
                     m.d.bus += self.err_seq.eq(self.err_seq + 1)
         # ---- generator ----
-        rem = Signal(10); act = Signal(); tg = Signal(8, init=self.SEED); tpop = Signal()
+        rem = Signal(10); act = Signal(); tpop = Signal()
         m.d.comb += self.tx_data.eq(Mux(act & (rem == 0), 0, Mux(act & (rem == 1), self.SYNC,
-                                                                 Mux(act & (rem == 2), self.tx_seq, val(tg)))))
+                                                                 Mux(act & (rem == 2), self.tx_seq, val(pg)))))
         with m.If(self.rd_pop):
-            m.d.bus += [tpop.eq(1), tg.eq(nextv(tg))]
+            m.d.bus += [tpop.eq(1), pg.eq(nextv(pg))]
             with m.If(rem != 0):
                 m.d.bus += rem.eq(rem - 1)
         with m.If(self.frame_end):
-            m.d.bus += [rem.eq(self.tx_len), act.eq(self.tx_len != 0), tg.eq(self.SEED), tpop.eq(0)]
+            m.d.bus += [rem.eq(self.tx_len), act.eq(self.tx_len != 0), pg.eq(self.SEED), tpop.eq(0)]
             with m.If(tpop):
                 m.d.bus += self.tx_seq.eq(self.tx_seq + 1)
         with m.If(self.clr):

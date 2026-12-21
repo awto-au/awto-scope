@@ -37,6 +37,9 @@ def main() -> int:
     ap.add_argument("--iomap", help="V07 iomap: check pins while generating the LPF")
     ap.add_argument("--bus-from-pll", default="1", choices=["0", "1"])
     ap.add_argument("--par-cost", help="PAR cost table (placement seed); default: AW2_PAR_COST env, else Diamond default")
+    ap.add_argument("--synthesis", default="lse", choices=["lse", "synplify"], help="synthesis engine")
+    ap.add_argument("--syn-opts", default="", help="comma list of strategy PROP_X=value (see size_sweep.py presets)")
+    ap.add_argument("--stop", choices=["map", "par"], help="stop after map/par (no bitstream)")
     a = ap.parse_args()
 
     out = Path(a.out)
@@ -52,6 +55,10 @@ def main() -> int:
 
     bindir = f"{a.diamond}/bin/lin64"
     env = dict(os.environ, AW2_OUT=str(out), bindir=bindir, AW2_BUS_FROM_PLL=a.bus_from_pll)
+    env["AW2_SYNTHESIS"] = a.synthesis
+    env["AW2_SYN_OPTS"] = a.syn_opts
+    if a.stop:
+        env["AW2_STOP"] = a.stop
     if a.par_cost:
         env["AW2_PAR_COST"] = a.par_cost
     cmd = f"source {bindir}/diamond_env && exec diamondc {DIA / 'build.tcl'}"
