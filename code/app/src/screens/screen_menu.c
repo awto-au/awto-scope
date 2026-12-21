@@ -32,7 +32,8 @@ enum { R_BACKLIGHT, R_DIM, R_OFF, R_SOUND, R_BOOT, R_USB, R_LANG, R_CAL,
 #define HINT "UP/DN select  L/R change"
 #endif
 #define ROW_Y0  32
-#define ROW_H   18   /* 9 rows end above the diag hint line */
+#define ROW_H   20
+#define VISIBLE  8   /* rows end at y 192: clear of both hint lines; more rows scroll */
 #define VAL_W  150
 
 static const char *const s_name[N_ROWS] = {
@@ -48,8 +49,8 @@ static const char *const s_level_txt[BACKLIGHT_LEVEL_MAX + 1] = {
 	"", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10",
 };
 
-static lv_obj_t *s_scr, *s_sel, *s_val[N_ROWS];
-static int s_cur;
+static lv_obj_t *s_scr, *s_sel, *s_val[N_ROWS], *s_nm[N_ROWS], *s_thumb;
+static int s_cur, s_top;
 
 static const char *value_text(int row)
 {
@@ -75,7 +76,23 @@ static void show_values(void)
 	for (int i = 0; i < N_ROWS; i++) {
 		lv_label_set_text_static(s_val[i], value_text(i));
 	}
-	lv_obj_set_y(s_sel, ROW_Y0 + s_cur * ROW_H - 2);
+	if (s_cur < s_top) {
+		s_top = s_cur;
+	} else if (s_cur >= s_top + VISIBLE) {
+		s_top = s_cur - VISIBLE + 1;
+	}
+	for (int i = 0; i < N_ROWS; i++) {
+		bool in = i >= s_top && i < s_top + VISIBLE;
+
+		lv_obj_set_hidden(s_nm[i], !in);
+		lv_obj_set_hidden(s_val[i], !in);
+		lv_obj_set_y(s_nm[i], ROW_Y0 + (i - s_top) * ROW_H);
+		lv_obj_set_y(s_val[i], ROW_Y0 + (i - s_top) * ROW_H);
+	}
+	lv_obj_set_y(s_sel, ROW_Y0 + (s_cur - s_top) * ROW_H - 2);
+	if (s_thumb) {
+		lv_obj_set_y(s_thumb, ROW_Y0 + s_top * (VISIBLE * ROW_H) / N_ROWS);
+	}
 }
 
 static lv_obj_t *text(lv_color_t c, const char *t)
@@ -105,12 +122,28 @@ void screen_menu_enter(void *ctx)
 
 	lv_obj_align(text(lv_color_white(), "Menu"), LV_ALIGN_TOP_LEFT, 8, 6);
 	for (int i = 0; i < N_ROWS; i++) {
-		lv_obj_align(text(lv_color_make(0xC0, 0xC0, 0xC0), s_name[i]), LV_ALIGN_TOP_LEFT, 8,
-			     ROW_Y0 + i * ROW_H);
+		s_nm[i] = text(lv_color_make(0xC0, 0xC0, 0xC0), s_name[i]);
+		lv_obj_align(s_nm[i], LV_ALIGN_TOP_LEFT, 8, ROW_Y0 + i * ROW_H);
 		s_val[i] = text(lv_color_make(0xFF, 0xE0, 0x00), "");
 		lv_obj_set_width(s_val[i], VAL_W);
 		lv_obj_set_style_text_align(s_val[i], LV_TEXT_ALIGN_RIGHT, LV_PART_MAIN);
 		lv_obj_align(s_val[i], LV_ALIGN_TOP_RIGHT, -8, ROW_Y0 + i * ROW_H);
+	}
+	s_thumb = NULL;
+	if (N_ROWS > VISIBLE) {   /* scroll bar: track and thumb at the right edge */
+		lv_obj_t *track = lv_obj_create(s_scr);
+
+		lv_obj_remove_style_all(track);
+		lv_obj_set_size(track, 3, VISIBLE * ROW_H);
+		lv_obj_set_pos(track, LV_HOR_RES - 3, ROW_Y0);
+		lv_obj_set_style_bg_color(track, lv_color_make(0x30, 0x30, 0x30), LV_PART_MAIN);
+		lv_obj_set_style_bg_opa(track, LV_OPA_COVER, LV_PART_MAIN);
+		s_thumb = lv_obj_create(s_scr);
+		lv_obj_remove_style_all(s_thumb);
+		lv_obj_set_size(s_thumb, 3, VISIBLE * VISIBLE * ROW_H / N_ROWS);
+		lv_obj_set_x(s_thumb, LV_HOR_RES - 3);
+		lv_obj_set_style_bg_color(s_thumb, lv_color_make(0xC0, 0xC0, 0xC0), LV_PART_MAIN);
+		lv_obj_set_style_bg_opa(s_thumb, LV_OPA_COVER, LV_PART_MAIN);
 	}
 	lv_obj_align(text(lv_color_make(0x80, 0x80, 0x80), HINT),
 		     LV_ALIGN_BOTTOM_MID, 0, -4);
