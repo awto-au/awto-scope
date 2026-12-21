@@ -731,8 +731,9 @@ static int cmd_adcab_cap(const struct shell *sh, size_t argc, char **argv)
 	b /= frames;
 	const float bt = 128.0f + (float)t.g_q15 / 32768.0f * (b - 128.0f) + (float)t.add / 16.0f;
 
-	shell_print(sh, "adcab cap %u mV: A %.3f B %.3f B-A %.3f; trimmed B %.3f B-A %.3f (%u frames, %u clipped)", afe.mv_per_div, (double)a,
-		    (double)b, (double)(b - a), (double)bt, (double)(bt - a), frames, (unsigned int)clip);
+	shell_print(sh, "adcab cap %u mV: A %d B %d B-A %d trimB %d trimB-A %d mcode (%u frames, %u clipped)", afe.mv_per_div,
+		    (int)lroundf(a * 1000.0f), (int)lroundf(b * 1000.0f), (int)lroundf((b - a) * 1000.0f), (int)lroundf(bt * 1000.0f),
+		    (int)lroundf((bt - a) * 1000.0f), frames, (unsigned int)clip);
 	return 0;
 }
 
