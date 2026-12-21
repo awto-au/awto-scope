@@ -101,6 +101,10 @@ int persist_init(void);
 /* Apply loaded settings to the drivers. Call once, after all drivers are up and before arming. */
 void persist_apply_settings(void);
 
+/* USB mode (0 SCPI + shell, 1 Hantek): own UFM record, written at once, read at boot; applies at the next boot. */
+uint8_t persist_usb_mode_get(void);
+int persist_usb_mode_set(uint8_t mode);
+
 /* Allow writes. Call once boot has finished. */
 void persist_arm(void);
 

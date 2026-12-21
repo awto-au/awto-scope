@@ -1,7 +1,7 @@
 /* USB device (device_next): one device, both CDC ACM instances, serial from unit identity. */
 #include "a2k_board/usbd_dev.h"
 #include "a2k_board/unit_id.h"
-#include "a2k_board/calibration.h"
+#include "a2k_board/persist.h"
 
 #include <errno.h>
 #include <string.h>
@@ -92,10 +92,8 @@ int a2k_usbd_enable(void)
 	if (s_ready) {
 		return 0;
 	}
-	if (IS_ENABLED(CONFIG_AW2_USB_HANTEK) && IS_ENABLED(CONFIG_AW2_CALIBRATION)) {
-		uint8_t m = 0;
-
-		s_hantek = calibration_kv_get(CALIBRATION_KV_USB_MODE, &m, 1) == 0 && m == 1;
+	if (IS_ENABLED(CONFIG_AW2_USB_HANTEK)) {
+		s_hantek = persist_usb_mode_get() == 1;
 	}
 	err = usbd_setup();
 	if (err) {
@@ -111,27 +109,26 @@ int a2k_usbd_enable(void)
 	return 0;
 }
 
-#if defined(CONFIG_AW2_USB_HANTEK) && defined(CONFIG_SHELL) && defined(CONFIG_AW2_CALIBRATION)
+#if defined(CONFIG_AW2_USB_HANTEK) && defined(CONFIG_SHELL)
 /* Saved, applied at the next boot: the descriptor set is fixed once the host has enumerated. */
 static int cmd_usbmode(const struct shell *sh, size_t argc, char **argv)
 {
 	uint8_t m;
 
 	if (argc < 2) {
-		shell_print(sh, "usb mode: %s (usbmode hantek|default saves and reboots)",
-			    s_hantek ? "hantek" : "default");
+		shell_print(sh, "usb mode: %s (usbmode scpi|hantek saves and reboots)", s_hantek ? "hantek" : "scpi");
 		return 0;
 	}
 	if (strcmp(argv[1], "hantek") == 0) {
 		m = 1;
-	} else if (strcmp(argv[1], "default") == 0) {
+	} else if (strcmp(argv[1], "scpi") == 0 || strcmp(argv[1], "default") == 0) {
 		m = 0;
 	} else {
-		shell_error(sh, "usage: usbmode [hantek|default]");
+		shell_error(sh, "usage: usbmode [scpi|hantek]");
 		return -EINVAL;
 	}
-	if (calibration_kv_set(CALIBRATION_KV_USB_MODE, &m, 1)) {
-		shell_error(sh, "save failed (no NVS)");
+	if (persist_usb_mode_set(m)) {
+		shell_error(sh, "save failed (UFM)");
 		return -EIO;
 	}
 	shell_print(sh, "saved, rebooting");
@@ -140,5 +137,5 @@ static int cmd_usbmode(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
-SHELL_CMD_ARG_REGISTER(usbmode, NULL, "usbmode [hantek|default]: USB personality, saved, reboots", cmd_usbmode, 1, 1);
+SHELL_CMD_ARG_REGISTER(usbmode, NULL, "usbmode [scpi|hantek]: USB mode, saved, reboots", cmd_usbmode, 1, 1);
 #endif

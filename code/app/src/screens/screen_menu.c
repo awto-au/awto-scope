@@ -12,11 +12,12 @@
 #include "a2k/ui/screen_mgr.h"
 #include "a2k_board/backlight.h"
 #include "a2k_board/persist.h"
+#include "a2k_board/usbd_dev.h"
 #include <stdio.h>
 #include <zephyr/sys/util.h>
 #include <lvgl.h>
 
-enum { R_BACKLIGHT, R_DIM, R_OFF, R_SOUND, R_BOOT, R_LANG, R_CAL, R_INFO, N_ROWS };
+enum { R_BACKLIGHT, R_DIM, R_OFF, R_SOUND, R_BOOT, R_USB, R_LANG, R_CAL, R_INFO, N_ROWS };
 
 #ifdef HAVE_AUTO
 #define HINT_AUTO "  F1 Vehicle diag"
@@ -28,7 +29,7 @@ enum { R_BACKLIGHT, R_DIM, R_OFF, R_SOUND, R_BOOT, R_LANG, R_CAL, R_INFO, N_ROWS
 #define VAL_W  150
 
 static const char *const s_name[N_ROWS] = {
-	"Backlight", "Dim after", "Auto power off", "Key sound", "Boot to", "Language", "Calibrate", "System info",
+	"Backlight", "Dim after", "Auto power off", "Key sound", "Boot to", "USB mode", "Language", "Calibrate", "System info",
 };
 static const char *const s_dim_txt[] = { "Never", "30 s", "60 s", "90 s", "120 s" };
 static const char *const s_off_txt[] = { "Never", "5 min", "10 min", "20 min", "30 min" };
@@ -49,6 +50,10 @@ static const char *value_text(int row)
 	case R_OFF:       return s_off_txt[MIN(s->auto_off, 4)];
 	case R_SOUND:     return s->key_sound_off ? "Off" : "On";
 	case R_BOOT:      return persist_boot_get() == PERSIST_BOOT_LAST ? "Last mode" : "Combined";
+	case R_USB:
+		return persist_usb_mode_get() != (uint8_t)a2k_usbd_mode() ?
+		       (persist_usb_mode_get() ? "Hantek, reboot" : "SCPI, reboot") :
+		       (persist_usb_mode_get() ? "Hantek" : "SCPI + shell");
 	case R_LANG:      return "English";
 	default:          return LV_SYMBOL_RIGHT;
 	}
@@ -136,6 +141,11 @@ static void change(int row, int dir)
 		persist_boot_set(persist_boot_get() == PERSIST_BOOT_LAST ? PERSIST_BOOT_COMBINED
 									 : PERSIST_BOOT_LAST);
 		break;
+	case R_USB:
+		if (IS_ENABLED(CONFIG_AW2_USB_HANTEK)) {
+			persist_usb_mode_set(persist_usb_mode_get() ? 0 : 1);
+		}
+		return;
 	default:
 		return;
 	}

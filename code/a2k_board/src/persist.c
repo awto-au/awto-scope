@@ -187,6 +187,34 @@ void persist_last_mode_set(uint8_t mode)
 	}
 }
 
+uint8_t persist_usb_mode_get(void)
+{
+	uint8_t m = 0;
+	size_t len = 0;
+
+	if (ufm_store_load(UFM_ID_USB_MODE, &m, 1, &len) != 0 || len != 1 || m > 1) {
+		return 0;
+	}
+	return m;
+}
+
+int persist_usb_mode_set(uint8_t mode)
+{
+	bool was = ufm_writes_armed();
+	int rc;
+
+	if (mode > 1) {
+		return -EINVAL;
+	}
+	if (mode == persist_usb_mode_get()) {
+		return 0;
+	}
+	ufm_arm_writes(true);
+	rc = ufm_store_save(UFM_ID_USB_MODE, &mode, 1);
+	ufm_arm_writes(was);
+	return rc;
+}
+
 void persist_poll(void)
 {
 	struct persist_settings now;
@@ -234,7 +262,8 @@ int persist_cal_save(uint8_t id)
 
 int persist_compact(void)
 {
-	struct ufm_blob live[5];
+	struct ufm_blob live[6];
+	uint8_t usb_mode = persist_usb_mode_get();
 	struct persist_settings set;
 	size_t n = 0;
 
@@ -250,6 +279,9 @@ int persist_compact(void)
 	}
 	if (IS_ENABLED(CONFIG_AW2_SETTINGS_PERSIST)) {
 		live[n++] = (struct ufm_blob){ UFM_ID_SETTINGS, (const uint8_t *)&set, sizeof(set) };
+	}
+	if (usb_mode) {
+		live[n++] = (struct ufm_blob){ UFM_ID_USB_MODE, &usb_mode, 1 };
 	}
 	if (unit_id_serial_valid()) {
 		live[n++] = (struct ufm_blob){ UFM_ID_SERIAL, (const uint8_t *)unit_id_hantek_serial(),

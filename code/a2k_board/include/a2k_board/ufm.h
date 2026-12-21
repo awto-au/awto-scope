@@ -21,6 +21,7 @@ enum ufm_id {
 	UFM_ID_CAL_DMM   = 3,
 	UFM_ID_SETTINGS  = 4,
 	UFM_ID_SERIAL    = 5,   /* Hantek serial text, no NUL (awto-2000#253) */
+	UFM_ID_USB_MODE  = 6,   /* USB mode byte: 0 SCPI + shell, 1 Hantek (awto-2000#375) */
 	UFM_ID_TEST      = 7,   /* shell save-test only */
 	UFM_ID_COUNT     = 8,
 };

@@ -31,6 +31,7 @@ scpi_result_t scpi_sys_info_q(scpi_t *ctx);
 scpi_result_t scpi_sys_serial(scpi_t *ctx);
 scpi_result_t scpi_sys_serial_q(scpi_t *ctx);
 scpi_result_t scpi_sys_batt_q(scpi_t *ctx);
+scpi_result_t scpi_sys_uid_q(scpi_t *ctx);
 scpi_result_t scpi_curs_mode(scpi_t *ctx);
 scpi_result_t scpi_curs_mode_q(scpi_t *ctx);
 scpi_result_t scpi_curs_source(scpi_t *ctx);
@@ -77,6 +78,7 @@ scpi_result_t scpi_curs_ixdel_q(scpi_t *ctx);
 	{ .pattern = "SYSTem:SERial", .callback = scpi_sys_serial }, \
 	{ .pattern = "SYSTem:SERial?", .callback = scpi_sys_serial_q }, \
 	{ .pattern = "SYSTem:BATTery?", .callback = scpi_sys_batt_q }, \
+	{ .pattern = "SYSTem:UID?", .callback = scpi_sys_uid_q }, \
 	{ .pattern = "CURSor:MODE", .callback = scpi_curs_mode }, \
 	{ .pattern = "CURSor:MODE?", .callback = scpi_curs_mode_q }, \
 	{ .pattern = "CURSor:MANual:SOURce", .callback = scpi_curs_source }, \

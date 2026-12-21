@@ -151,12 +151,12 @@ config AW2_USB
 
 config AW2_USB_HANTEK
     bool "Stock Hantek PC protocol on a vendor bulk interface (runtime USB personality)"
-    depends on AW2_USB && AW2_AWG && AW2_CALIBRATION
+    depends on AW2_USB && AW2_AWG && AW2_UFM
     default y
     help
-      Both USB personalities are in the image; `usbmode hantek|default` picks one at the next boot.
+      Both USB modes are in the image; Menu > USB mode (or shell `usbmode scpi|hantek`) picks one at the next boot.
       Hantek: VID 0483 PID 2D42, vendor bulk interface 0, SCPI CDC if01, no console CDC port
-      (512 B of USB packet memory has no room for a third). Default: 2FE3:0100, SCPI if00, console.
+      (512 B of USB packet memory has no room for a third). SCPI + shell (default): 2FE3:0100, SCPI if00, console if02.
       docs/hantek/usb-protocol.md
 
 config AW2_SHELL_UART_RING
@@ -221,10 +221,6 @@ config AW2_USB_DIAG_OEM_DEFAULT
 
 config AW2_BATTERY
     bool "Battery voltage, VDDA and die temp (ADC1 by register)"
-
-config AW2_CALIBRATION
-    bool "Calibration NVS load/save"
-    depends on NVS
 
 config AW2_KEYPAD
     bool "5×4 GPIO key matrix, scanned from a k_timer (pins from DT kscan0)"

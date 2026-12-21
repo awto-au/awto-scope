@@ -9,7 +9,6 @@
 #include "a2k_board/fpga.h"
 #include "a2k_board/dmm.h"
 #include "a2k_board/battery.h"
-#include "a2k_board/calibration.h"
 #include "a2k_board/probe_comp.h"
 #include "a2k_board/usb_scope.h"
 #include "a2k_board/usb_diag.h"
@@ -133,9 +132,6 @@ void supervisor_init(void)
 #endif
 #if defined(CONFIG_AW2_BATTERY)
     battery_init();
-#endif
-#if defined(CONFIG_AW2_CALIBRATION)
-    calibration_init();
 #endif
 #if defined(CONFIG_AW2_UFM)
     persist_init();
