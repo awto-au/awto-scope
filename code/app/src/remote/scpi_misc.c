@@ -12,6 +12,7 @@
 #include "a2k_board/power.h"
 #include "a2k_board/unit_id.h"
 #include "scope_acq.h"
+#include "cal_run.h"
 #include "scope_cfg.h"
 #include "scope_store.h"
 #include "scope_view.h"
@@ -169,18 +170,32 @@ scpi_result_t scpi_auto_preset(scpi_t *ctx)
 
 /* ── :CALibrate:STARt / :STATus? ─────────────────────────────────────── */
 
-/* Offset self-cal is not implemented: STARt refuses (-200) rather than report a cal it did not do. */
-static const char *s_cal_state = "IDLE";
-
+/* :CALibrate:STARt [unix_time]: background calibration against the DMM (cal_run.c); poll :STATus?.
+ * Needs the AWG output wired to CH1 and the DMM. -200 if one is running or the build lacks it. */
 scpi_result_t scpi_cal_start(scpi_t *ctx)
 {
-	SCPI_ErrorPush(ctx, SCPI_ERROR_EXECUTION_ERROR);
-	return SCPI_RES_ERR;
+	uint32_t t = 0;
+
+	if (!SCPI_ParamUInt32(ctx, &t, FALSE) && SCPI_ParamErrorOccurred(ctx)) {
+		return SCPI_RES_ERR;
+	}
+	return cal_run_start(t) ? exec_err(ctx) : SCPI_RES_OK;
 }
 
+scpi_result_t scpi_cal_abort(scpi_t *ctx)
+{
+	ARG_UNUSED(ctx);
+	cal_run_abort();
+	return SCPI_RES_OK;
+}
+
+/* IDLE | RUNNING | DONE | FAILED | ABORTED, then the current step or failure text. */
 scpi_result_t scpi_cal_status_q(scpi_t *ctx)
 {
-	SCPI_ResultMnemonic(ctx, s_cal_state);
+	static const char *const n[] = { "IDLE", "RUNNING", "DONE", "FAILED", "ABORTED" };
+
+	SCPI_ResultMnemonic(ctx, n[cal_run_state()]);
+	SCPI_ResultText(ctx, cal_run_msg());
 	return SCPI_RES_OK;
 }
 

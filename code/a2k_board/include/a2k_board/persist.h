@@ -10,24 +10,39 @@
  * aw2-owned cal + settings in the UFM log (awto-2000#248). Stock's pages 0..47 are never touched.
  * Each blob carries its own version byte; a mismatch loads defaults and keeps the stored record.
  */
-#define PERSIST_VER_SCOPE  1
-#define PERSIST_VER_AWG    1
+#define PERSIST_VER_SCOPE  2
+#define PERSIST_VER_AWG    2
 #define PERSIST_VER_DMM    1
 #define PERSIST_VER_SET    3
 
 #define PERSIST_STEPS   10   /* V/div steps per channel, as the stock cal */
 #define PERSIST_DMM_FN  11   /* DMM_FN_COUNT, asserted in persist.c */
 
-struct persist_cal_scope {
-	uint8_t  ver, valid;
-	int16_t  offset[2][PERSIST_STEPS];     /* offset DAC trim, codes */
-	uint16_t gain_q15[2][PERSIST_STEPS];   /* 0x8000 = 1.0 */
+/* Conditions of the run that produced a cal record (awto-2000#246). 0 / INT16_MIN = unknown. */
+struct persist_cal_cond {
+	uint32_t unix_s;       /* host-supplied wall time; no RTC on the unit */
+	uint32_t seq;          /* cal runs since the last compact */
+	int16_t  temp_c10;     /* MCU die temperature, 0.1 C */
+	uint16_t vbat_mv;
 } __packed;
 
+/* Scope cal per channel and V/div step, reference = the built-in DMM through the AWG. */
+struct persist_cal_scope {
+	uint8_t  ver, valid;
+	uint8_t  ch_mask;                      /* bit n: channel n calibrated */
+	uint8_t  spare;
+	struct persist_cal_cond cond;
+	uint16_t dac[2][PERSIST_STEPS];        /* offset PWM word that puts 0 V at code 128; 0 = not set */
+	int16_t  offset[2][PERSIST_STEPS];     /* residual at 0 V after gain, 1/16 code (A2K_METER_ZERO_Q) */
+	uint16_t gain_q15[2][PERSIST_STEPS];   /* 0x8000 = 1.0; 0 = not set */
+} __packed;
+
+/* AWG: output volts = gain * requested + offset. */
 struct persist_cal_awg {
 	uint8_t  ver, valid;
-	int16_t  offset;                       /* codes added to the REG1e zero */
 	uint16_t gain_q15;                     /* 0x8000 = 1.0 */
+	int32_t  offset_uv;
+	struct persist_cal_cond cond;
 } __packed;
 
 struct persist_cal_dmm {

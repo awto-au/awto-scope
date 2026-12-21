@@ -106,6 +106,12 @@ int fpga_afe_apply(unsigned int ch, const struct fpga_afe *a)
 		s_afe_known[ch] = true;
 #ifdef CONFIG_AW2_UFM
 		persist_settings_touch();
+		const struct persist_cal_scope *c = persist_cal_scope();
+		const int step = a2k_cal_step(a->mv_per_div);
+
+		if (c->valid && step >= 0 && c->dac[ch][step]) {   /* zero the 0 V code for this range */
+			rc = fpga_offset_set(ch, c->dac[ch][step]);
+		}
 #endif
 	}
 	k_mutex_unlock(&s_afe_lock);

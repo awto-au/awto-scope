@@ -201,10 +201,20 @@ uint8_t scope_acq_get_timebase(void)
 	return tb;
 }
 
-/* Nominal gain (unity) until our own scope cal records exist (awto-2000#246, #336). */
+/* Stored scope cal gain for the channel and range (awto-2000#246); unity until a cal record exists. */
 uint16_t scope_acq_cal_gain(unsigned int mode, unsigned int ch, uint16_t mv_per_div)
 {
-	ARG_UNUSED(mode); ARG_UNUSED(ch); ARG_UNUSED(mv_per_div);
+	ARG_UNUSED(mode);
+#ifdef CONFIG_AW2_UFM
+	const struct persist_cal_scope *c = persist_cal_scope();
+	const int step = a2k_cal_step(mv_per_div);
+
+	if (c->valid && ch < 2 && step >= 0 && c->gain_q15[ch][step]) {
+		return c->gain_q15[ch][step];
+	}
+#else
+	ARG_UNUSED(ch); ARG_UNUSED(mv_per_div);
+#endif
 	return A2K_CAL_UNITY;
 }
 

@@ -264,8 +264,18 @@ int fpga_offset_set(unsigned int ch, uint16_t word)
 
 void fpga_awg_volts(int32_t peak_mv, int32_t off_mv, uint16_t *amp, uint16_t *off)
 {
-	float a = peak_mv / 1000.0f / 2.5f * 32767.0f;
-	float o = 32767.0f - off_mv / 1000.0f / 2.5f * 32767.0f;
+	float g = 1.0f, o_mv = 0.0f;
+
+#ifdef CONFIG_AW2_UFM
+	const struct persist_cal_awg *c = persist_cal_awg();
+
+	if (c->valid && c->gain_q15) {   /* out = g * req + o: ask for (want - o) / g (awto-2000#246) */
+		g = c->gain_q15 / 32768.0f;
+		o_mv = c->offset_uv / 1000.0f;
+	}
+#endif
+	float a = peak_mv / g / 1000.0f / 2.5f * 32767.0f;
+	float o = 32767.0f - (off_mv - o_mv) / g / 1000.0f / 2.5f * 32767.0f;
 
 	*amp = a < 0 ? 0 : a > 32767.0f ? 32767 : (uint16_t)a;   /* 1C is a signed word, as stock */
 	*off = o < 0 ? 0 : o > 65535.0f ? 65535 : (uint16_t)o;

@@ -11,6 +11,7 @@ scpi_result_t scpi_acq_mdepth_q(scpi_t *ctx);
 scpi_result_t scpi_auto_preset(scpi_t *ctx);
 scpi_result_t scpi_cal_start(scpi_t *ctx);
 scpi_result_t scpi_cal_status_q(scpi_t *ctx);
+scpi_result_t scpi_cal_abort(scpi_t *ctx);
 scpi_result_t scpi_save_wave(scpi_t *ctx);
 scpi_result_t scpi_load_wave(scpi_t *ctx);
 scpi_result_t scpi_sys_back(scpi_t *ctx);
@@ -49,6 +50,7 @@ scpi_result_t scpi_curs_ixdel_q(scpi_t *ctx);
 	{ .pattern = "AUTomotive:PRESet", .callback = scpi_auto_preset }, \
 	{ .pattern = "CALibrate:STARt", .callback = scpi_cal_start }, \
 	{ .pattern = "CALibrate:STATus?", .callback = scpi_cal_status_q }, \
+	{ .pattern = "CALibrate:ABORt", .callback = scpi_cal_abort }, \
 	{ .pattern = "SAVE:WAVeform", .callback = scpi_save_wave }, \
 	{ .pattern = "LOAD:WAVeform", .callback = scpi_load_wave }, \
 	{ .pattern = "SYSTem:BACKlight", .callback = scpi_sys_back }, \

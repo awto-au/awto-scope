@@ -26,6 +26,7 @@ target_sources(app PRIVATE
     src/main.c
     src/scope_acq.c
     src/meter.c
+    src/cal_run.c
     src/scope_cfg.c
     src/scope_view.c
     src/scope_autoset.c
