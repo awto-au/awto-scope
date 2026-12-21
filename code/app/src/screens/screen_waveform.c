@@ -6,6 +6,7 @@
 #include "scope_autoset.h"
 #include "scope_cfg.h"
 #include "scope_view.h"
+#include "a2k_board/persist.h"
 #include "screens/scope_menus.h"
 #include "a2k/dsp/meas_all.h"
 #include "a2k/dsp/cal.h"
@@ -374,8 +375,8 @@ static void update_scale_ui(const struct scope_cfg *c)
             snprintf(buf, sizeof(buf), "off");
         } else {
             a2k_fmt_si(v, sizeof(v), scope_vdiv_mv(h->vdiv) / 1000.0f * scope_probe_x(h->probe), "V");
-            snprintf(buf, sizeof(buf), "%s %s%s%s", v, scope_coupling_name(h->coupling),
-                     h->bw_limit ? " B" : "", h->invert ? " I" : "");
+            snprintf(buf, sizeof(buf), "%s %s%s%s%s", v, scope_coupling_name(h->coupling),
+                     h->bw_limit ? " B" : "", h->invert ? " I" : "", persist_cal_scope_ok(ch) ? "" : " U");   /* U = uncal */
         }
         set_text(s_ch[ch], buf);
         set_text_color(s_ch[ch], h->on ? ch_col(ch) : COL_DIM);

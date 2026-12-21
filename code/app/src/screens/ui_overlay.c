@@ -48,6 +48,12 @@ static void gauge_draw(lv_event_t *e)
 	fill(l, bx, by, BODY_W, BODY_H, lv_color_white());                  /* outline */
 	fill(l, bx + BODY_W, by + 3, 2, BODY_H - 6, lv_color_white());      /* tip */
 	fill(l, bx + 1, by + 1, BODY_W - 2, BODY_H - 2, lv_color_black());
+	if (p->absent) {   /* red slash: no battery fitted */
+		for (int i = 0; i < BODY_H - 4; i++) {
+			fill(l, bx + 4 + i * 2, by + BODY_H - 3 - i, 3, 2, lv_color_make(0xFF, 0x30, 0x30));
+		}
+		return;
+	}
 	if (!p->valid) {
 		return;
 	}
@@ -103,7 +109,7 @@ static void dialog_sync(const struct power_state *p)
 static void overlay_tick(void)
 {
 	const struct power_state *p = power_state();
-	uint32_t sig = p->level | (p->usb << 3) | (p->charging << 4) | (p->valid << 5) |
+	uint32_t sig = p->level | (p->usb << 3) | (p->charging << 4) | (p->valid << 5) | ((uint32_t)p->absent << 7) |
 		       ((uint32_t)((k_uptime_get() / BLINK_MS) & 1) << 6);
 
 	if (sig != s_sig && s_gauge) {

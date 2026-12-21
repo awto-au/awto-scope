@@ -31,6 +31,11 @@ extern bool g_is_renode;
 static struct power_state s_st;
 static int64_t s_last_act, s_next_sample, s_cd_end, s_press;
 static uint8_t s_low_n;
+/* No battery: the charger output floats and its status pin flaps between samples; a cell flips it once at end of
+ * charge. Two flips within four samples = no battery (awto-2000#376). */
+#define FLAP_SAMPLES 4
+#define FLAP_MAX     1
+static uint8_t s_chg_hist, s_chg_n;
 static bool s_low_posted, s_btn_armed;
 static void (*s_hook)(void);
 
@@ -117,6 +122,27 @@ static void sample(void)
 	if (rc) {
 		return;
 	}
+	if (!bi.vbus) {   /* running from the cell */
+		s_chg_n = 0;
+		s_st.absent = false;
+	} else {
+		s_chg_hist = (uint8_t)((s_chg_hist << 1) | bi.charging);
+		s_chg_n = MIN(s_chg_n + 1, FLAP_SAMPLES);
+		if (s_chg_n < FLAP_SAMPLES) {
+			s_st.valid = false;   /* not decided yet */
+			return;
+		}
+		const uint8_t flips = (uint8_t)__builtin_popcount((s_chg_hist ^ (s_chg_hist >> 1)) & ((1u << (FLAP_SAMPLES - 1)) - 1u));
+
+		s_st.absent = flips > FLAP_MAX;
+	}
+	if (s_st.absent) {
+		s_st.valid = false;
+		s_st.bat_mv = 0;
+		s_st.level = 0;
+		s_low_n = 0;
+		return;
+	}
 	s_st.bat_mv = bi.bat_mv;
 	s_st.level = level_for(bi.bat_mv, s_st.valid ? s_st.level : 0);
 	s_st.valid = true;
@@ -195,5 +221,6 @@ static uint8_t s_usb_mode;
 uint8_t persist_usb_mode_get(void) { return s_usb_mode; }
 int persist_usb_mode_set(uint8_t m) { s_usb_mode = m; return 0; }
 bool persist_scope_get(struct persist_scope_settings *out) { *out = s_scope; return s_scope.valid == 1; }
+int persist_save_error(void) { return 0; }
 void persist_scope_set(const struct persist_scope_settings *in) { s_scope = *in; s_scope.valid = 1; }
 #endif

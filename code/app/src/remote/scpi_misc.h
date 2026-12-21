@@ -31,6 +31,8 @@ scpi_result_t scpi_sys_info_q(scpi_t *ctx);
 scpi_result_t scpi_sys_serial(scpi_t *ctx);
 scpi_result_t scpi_sys_serial_q(scpi_t *ctx);
 scpi_result_t scpi_sys_batt_q(scpi_t *ctx);
+scpi_result_t scpi_sys_persist_q(scpi_t *ctx);
+scpi_result_t scpi_cal_valid_q(scpi_t *ctx);
 scpi_result_t scpi_sys_usbmode(scpi_t *ctx);
 scpi_result_t scpi_sys_usbmode_q(scpi_t *ctx);
 scpi_result_t scpi_sys_uid_q(scpi_t *ctx);
@@ -65,6 +67,8 @@ scpi_result_t scpi_curs_ixdel_q(scpi_t *ctx);
 	{ .pattern = "CALibrate:VERify?", .callback = scpi_cal_verify_q }, \
 	{ .pattern = "CALibrate:TIMes?", .callback = scpi_cal_times_q }, \
 	{ .pattern = "CALibrate:SHOW?", .callback = scpi_cal_show_q }, \
+	{ .pattern = "CALibrate:VALid?", .callback = scpi_cal_valid_q }, \
+	{ .pattern = "SYSTem:SETTings:ERRor?", .callback = scpi_sys_persist_q }, \
 	{ .pattern = "CALibrate:DIFF?", .callback = scpi_cal_diff_q }, \
 	{ .pattern = "SAVE:WAVeform", .callback = scpi_save_wave }, \
 	{ .pattern = "LOAD:WAVeform", .callback = scpi_load_wave }, \

@@ -23,7 +23,7 @@ struct acq_backend {
 /* Stopped, or trigger / timebase changed since gen was read: abandon the wait and re-arm. */
 bool scope_acq_cancelled(atomic_val_t gen);
 /* Last applied V/div for channel ch; applies the default first if the relays are unknown. */
-void scope_acq_afe(unsigned int ch, struct fpga_afe *afe);
+int scope_acq_afe(unsigned int ch, struct fpga_afe *afe);   /* relay state of ch; rc != 0: not applied, afe is a guess */
 /* Cal gain (Q15) for mode, channel and V/div; unity (nominal) until our own cal records exist. */
 uint16_t scope_acq_cal_gain(unsigned int mode, unsigned int ch, uint16_t mv_per_div);
 /* Polling period while armed: one display refresh, a result can't be shown sooner. */

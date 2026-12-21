@@ -22,6 +22,24 @@ static const scpi_choice_def_t s_funcs[] = {
 static struct dmm_reading s_held;
 static bool s_held_ok;
 
+/* A current-mode request is accepted at once; the voltage guard may refuse it seconds later. The refusal count at the
+ * request is kept, and the next DMM:FUNC?, DMM:MEAS? or *OPC? reports -221 once if it grew. */
+static uint32_t s_refuse_ref;
+static bool s_expect_refusal;
+
+static bool refusal_report(scpi_t *ctx)
+{
+	if (s_expect_refusal && !dmm_settling() && dmm_guard_refusals(NULL) != s_refuse_ref) {
+		s_expect_refusal = false;
+		SCPI_ErrorPush(ctx, SCPI_ERROR_SETTINGS_CONFLICT);
+		return true;
+	}
+	if (!dmm_settling()) {
+		s_expect_refusal = false;
+	}
+	return false;
+}
+
 /* DMM:FUNCtion <name>: same path as the DMM screen; current modes pass the voltage guard. */
 scpi_result_t scpi_dmm_func(scpi_t *ctx)
 {
@@ -31,7 +49,10 @@ scpi_result_t scpi_dmm_func(scpi_t *ctx)
 		return SCPI_RES_ERR;
 	}
 	s_held_ok = false;
+	s_refuse_ref = dmm_guard_refusals(NULL);
+	s_expect_refusal = true;
 	if (dmm_func_set((enum dmm_func)f)) {
+		s_expect_refusal = false;
 		SCPI_ErrorPush(ctx, SCPI_ERROR_EXECUTION_ERROR);
 		return SCPI_RES_ERR;
 	}
@@ -42,6 +63,7 @@ scpi_result_t scpi_dmm_func_q(scpi_t *ctx)
 {
 	const char *name = NULL;
 
+	(void)refusal_report(ctx);
 	SCPI_ChoiceToName(s_funcs, dmm_func_get(), &name);
 	SCPI_ResultMnemonic(ctx, name ? name : "NONE");
 	return SCPI_RES_OK;
@@ -51,8 +73,12 @@ scpi_result_t scpi_dmm_func_q(scpi_t *ctx)
  * IEEE 488.2: the reply is always "1"; a hang-guard expiry goes to the error queue as -200 (#337). */
 scpi_result_t scpi_opc_q(scpi_t *ctx)
 {
-	if (dmm_switch_wait() || scope_acq_settle_wait()) {
-		SCPI_ErrorPush(ctx, SCPI_ERROR_EXECUTION_ERROR);
+	const bool slow = dmm_switch_wait() || scope_acq_settle_wait();
+
+	if (slow || refusal_report(ctx)) {
+		if (slow) {
+			SCPI_ErrorPush(ctx, SCPI_ERROR_EXECUTION_ERROR);
+		}
 		/* libscpi omits the reply terminator when an error is set (#337) */
 		ctx->first_output = FALSE;
 		SCPI_ResultInt32(ctx, 1);
@@ -76,10 +102,11 @@ scpi_result_t scpi_dmm_meas_q(scpi_t *ctx)
 	float v = DMM_INVALID_VALUE;
 	bool ok;
 
+	(void)refusal_report(ctx);
 	if (!screen_dmm_hold()) {
 		s_held_ok = false;
 	} else if (!s_held_ok) {
-		int hrc = dmm_reading_get(&s_held, NULL);
+		int hrc = dmm_reading_fresh(&s_held, NULL);
 
 		s_held_ok = hrc == 0 || hrc == -EOVERFLOW;   /* OL decodes as -EOVERFLOW */
 	}
@@ -87,7 +114,7 @@ scpi_result_t scpi_dmm_meas_q(scpi_t *ctx)
 		r = s_held;
 		ok = true;
 	} else {
-		int rc = dmm_reading_get(&r, NULL);
+		int rc = dmm_reading_fresh(&r, NULL);
 
 		ok = rc == 0 || rc == -EOVERFLOW;
 	}
@@ -111,7 +138,7 @@ scpi_result_t scpi_dmm_hold(scpi_t *ctx)
 	s_held_ok = false;
 	screen_dmm_hold_set(on);
 	if (on) {
-		int hrc = dmm_reading_get(&s_held, NULL);
+		int hrc = dmm_reading_fresh(&s_held, NULL);
 
 		s_held_ok = hrc == 0 || hrc == -EOVERFLOW;   /* OL decodes as -EOVERFLOW */
 	}

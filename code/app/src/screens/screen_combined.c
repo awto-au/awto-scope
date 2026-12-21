@@ -1,8 +1,8 @@
 /* Combined screen (awto-2000#255, layout B2): DMM value band on top, CH1 / CH2 / AWG traces on
  * one shared graticule, a measurement row below. DMM current mode paints the band red (#256).
  * Keys: UP/DOWN trigger level, LEFT/RIGHT time/div, TRIG edge, RUN run/stop, F1 next DMM
- * function, F4 summary screen. Sources: CH1 = scope_acq; CH2 has no capture path yet (shown
- * "--"); AWG = ideal sine at the set frequency when the AWG driver is built. */
+ * function, F4 summary screen. Sources: CH1/CH2 = scope_acq; AWG = the current shape table at the
+ * set frequency, amplitude and offset on its own V/div (shown), when the AWG driver is built. */
 #include "screens/screen_combined.h"
 #include "screens/keys.h"
 #include "screens/screen_home.h"
@@ -13,6 +13,7 @@
 #include "screens/dmm_text.h"
 #include "a2k_board/fpga.h"
 #include "a2k_board/unit_id.h"
+#include "a2k_board/persist.h"
 #include "scope_acq.h"
 #include "scope_cfg.h"
 #include "a2k/dsp/meas_all.h"
@@ -21,6 +22,7 @@
 #endif
 #include <errno.h>
 #include <math.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 #include <lvgl.h>
@@ -64,7 +66,7 @@ extern const uint8_t font_dmm_band_strips;
 #define STRIP_CP(ci, k) (0xE000 + 16 * (ci) + (k))
 #define VAL_CH 7
 
-/* AWG trace: one point per AWG_STEP px; shown 2 div pp at AWG_OFF_DIV below centre */
+/* AWG trace: one point per AWG_STEP px; lane centred AWG_OFF_DIV below centre, 1 div = AWG_LANE_MV steps (1-2-5) */
 #define AWG_STEP    3
 #define AWG_PTS     (GW / AWG_STEP)
 #define AWG_OFF_DIV (-2.6f)
@@ -78,6 +80,9 @@ static lv_obj_t *s_meas[3];
 static lv_point_precise_t *s_pts, *s_pts2, *s_apts;   /* heap while the screen is open */
 static struct scope_frame *s_frame;
 static uint32_t s_seen, s_dmm_seen;
+#if defined(CONFIG_AW2_AWG)
+static uint32_t s_awg_gen;
+#endif
 static int s_cur = -1;   /* band drawn as current mode: -1 = not yet */
 
 static bool s_amp_unit;   /* newest reading is in amperes */
@@ -231,11 +236,11 @@ static void update_scale_ui(void)
 	snprintf(b, sizeof(b), "%s/div", t);
 	set_text(s_tb, b);
 	fmt_vdiv(v, sizeof(v), ch1_mv());
-	snprintf(b, sizeof(b), "CH1 %s", v);
+	snprintf(b, sizeof(b), "CH1 %s%s", v, persist_cal_scope_ok(0) ? "" : "u");   /* u = uncal */
 	set_text(s_vdiv1, b);
 	if (fpga_afe_get(1, &a) == 0) {
 		fmt_vdiv(v, sizeof(v), a.mv_per_div);
-		snprintf(b, sizeof(b), "CH2 %s", v);
+		snprintf(b, sizeof(b), "CH2 %s%s", v, persist_cal_scope_ok(1) ? "" : "u");
 	} else {
 		snprintf(b, sizeof(b), "CH2 --");
 	}
@@ -250,17 +255,36 @@ static void update_run_ui(void)
 	lv_obj_set_style_text_color(s_run, run ? C_CH2 : lv_color_make(0xFF, 0x40, 0x40), LV_PART_MAIN);
 }
 
+#if defined(CONFIG_AW2_AWG)
+/* Lane V/div: smallest 1-2-5 step (mV) that holds offset +- peak inside one division. */
+static float awg_lane_mv(const struct awg_cfg *c)
+{
+	const float full = (float)c->peak_mv + (float)abs(c->off_mv);
+	float mv = 10.0f;
+
+	while (mv < full) {
+		mv *= (mv < 20.0f || (mv >= 100.0f && mv < 200.0f) || (mv >= 1000.0f && mv < 2000.0f)) ? 2.0f : 2.5f;
+	}
+	return mv;
+}
+#endif
+
 static void awg_trace(void)
 {
 #if defined(CONFIG_AW2_AWG)
+	const struct awg_cfg *c = awg_cfg();
 	float pxdiv = (float)GW / A2K_HDIV;
 	float pxdivy = (float)GH / A2K_VDIV;
 	float t_div = (float)a2k_tb_ns[scope_acq_get_timebase()] * 1e-9f;
 	float cyc_px = pxdiv * (1.0f / awg_freq_get()) / t_div;   /* px per AWG period */
 	float cy = GH / 2 - AWG_OFF_DIV * pxdivy;
+	const float lane = awg_lane_mv(c);
 
 	for (int i = 0; i < AWG_PTS; i++) {
-		float y = cy - pxdivy * sinf(6.2831853f * (float)(i * AWG_STEP) / cyc_px);
+		float ph = (float)(i * AWG_STEP) / cyc_px;
+		unsigned idx = (unsigned)((ph - floorf(ph)) * (float)A2K_AWG_PTS) % A2K_AWG_PTS;
+		float mv = (float)c->off_mv + (float)c->peak_mv * (float)awg_sample(idx) / (float)A2K_AWG_FULL;
+		float y = cy - pxdivy * mv / lane;
 
 		s_apts[i].x = (lv_value_precise_t)(i * AWG_STEP);
 		s_apts[i].y = (lv_value_precise_t)CLAMP((int)y, 0, GH - 1);
@@ -275,10 +299,11 @@ static void update_awg_ui(void)
 
 	if (on) {
 #if defined(CONFIG_AW2_AWG)
-		char f[12], b[24];
+		char f[12], b[24], d[12];
 
 		a2k_fmt_si(f, sizeof(f), (float)awg_freq_get(), "Hz");
-		snprintf(b, sizeof(b), "AWG f %s", f);
+		a2k_fmt_si(d, sizeof(d), awg_lane_mv(awg_cfg()) / 1000.0f, "V");
+		snprintf(b, sizeof(b), "AWG %s\n%s/d", f, d);
 		set_text(s_meas[2], b);
 #endif
 		awg_trace();
@@ -511,9 +536,17 @@ static void render_dmm(void)
 		set_text(s_unit, "");
 		s_dmm_seen = 0;
 	}
-	int rc = dmm_reading_get(&r, &seq);
+	int rc = dmm_reading_fresh(&r, &seq);
 
-	if (rc == -EAGAIN || seq == s_dmm_seen) {
+	if (rc == -ETIMEDOUT) {   /* meter stopped sending */
+		if (s_dmm_seen != UINT32_MAX) {
+			s_dmm_seen = UINT32_MAX;
+			put_value("----");
+			set_text(s_unit, "");
+		}
+		return;
+	}
+	if (rc == -EAGAIN || rc == -ESTALE || seq == s_dmm_seen) {
 		return;
 	}
 	s_dmm_seen = seq;
@@ -607,6 +640,12 @@ void screen_combined_render(void *ctx)
 		return;
 	}
 	render_dmm();
+#if defined(CONFIG_AW2_AWG)
+	if (awg_gen() != s_awg_gen) {   /* shape, amplitude, offset, frequency or on/off changed */
+		s_awg_gen = awg_gen();
+		update_awg_ui();
+	}
+#endif
 	if (!scope_acq_latest(s_frame, &s_seen)) {
 		return;
 	}

@@ -46,6 +46,9 @@ const a2k_drv_t *dmm_status(void);
 /* Newest complete frame decoded. Returns 0, -EAGAIN (no frame yet) or the decode result:
  * -EOVERFLOW for DMM_OVERLOAD, -EBADMSG for DMM_INVALID. *seq gets the frame number. */
 int dmm_reading_get(struct dmm_reading *out, uint32_t *seq);
+/* dmm_reading_get for users: -ETIMEDOUT when the newest frame is older than the meter's slowest frame gap (no live reading),
+ * -ESTALE while a function switch is running or the frame's unit/mode is not the selected function. */
+int dmm_reading_fresh(struct dmm_reading *out, uint32_t *seq);
 /* Raw low nibbles of the newest frame. */
 int dmm_frame_get(uint8_t out[DMM_FRAME_LEN]);
 void dmm_stats_get(struct dmm_stats *out);

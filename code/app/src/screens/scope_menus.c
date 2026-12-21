@@ -7,6 +7,7 @@
 #include "a2k/dsp/meas_all.h"
 #include "a2k/dsp/scale.h"
 #include <stdio.h>
+#include <errno.h>
 #include <string.h>
 #include <zephyr/kernel.h>
 #include <zephyr/sys/util.h>
@@ -251,32 +252,77 @@ static bool arrow_cur(uint8_t key)
 /* ---- save / recall ---- */
 static void v_slot(char *b, size_t n) { snprintf(b, n, "W%u%s", s_slot + 1, scope_store_wave_used(s_slot) ? "*" : ""); }
 static void a_slot(void) { s_slot = (s_slot + 1) % SCOPE_STORE_WAVES; }
+/* Result of the last save / recall shown in its own cell for FB_MS. The message is read for ~2 s, then the cell
+ * returns to its idle text. */
+#define FB_MS 2000
+static void (*s_fb_act)(void);
+static int s_fb_rc;
+static int64_t s_fb_until;
+
+static void fb_set(void (*act)(void), int rc)
+{
+	s_fb_act = act;
+	s_fb_rc = rc;
+	s_fb_until = k_uptime_get() + FB_MS;
+}
+
+static void fb_val(void (*act)(void), char *b, size_t n, const char *idle, const char *ok)
+{
+	if (s_fb_act == act && k_uptime_get() < s_fb_until) {
+		if (s_fb_rc == 0) {
+			snprintf(b, n, "%s", ok);
+		} else if (s_fb_rc == -ENOENT) {
+			snprintf(b, n, "empty");
+		} else if (s_fb_rc == -ENODATA) {
+			snprintf(b, n, "no frame");
+		} else {
+			snprintf(b, n, "err %d", s_fb_rc);
+		}
+	} else {
+		snprintf(b, n, "%s", idle);
+	}
+}
+static void a_wsave(void);
+static void a_wload(void);
+static void v_wsave(char *b, size_t n) { fb_val(a_wsave, b, n, "RAM only", "kept (RAM)"); }
+static void v_wload(char *b, size_t n) { fb_val(a_wload, b, n, "", ""); }
 static void a_wsave(void)
 {
 	if (s_frame && s_frame->seq) {
-		scope_store_save_wave(s_slot, s_frame);
+		fb_set(a_wsave, scope_store_save_wave(s_slot, s_frame));
+	} else {
+		fb_set(a_wsave, -ENODATA);
 	}
 }
 static void a_wload(void)
 {
-	if (scope_store_load_wave(s_slot, &s_recall) == 0) {
+	int rc = scope_store_load_wave(s_slot, &s_recall);
+
+	fb_set(a_wload, rc);
+	if (rc == 0) {
 		scope_acq_stop();
 		s_recall_pending = true;
 	}
 }
 static void a_sv_b(void) { s_page = P_SAVE_B; }
+static void a_s1(void);
+static void a_l1(void);
+static void a_s2(void);
+static void a_l2(void);
 static void save_setup(unsigned int n)
 {
 	struct scope_setup s;
 
 	scope_setup_get(&s);
-	scope_store_save_setup(n, &s);
+	fb_set(n ? a_s2 : a_s1, scope_store_save_setup(n, &s));
 }
 static void load_setup(unsigned int n)
 {
 	struct scope_setup s;
+	int rc = scope_store_load_setup(n, &s);
 
-	if (scope_store_load_setup(n, &s) == 0) {
+	fb_set(n ? a_l2 : a_l1, rc);
+	if (rc == 0) {
 		scope_setup_apply(&s);
 	}
 }
@@ -284,6 +330,10 @@ static void a_s1(void) { save_setup(0); }
 static void a_l1(void) { load_setup(0); }
 static void a_s2(void) { save_setup(1); }
 static void a_l2(void) { load_setup(1); }
+static void v_s1(char *b, size_t n) { fb_val(a_s1, b, n, "", "saved"); }
+static void v_l1(char *b, size_t n) { fb_val(a_l1, b, n, "", "loaded"); }
+static void v_s2(char *b, size_t n) { fb_val(a_s2, b, n, "", "saved"); }
+static void v_l2(char *b, size_t n) { fb_val(a_l2, b, n, "", "loaded"); }
 
 static const struct page pages[P_COUNT] = {
 	[P_CH_A] = { { { "Coupl", v_cpl, a_cpl }, { "BW lim", v_bw, a_bw }, { "Probe", v_probe, a_probe },
@@ -304,10 +354,10 @@ static const struct page pages[P_COUNT] = {
 		     arrow_meas },
 	[P_CUR] = { { { "Mode", v_cmode, a_cmode }, { "Source", v_csrc, a_csrc }, { "Cursor", v_csel, a_csel },
 		      { NULL, NULL, NULL } }, arrow_cur },
-	[P_SAVE_A] = { { { "Slot", v_slot, a_slot }, { "Save wave", NULL, a_wsave }, { "Recall", NULL, a_wload },
+	[P_SAVE_A] = { { { "Slot", v_slot, a_slot }, { "Save wave", v_wsave, a_wsave }, { "Recall", v_wload, a_wload },
 			 { "Setups", NULL, a_sv_b } }, NULL },
-	[P_SAVE_B] = { { { "Save C1", NULL, a_s1 }, { "Recall C1", NULL, a_l1 }, { "Save C2", NULL, a_s2 },
-			 { "Recall C2", NULL, a_l2 } }, NULL },
+	[P_SAVE_B] = { { { "Save C1", v_s1, a_s1 }, { "Recall C1", v_l1, a_l1 }, { "Save C2", v_s2, a_s2 },
+			 { "Recall C2", v_l2, a_l2 } }, NULL },
 };
 
 void scope_menus_create(lv_obj_t *parent, int y, int h)

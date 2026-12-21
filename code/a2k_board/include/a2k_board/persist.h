@@ -154,11 +154,27 @@ static inline void persist_last_mode_set(uint8_t m) { (void)m; }
 
 /* Run from a periodic loop (<= 100 ms): saves a debounced settings change. */
 void persist_poll(void);
+/* Result of the last background settings save: 0, or the error (settings not stored). */
+int persist_save_error(void);
 
 /* Live cal copies; edit, set .valid = 1, then persist_cal_save(id). */
 struct persist_cal_scope *persist_cal_scope(void);
 struct persist_cal_awg   *persist_cal_awg(void);
 struct persist_cal_dmm   *persist_cal_dmm(void);
+
+/* Valid cal record covering this scope channel / the AWG; false = values run on nominal gain and offsets (uncal). */
+#ifdef CONFIG_AW2_UFM
+static inline bool persist_cal_scope_ok(unsigned int ch)
+{
+	const struct persist_cal_scope *c = persist_cal_scope();
+
+	return c->valid && ch < 2 && (c->ch_mask & (1u << ch));
+}
+static inline bool persist_cal_awg_ok(void) { return persist_cal_awg()->valid && persist_cal_awg()->gain_q15; }
+#else
+static inline bool persist_cal_scope_ok(unsigned int ch) { (void)ch; return false; }
+static inline bool persist_cal_awg_ok(void) { return false; }
+#endif
 
 /* Explicit request only: UFM_ID_CAL_SCOPE / _AWG / _DMM. */
 int persist_cal_save(uint8_t id);

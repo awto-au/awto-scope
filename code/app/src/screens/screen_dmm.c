@@ -70,6 +70,7 @@ static lv_obj_t *s_tags, *s_unit, *s_bar, *s_minmax, *s_maxl, *s_info, *s_key[4]
 #define KEY_ON   lv_color_make(0x40, 0xD0, 0x60)
 #define KEY_TEXT lv_color_make(0x00, 0x00, 0x00)
 static uint32_t s_seen, s_refuse_seen, s_refuse_until;
+static bool s_stale;   /* "----" is on the display */
 static bool s_skip_cur;   /* after a refusal the next step jumps over A/mA */
 static char s_refuse_msg[40];
 static bool s_hold, s_hold_drawn, s_rel, s_rel_arm, s_mm_valid;
@@ -397,11 +398,24 @@ void screen_dmm_render(void *ctx)
 	if (s_hold != s_hold_drawn) {   /* set from SCPI */
 		show_keys();
 	}
-	int rc = dmm_reading_get(&r, &seq);
+	int rc = dmm_reading_fresh(&r, &seq);
 
-	if (rc == -EAGAIN || seq == s_seen || s_hold) {
+	if (rc == -ETIMEDOUT && !s_hold) {   /* meter stopped sending: not a live reading */
+		if (!s_stale) {
+			s_stale = true;
+			put_value("----", false);
+			lv_bar_set_value(s_bar, 0, LV_ANIM_OFF);
+			set_text(s_info, "no meter frames");
+		}
 		return;
 	}
+	if (rc == -ESTALE && !s_hold) {   /* function switch running */
+		return;
+	}
+	if (rc == -EAGAIN || (seq == s_seen && !s_stale) || s_hold) {
+		return;
+	}
+	s_stale = false;
 	s_seen = seq;
 	if (rc == -EBADMSG) {
 		lv_label_set_text(s_info, "bad frame");

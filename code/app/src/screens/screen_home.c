@@ -5,6 +5,7 @@
 #include "a2k/ui/screen_mgr.h"
 #include "a2k_board/battery.h"
 #include "a2k_board/power.h"
+#include "a2k_board/persist.h"
 #include "a2k_board/dmm.h"
 #include "a2k_board/fpga.h"
 #include "a2k_board/unit_id.h"
@@ -193,7 +194,9 @@ static void fill_channels(char *out, size_t n)
 			snprintf(part[ch], sizeof(part[ch]), "%s %s", v, a.dc ? "DC" : "AC");
 		}
 	}
-	snprintf(out, n, "%s / %s", part[0], part[1]);
+	const bool u0 = !persist_cal_scope_ok(0), u1 = !persist_cal_scope_ok(1);
+
+	snprintf(out, n, "%s / %s%s", part[0], part[1], u0 && u1 ? "  UNCAL" : u0 ? "  UNCAL 1" : u1 ? "  UNCAL 2" : "");
 }
 
 static void fill_values(void)
@@ -208,7 +211,7 @@ static void fill_values(void)
 
 	snprintf(s_val[R_UID], VAL_LEN, "%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x", u[0], u[1],
 		 u[2], u[3], u[4], u[5], u[6], u[7], u[8], u[9], u[10], u[11]);
-	if (dmm_reading_get(&r, &seq) == 0) {
+	if (dmm_reading_fresh(&r, &seq) == 0) {
 		dmm_reading_text(&r, dmm, sizeof(dmm));
 		snprintf(s_val[R_DMM], VAL_LEN, "%s", dmm);
 	} else {
@@ -226,7 +229,11 @@ static void fill_values(void)
 
 	snprintf(usb, sizeof(usb), "%s %u/%d", bi.charging ? "USB chg" : bi.vbus ? "USB full" : "bat",
 		 ps->level, POWER_LEVELS);
-	if (brc == 0) {
+	if (ps->absent) {
+		snprintf(s_val[R_PWR], VAL_LEN, "no battery  USB");
+	} else if (!ps->valid) {
+		snprintf(s_val[R_PWR], VAL_LEN, "--  %s", bi.vbus ? "USB" : "bat");
+	} else if (brc == 0) {
 		snprintf(s_val[R_PWR], VAL_LEN, "%d.%02d V  %s", bi.bat_mv / 1000, bi.bat_mv % 1000 / 10, usb);
 	} else {
 		snprintf(s_val[R_PWR], VAL_LEN, "--  %s", usb);
@@ -236,7 +243,7 @@ static void fill_values(void)
 	uint32_t s = k_uptime_seconds();
 
 	if (brc == 0) {
-		snprintf(s_val[R_MCU], VAL_LEN, "%d\xc2\xb0" "C %d.%02dV up %u:%02u:%02u", bi.temp_c10 / 10,
+		snprintf(s_val[R_MCU], VAL_LEN, "~%d\xc2\xb0" "C %d.%02dV up %u:%02u:%02u", bi.temp_c10 / 10,
 			 bi.vdda_mv / 1000, bi.vdda_mv % 1000 / 10, s / 3600, s / 60 % 60, s % 60);
 	} else {
 		snprintf(s_val[R_MCU], VAL_LEN, "--\xc2\xb0" "C  up %u:%02u:%02u", s / 3600, s / 60 % 60, s % 60);

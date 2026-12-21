@@ -7,6 +7,12 @@
 #ifndef SCPI_ERROR_DATA_CORRUPT
 #define SCPI_ERROR_DATA_CORRUPT (-230)
 #endif
+#ifndef SCPI_ERROR_SETTINGS_CONFLICT
+#define SCPI_ERROR_SETTINGS_CONFLICT (-221)
+#endif
+#ifndef SCPI_ERROR_HARDWARE_MISSING
+#define SCPI_ERROR_HARDWARE_MISSING (-241)
+#endif
 
 scpi_result_t scpi_dmm_func(scpi_t *ctx);
 scpi_result_t scpi_dmm_func_q(scpi_t *ctx);

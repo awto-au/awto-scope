@@ -72,7 +72,9 @@ int scope_store_save_setup(unsigned int n, const struct scope_setup *s)
 	s_setups.s[n] = *s;
 	s_setups.used |= BIT(n);
 #if defined(CONFIG_AW2_SETTINGS_PERSIST)
-	return ufm_store_save(SETUP_UFM_ID, (const uint8_t *)&s_setups, sizeof(s_setups));
+	int rc = ufm_store_save(SETUP_UFM_ID, (const uint8_t *)&s_setups, sizeof(s_setups));
+
+	return rc == -ENOSPC ? persist_compact() : rc;   /* log full: the compact rewrites s_setups with the rest */
 #else
 	return 0;
 #endif

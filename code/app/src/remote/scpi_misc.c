@@ -11,6 +11,7 @@
 #include <zephyr/sys/reboot.h>
 #include "a2k_board/fpga.h"
 #include "a2k_board/persist.h"
+#include "remote/scpi_dmm.h"
 #include "a2k_board/backlight.h"
 #include "a2k_board/power.h"
 #include "a2k_board/unit_id.h"
@@ -246,6 +247,22 @@ scpi_result_t scpi_cal_times_q(scpi_t *ctx)
 /* :CALibrate:SHOW?: the stored record, one text per line. */
 scpi_result_t scpi_cal_show_q(scpi_t *ctx) { return lines_q(ctx, cal_show_line, 0); }
 
+/* :CALibrate:VALid? -> CH1, CH2, AWG: 1 = a valid cal record covers it, 0 = running on nominal values (uncal). */
+scpi_result_t scpi_cal_valid_q(scpi_t *ctx)
+{
+	SCPI_ResultBool(ctx, persist_cal_scope_ok(0));
+	SCPI_ResultBool(ctx, persist_cal_scope_ok(1));
+	SCPI_ResultBool(ctx, persist_cal_awg_ok());
+	return SCPI_RES_OK;
+}
+
+/* :SYSTem:SETTings:ERRor? -> 0, or the errno of the last background settings save that failed (settings not stored). */
+scpi_result_t scpi_sys_persist_q(scpi_t *ctx)
+{
+	SCPI_ResultInt32(ctx, persist_save_error());
+	return SCPI_RES_OK;
+}
+
 /* :CALibrate:DIFF?: what the last run changed vs the record before it. */
 scpi_result_t scpi_cal_diff_q(scpi_t *ctx) { return lines_q(ctx, cal_diff_line, 0); }
 
@@ -429,11 +446,19 @@ scpi_result_t scpi_sys_usbmode_q(scpi_t *ctx)
 	return SCPI_RES_OK;
 }
 
-/* :SYSTem:BATTery? -> level 0..4, charging 0|1. The gauge has 0..POWER_LEVELS bars; the top two share 4. */
+/* :SYSTem:BATTery? -> level 0..4, charging 0|1; error -241 with no battery, -230 before the first sample. The gauge has 0..POWER_LEVELS bars; the top two share 4. */
 scpi_result_t scpi_sys_batt_q(scpi_t *ctx)
 {
 	const struct power_state *ps = power_state();
 
+	if (ps->absent) {
+		SCPI_ErrorPush(ctx, SCPI_ERROR_HARDWARE_MISSING);   /* USB-powered, no battery fitted */
+		return SCPI_RES_ERR;
+	}
+	if (!ps->valid) {
+		SCPI_ErrorPush(ctx, SCPI_ERROR_DATA_CORRUPT);   /* no sample yet */
+		return SCPI_RES_ERR;
+	}
 	SCPI_ResultUInt32(ctx, MIN(ps->level, 4u));
 	SCPI_ResultBool(ctx, ps->charging);
 	return SCPI_RES_OK;

@@ -31,6 +31,7 @@ static uint8_t s_work[DMM_FRAME_LEN];      /* ISR: frame being assembled */
 static uint8_t s_latest[DMM_FRAME_LEN];    /* ISR: last complete frame */
 static uint8_t s_next;                     /* next expected sequence number, 0 = hunting */
 static uint32_t s_seq;                     /* complete frames received */
+static volatile int64_t s_latest_ms;       /* uptime of the last complete frame */
 static struct dmm_stats s_stats;
 
 /* ── USART2 receive ─────────────────────────────────────────────────────── */
@@ -55,6 +56,7 @@ static void rx_byte(uint8_t b)
 	if (seq == DMM_FRAME_LEN) {
 		memcpy(s_latest, s_work, sizeof(s_latest));
 		s_seq++;
+		s_latest_ms = k_uptime_get();
 		s_stats.frames_ok++;
 		s_next = 0;
 	} else {
@@ -399,6 +401,14 @@ static bool guard_pass(void)
 
 bool dmm_is_current_mode(void) { return dmm_func_is_current(s_func); }
 
+/* Frame older than this = no reading. Volts and ohm modes: 1.25 x the slowest measured frame gap (mV, 900 ms, #313).
+ * Cap: an open input sends one frame, then none for 6 s+ (#313): 1.25 x 6 s. */
+#define STALE_MS     (900 * 5 / 4)
+#define STALE_CAP_MS (6000 * 5 / 4)
+
+static int64_t stale_limit_ms(void) { return s_func == DMM_FN_CAP ? STALE_CAP_MS : STALE_MS; }
+static bool frame_is_current_func(const struct dmm_reading *r) { return frame_matches(s_func, r); }
+
 uint32_t dmm_guard_refusals(int32_t *mv)
 {
 	if (mv) {
@@ -556,6 +566,8 @@ enum dmm_func dmm_func_get(void)
 	k_work_schedule(&s_check_work, K_MSEC(CHECK_MS)); } while (0)   /* ~1 s of stock waits: off the boot path */
 #else
 #define FRONT_START() do { } while (0)
+static int64_t stale_limit_ms(void) { return 1125; }
+static bool frame_is_current_func(const struct dmm_reading *r) { return true; }
 bool dmm_func_supported(enum dmm_func f) { return false; }
 int dmm_func_set(enum dmm_func f) { return -ENOTSUP; }
 enum dmm_func dmm_func_get(void) { return DMM_FN_DCV; }
@@ -627,6 +639,22 @@ int dmm_reading_get(struct dmm_reading *out, uint32_t *seq)
 		return -EAGAIN;
 	}
 	return dmm_decode(nib, out);
+}
+
+int dmm_reading_fresh(struct dmm_reading *out, uint32_t *seq)
+{
+	int rc = dmm_reading_get(out, seq);
+
+	if (rc == -EAGAIN) {
+		return rc;
+	}
+	if (k_uptime_get() - s_latest_ms > stale_limit_ms()) {
+		return -ETIMEDOUT;   /* the meter stopped sending: not a live reading */
+	}
+	if (dmm_settling() || (out->status != DMM_INVALID && !frame_is_current_func(out))) {
+		return -ESTALE;      /* frame from before the function switch finished */
+	}
+	return rc;
 }
 
 void dmm_stats_get(struct dmm_stats *out)

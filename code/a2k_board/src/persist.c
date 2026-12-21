@@ -28,6 +28,7 @@ static struct persist_cal_dmm   s_dmm;
 static struct persist_settings  s_saved;   /* last loaded or saved; skips saves that change nothing */
 static uint8_t  s_have;                    /* bit per ufm_id: a record exists */
 static bool     s_armed, s_pending;
+static int      s_save_err;   /* result of the last settings save, 0 = ok */
 static int64_t  s_deadline;
 static uint8_t  s_boot_to, s_last_mode;   /* live copies of the settings fields */
 static struct persist_sys s_sys;
@@ -232,13 +233,23 @@ void persist_poll(void)
 	}
 	int rc = ufm_store_save(UFM_ID_SETTINGS, (const uint8_t *)&now, sizeof(now));
 
+	if (rc == -ENOSPC) {   /* log full: rewrite the live records into a fresh UFM */
+		rc = persist_compact();
+		s_save_err = rc;
+		if (rc == 0) {
+			return;   /* persist_compact stored the current settings */
+		}
+	}
+	s_save_err = rc;
 	if (rc) {
-		LOG_ERR("persist: settings save failed: %d", rc);   /* -ENOSPC: needs an explicit compact */
+		LOG_ERR("persist: settings save failed: %d", rc);
 		return;
 	}
 	s_saved = now;
 	s_have |= BIT(UFM_ID_SETTINGS);
 }
+
+int persist_save_error(void) { return s_save_err; }
 
 struct persist_cal_scope *persist_cal_scope(void) { return &s_scope; }
 struct persist_cal_awg   *persist_cal_awg(void)   { return &s_awg; }

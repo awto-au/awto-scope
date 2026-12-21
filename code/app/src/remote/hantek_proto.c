@@ -391,7 +391,7 @@ static void dmm_read(void)
 			m.mode = i;
 		}
 	}
-	rc = dmm_reading_get(&rd, &seq);
+	rc = dmm_reading_fresh(&rd, &seq);
 	if (rc == 0 || rc == -EOVERFLOW) {
 		m.acdc = (rd.flags & DMM_FLAG_DC) ? 1 : (rd.flags & DMM_FLAG_AC) ? 2 : 0;
 		m.neg = rd.count < 0;

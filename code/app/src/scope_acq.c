@@ -479,15 +479,19 @@ bool scope_acq_cancelled(atomic_val_t gen)
 	return !atomic_get(&s_running) || atomic_get(&s_trig_gen) != gen;
 }
 
-void scope_acq_afe(unsigned int ch, struct fpga_afe *afe)
+int scope_acq_afe(unsigned int ch, struct fpga_afe *afe)
 {
 	/* volts need a known V/div: latching relays are unknown until first set */
 	if (fpga_afe_get(ch, afe)) {
 		*afe = FPGA_AFE_DEFAULT;
-		if (fpga_afe_apply(ch, afe)) {
+		int rc = fpga_afe_apply(ch, afe);
+
+		if (rc) {
 			LOG_WRN("scope_acq: default CH%u front end not applied", ch + 1);
+			return rc;   /* the V/div is a guess: no frame under it */
 		}
 	}
+	return 0;
 }
 
 static int arm(const struct fpga_trigger *t)
@@ -1382,10 +1386,9 @@ static int aw2_capture_dual(struct scope_frame *f, atomic_val_t gen, const struc
 	fill.post = 0;
 	trig.auto_ms = MAX(AUTO_MIN_MS, fpga_capture_window_ms(&fill));
 	sweep_apply(&trig, f);
-	scope_acq_afe(0, &afe[0]);
-	scope_acq_afe(1, &afe[1]);
+	const int afe_rc = scope_acq_afe(0, &afe[0]) ?: scope_acq_afe(1, &afe[1]);
 	const uint32_t t0 = k_cycle_get_32();
-	int rc = fast_route(-1);
+	int rc = afe_rc ?: fast_route(-1);
 
 	rc = rc ?: capture(&trig, gen, &wp, &forced);
 	const uint32_t t1 = k_cycle_get_32();

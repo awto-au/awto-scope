@@ -10,7 +10,8 @@ enum power_why { POWER_WHY_NONE, POWER_WHY_LOW, POWER_WHY_IDLE, POWER_WHY_BUTTON
 
 struct power_state {
 	uint8_t level;        /* 0..POWER_LEVELS bars */
-	bool    valid;        /* a battery sample has been taken */
+	bool    valid;        /* a battery is connected and its level has been measured */
+	bool    absent;       /* VBUS present and the charger status flaps: no battery (awto-2000#376) */
 	bool    usb;          /* VBUS present: dim and auto-off are off */
 	bool    charging;     /* VBUS and charger active */
 	int32_t bat_mv;

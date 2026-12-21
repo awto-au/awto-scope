@@ -33,11 +33,11 @@ static const char *const s_item_txt[N_ITEMS] = { "Run calibration + verify", "Ve
 						 "What changed" };
 static const char *const s_wiring[] = {
 	"Wire before starting:",
-	"  AWG out  ->  CH1",
-	"  AWG out  ->  DMM V / COM",
-	"CH1 only (CH2: awto-2000#338)",
-	"About 20 s. Scope, AWG and DMM settings",
-	"are restored afterwards.",
+	"  AWG out -> CH1 and DMM V/COM",
+	"  AWG out -> CH2 (optional): unwired = UNCAL",
+	"Verify checks against the AWG model and",
+	"DMM that made the cal, not an external",
+	"reference (awto-2000#334). About 30 s.",
 };
 
 static lv_obj_t *s_scr, *s_title, *s_hint, *s_sel, *s_bar, *s_bar_fill;

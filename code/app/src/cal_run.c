@@ -22,6 +22,7 @@
 #include "a2k_board/dmm.h"
 #include "a2k_board/fpga.h"
 #include "a2k_board/persist.h"
+#include "a2k_board/power.h"
 #include "scope_acq.h"
 #include "scope_cfg.h"
 
@@ -82,6 +83,7 @@ static uint32_t s_total_ms, s_run_ms;
 static const char *s_cur_stage = "";
 static unsigned int s_stage_no, s_stage_n;
 static bool s_verify_only;
+static uint8_t s_unwired;   /* channels the last cal run skipped: no test signal */
 
 static void msg(const char *fmt, ...) __printf_like(1, 2);
 
@@ -259,7 +261,7 @@ static void conditions(struct persist_cal_cond *c, uint32_t unix_s, uint32_t seq
 	c->temp_c10 = INT16_MIN;
 	if (battery_sample(&bi) == 0) {
 		c->temp_c10 = bi.temp_c10;
-		c->vbat_mv = (uint16_t)MIN(bi.bat_mv, UINT16_MAX);
+		c->vbat_mv = power_state()->valid ? (uint16_t)MIN(bi.bat_mv, UINT16_MAX) : 0;   /* 0 = no battery / unknown */
 	}
 }
 
@@ -432,12 +434,42 @@ static int level_range(unsigned int ch, unsigned int step, struct range_res *r)
 	return 0;
 }
 
+/* Stored gain is q15 0x4000..0xFFFF: raw gain 0.5..2.0. Outside that the input carries no usable test signal. */
+#define RAW_GAIN_MIN      0.5f
+#define RAW_GAIN_MAX      2.0f
+#define PROBE_STEP        5       /* 500 mV/div: +-1.5 V = +-75 codes, attenuator group HI, far from clipping */
+
+/* The AWG's +-level must move the channel by roughly the nominal span; -ENODATA when it does not (nothing wired). */
+static int signal_probe(unsigned int ch)
+{
+	struct range_res r = { 0 };
+	uint16_t w;
+	float m0, m0b;
+
+	scope_ch_set_vdiv(ch, PROBE_STEP);
+	int rc = zero_range(ch, PROBE_STEP, 0.0f, &w, &m0, &m0b);
+
+	if (rc == -ERANGE) {
+		rc = -ENODATA;   /* the zero cannot be reached: the input does not follow the AWG */
+	}
+	rc = rc ?: level_range(ch, PROBE_STEP, &r);
+	if (rc == 0 && !(r.a >= RAW_GAIN_MIN && r.a <= RAW_GAIN_MAX)) {
+		rc = -ENODATA;
+	}
+	if (rc == -ENODATA) {
+		LOG_WRN("cal: CH%u no test signal (raw gain %d/1000): not calibrated", ch + 1, MILLI(r.a));
+	}
+	return rc;
+}
+
 static int stage_scope(unsigned int ch, struct persist_cal_scope *sc)
 {
 	struct range_res rr[NSTEP] = { 0 };
 	float wsum[2] = { 0, 0 }, asum[2] = { 0, 0 }, bsum[2] = { 0, 0 }, v0, eq;
 	int rc = awg_dc(0, &v0, &eq);
 
+	rc = rc ?: signal_probe(ch);
+	rc = rc ?: awg_dc(0, &v0, &eq);
 	for (int step = NSTEP - 1; rc == 0 && step >= 0; step--) {
 		const unsigned int s = (unsigned int)step;
 
@@ -469,6 +501,11 @@ static int stage_scope(unsigned int ch, struct persist_cal_scope *sc)
 		}
 		const float a = asum[g] / wsum[g];
 		const float gain = 1.0f / a;
+
+		if (!(a >= RAW_GAIN_MIN && a <= RAW_GAIN_MAX)) {
+			LOG_ERR("cal: CH%u group gain out of the record range (raw %d/1000)", ch + 1, MILLI(a));
+			return -ERANGE;
+		}
 		/* trim: the reading at the AWG's 0, g * (m0 - 128) codes, must equal v0 */
 		const float res = gain * (rr[s].m0 - (float)A2K_ZERO_CODE) - v0 / uv_per_code(s);
 
@@ -729,19 +766,25 @@ static int verify_all(void)
 		snprintf(s_vmsg, sizeof(s_vmsg), "NONE aborted %d", rc);
 		return rc;
 	}
-	const bool scope_ok = !s_vscope_ran[0] || s_vscope_pass[0];
-	int nfail = 0, worst_step = 0;
+	bool scope_ok = true;
+	int nfail = 0, worst_ch = 0, worst_step = 0;
 
-	for (int step = 0; step < NSTEP; step++) {
-		nfail += s_vscope_ran[0] && !s_v[0][step].pass;
-		if (s_v[0][step].inl_mcode > s_v[0][worst_step].inl_mcode) {
-			worst_step = step;
+	for (unsigned int ch = 0; ch < 2; ch++) {
+		scope_ok &= !s_vscope_ran[ch] || s_vscope_pass[ch];
+		for (int step = 0; s_vscope_ran[ch] && step < NSTEP; step++) {
+			nfail += !s_v[ch][step].pass;
+			if (s_v[ch][step].inl_mcode > s_v[worst_ch][worst_step].inl_mcode) {
+				worst_ch = (int)ch;
+				worst_step = step;
+			}
 		}
 	}
+	const uint8_t cmask = persist_cal_scope()->ch_mask;
+
 	s_vstate = (s_va.pass && scope_ok) ? VER_PASS : VER_FAIL;
-	snprintf(s_vmsg, sizeof(s_vmsg), "%s awg dev %d uV, %d range fails, worst inl %d mcode @ %u mV",
-		 s_vstate == VER_PASS ? "PASS" : "FAIL", s_va.max_dev_uv, nfail, s_v[0][worst_step].inl_mcode,
-		 s_v[0][worst_step].mv);
+	snprintf(s_vmsg, sizeof(s_vmsg), "%s awg dev %d uV, %d range fails, worst inl %d mcode @ CH%d %u mV%s",
+		 s_vstate == VER_PASS ? "PASS" : "FAIL", s_va.max_dev_uv, nfail, s_v[worst_ch][worst_step].inl_mcode,
+		 worst_ch + 1, s_v[worst_ch][worst_step].mv, (cmask & BIT(1)) ? "" : ", CH2 uncal");
 	LOG_INF("cal: verify %s", s_vmsg);
 	if (!s_va.pass || !scope_ok) {
 		if (!s_va.pass) {
@@ -976,7 +1019,14 @@ bool cal_show_line(unsigned int idx, char *buf, size_t n)
 			if (c->cond.temp_c10 == INT16_MIN) {
 				snprintf(buf, n, "temp ?  vbat %u mV", c->cond.vbat_mv);
 			} else {
-				snprintf(buf, n, "temp %s C  vbat %u mV", sfx(a, sizeof(a), c->cond.temp_c10, 1, false), c->cond.vbat_mv);
+				char vb[12];
+
+				if (c->cond.vbat_mv) {
+					snprintf(vb, sizeof(vb), "%u mV", c->cond.vbat_mv);
+				} else {
+					snprintf(vb, sizeof(vb), "none");
+				}
+				snprintf(buf, n, "temp ~%s C  vbat %s", sfx(a, sizeof(a), c->cond.temp_c10, 1, false), vb);
 			}
 			return true;
 		case 3:
@@ -997,6 +1047,10 @@ bool cal_show_line(unsigned int idx, char *buf, size_t n)
 
 	for (unsigned int ch = 0; ch < 2; ch++) {
 		if (!(c->ch_mask & BIT(ch))) {
+			if (c->ch_mask && r-- == 0) {
+				snprintf(buf, n, "CH%u UNCAL: nominal gain and zero", ch + 1);
+				return true;
+			}
 			continue;
 		}
 		if (r == 0) {
@@ -1081,6 +1135,9 @@ static void run(void *p1, void *p2, void *p3)
 	s_total_ms = 0;
 	s_run_ms = 0;
 	s_stage_no = 0;
+	if (job == JOB_CAL) {
+		s_unwired = 0;
+	}
 	s_stage_n = job == JOB_CAL ? 5 : 2;
 	s_verify_only = job == JOB_VERIFY;
 	s_cur_stage = "";
@@ -1101,13 +1158,11 @@ static void run(void *p1, void *p2, void *p3)
 		stage_end();
 		stage_begin("scope");
 		for (unsigned int ch = 0; ch < 2 && rc == 0; ch++) {
-			float a, b;
-
-			if (scope_acq_cal_capture(ch, 2, &a, &b) == -ENOTSUP) {
-				LOG_INF("cal: CH%u skipped: the aw2 backend has no such channel (awto-2000#338)", ch + 1);
-				continue;
-			}
 			rc = stage_scope(ch, &sc);
+			if (rc == -ENODATA && ch > 0) {   /* CH1 carries the DMM-referenced AWG: it is required */
+				s_unwired |= BIT(ch);
+				rc = 0;
+			}
 		}
 		stage_end();
 		if (rc == 0 && !sc.ch_mask) {
@@ -1144,7 +1199,8 @@ static void run(void *p1, void *p2, void *p3)
 		snprintf(s_msg, sizeof(s_msg), "failed %d", rc);
 	} else {
 		s_state = CAL_DONE;
-		snprintf(s_msg, sizeof(s_msg), "done %u ms, verify %s", s_total_ms, s_vstate == VER_PASS ? "PASS" : "FAIL");
+		snprintf(s_msg, sizeof(s_msg), "done %u ms, verify %s%s", s_total_ms, s_vstate == VER_PASS ? "PASS" : "FAIL",
+			 s_unwired ? ", CH2 uncal: no signal" : "");
 	}
 	LOG_INF("cal: %s (whole run %lld ms)", s_msg, k_uptime_get() - s_t0);
 }

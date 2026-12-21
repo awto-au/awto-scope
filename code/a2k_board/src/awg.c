@@ -141,7 +141,8 @@ static void touch(void)
 #endif
 }
 
-/* Run after a state change: shape = table needs reload. Hardware is written only while on. */
+/* Run after a state change: shape = table needs reload. Hardware is written only while on. A failed write leaves
+ * s_cfg as it was (set_locked restores it) and the next write reloads the table. */
 static int commit(bool shape)
 {
 	int rc = 0;
@@ -152,15 +153,21 @@ static int commit(bool shape)
 	if (s_cfg.on) {
 		rc = awg_apply(shape);
 	}
-	touch();
 	return rc;
 }
 
 static int set_locked(int (*fn)(void *), void *arg)
 {
 	k_mutex_lock(&s_lock, K_FOREVER);
+	const struct awg_cfg old = s_cfg;
 	int rc = fn(arg);
 
+	if (rc) {
+		s_cfg = old;
+		s_table_ok = false;   /* the write may have stopped half-way */
+	} else {
+		touch();
+	}
 	atomic_inc(&s_gen);   /* after the hardware write: frames before it show the old output */
 	k_mutex_unlock(&s_lock);
 	return rc;
@@ -256,17 +263,8 @@ int awg_set_trap(unsigned rise, unsigned high, unsigned fall)
 
 static int do_en(void *a)
 {
-	const bool on = *(bool *)a;
-	const bool was = s_cfg.on;
-
-	s_cfg.on = on;
-	int rc = awg_apply(false);
-
-	if (rc && on) {
-		s_cfg.on = was;
-	}
-	touch();
-	return rc;
+	s_cfg.on = *(bool *)a;
+	return awg_apply(false);
 }
 
 int awg_enable(bool on) { return set_locked(do_en, &on); }
