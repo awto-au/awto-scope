@@ -1,3 +1,4 @@
+#include "cal_run.h"
 #include "scope_acq.h"
 #include "scope_acq_priv.h"
 #include "scope_cfg.h"
@@ -768,6 +769,7 @@ static struct {
 	bool end, abort;
 	bool dig, inv[2], gnd[2], dual;
 	uint16_t gain[2];       /* dual: by ring byte parity; single: [0] */
+	struct a2k_adc_b b1;    /* dual: trim of the CH1 parity (ADC B) onto A */
 	struct k_sem ready, done;
 } s_ring;
 
@@ -785,7 +787,7 @@ static void ring_chunk(uint8_t *t, size_t n, void *ctx)
 				if (s_ring.gnd[p]) {
 					t[i] = A2K_ZERO_CODE;
 				} else {
-					const int v = a2k_cal_fwd(s_ring.gain[p], t[i]);
+					const int v = a2k_cal_fwd(s_ring.gain[p], p == AW2_DUAL_CH1_PAR ? a2k_adc_b_apply(&s_ring.b1, t[i]) : t[i]);
 
 					t[i] = (uint8_t)CLAMP(s_ring.inv[p] ? 256 - v : v, 0, 255);
 				}
@@ -817,6 +819,9 @@ static void ring_serve(const struct scope_frame *f, uint16_t oldest, uint16_t de
 	s_ring.depth = depth;
 	s_ring.dig = dig;
 	s_ring.dual = ch < 0;
+	if (s_ring.dual) {
+		scope_acq_adc_b(0, 0, f->mv_per_div, &s_ring.b1);
+	}
 	for (unsigned int p = 0; p < 2; p++) {
 		const unsigned int c = s_ring.dual ? (p == AW2_DUAL_CH1_PAR ? 0u : 1u) : (unsigned int)ch;
 
@@ -1171,6 +1176,7 @@ static int aw2_capture_single(struct scope_frame *f, atomic_val_t gen, unsigned 
  * Each channel's bytes (one ring parity) are the same stream a single channel's ring gives, reduced the same way. */
 struct dual_stream {
 	struct a2k_reduce red[2];   /* by ring byte parity */
+	struct a2k_adc_b b1;        /* CH1 sits on ADC B: its calibrated trim onto A (the single-channel cal's reference) */
 };
 
 static void dual_chunk(uint8_t *t, size_t n, void *ctx)
@@ -1181,6 +1187,7 @@ static void dual_chunk(uint8_t *t, size_t n, void *ctx)
 	for (size_t i = 0; i + 1 < n; i += 2) {
 		par[0][i / 2] = t[i];
 		par[1][i / 2] = t[i + 1];
+		par[AW2_DUAL_CH1_PAR][i / 2] = a2k_adc_b_apply(&d->b1, par[AW2_DUAL_CH1_PAR][i / 2]);
 	}
 	a2k_reduce_feed(&d->red[0], par[0], n / 2);
 	a2k_reduce_feed(&d->red[1], par[1], n / 2);
@@ -1220,6 +1227,7 @@ static int aw2_capture_dual(struct scope_frame *f, atomic_val_t gen, const struc
 		const uint16_t first = (uint16_t)((wp + depth - (uint16_t)(FPGA_CAPTURE_DEPTH * pl.k) - adj) % depth);
 		struct dual_stream ds;
 
+		scope_acq_adc_b(0, 0, afe[0].mv_per_div, &ds.b1);
 		if (atomic_get(&s_ring.req) && f->start > s_ring.after) {
 			f->mv_per_div = afe[0].mv_per_div;
 			f->mv_per_div2 = afe[1].mv_per_div;
@@ -1361,11 +1369,21 @@ static void pos_sync(unsigned int ch, const struct scope_cfg *cfg, bool applied)
 	static uint32_t s_gen[SCOPE_CHANNELS];
 	struct fpga_afe have;
 	uint16_t w;
-	const int vpos = cfg->ch[ch].vpos;
+	int vpos = cfg->ch[ch].vpos;
 
 	s_pos_applied[ch] = 0;
-	if (fpga_afe_get(ch, &have) || !scope_acq_vpos_word(ch, vpos, have.mv_per_div, cfg->ch[ch].invert, &w)) {
+	if (fpga_afe_get(ch, &have)) {
 		return;
+	}
+	if (!scope_acq_vpos_word(ch, vpos, have.mv_per_div, cfg->ch[ch].invert, &w)) {
+		/* CH2's offset pin is high-Z until a word is written (the ADC then sits on a rail); CH1's PWM runs from reset */
+		const int step = a2k_cal_step(have.mv_per_div);
+
+		if (ch == 0 || step < 0) {
+			return;
+		}
+		w = cal_nominal_word((unsigned int)step);
+		vpos = 0;   /* no cal: position stays a view shift */
 	}
 	if (!(applied && vpos == 0) && (w != s_word[ch] || fpga_offset_gen(ch) != s_gen[ch])) {
 		if (fpga_offset_set(ch, w)) {

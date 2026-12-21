@@ -789,6 +789,11 @@ static void base_set(const struct persist_cal_scope *o, const struct persist_cal
 	s_base.prev = o->ch_mask != 0;
 }
 
+uint16_t cal_nominal_word(unsigned int step)
+{
+	return NOM_WORD[MIN(step, NSTEP - 1u)];
+}
+
 static uint16_t base_word(unsigned int ch, unsigned int s)
 {
 	return s_base.prev && (s_base.sc.ch_mask & BIT(ch)) && s_base.sc.dac[ch][s] ? s_base.sc.dac[ch][s] : NOM_WORD[s];
@@ -1210,6 +1215,7 @@ void cal_result_get(struct cal_result *r)
 int cal_run_start(uint32_t unix_s) { ARG_UNUSED(unix_s); return -ENOTSUP; }
 int cal_verify_start(void) { return -ENOTSUP; }
 void cal_run_abort(void) {}
+uint16_t cal_nominal_word(unsigned int step) { ARG_UNUSED(step); return 0x8000; }
 enum cal_state cal_run_state(void) { return CAL_IDLE; }
 const char *cal_run_msg(void) { return "not built"; }
 bool cal_run_active(void) { return false; }

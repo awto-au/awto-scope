@@ -16,6 +16,7 @@ int cal_verify_start(void);
 /* "RUNNING", or "PASS|FAIL|NONE,<summary>" of the last verify. */
 const char *cal_verify_msg(void);
 void cal_run_abort(void);
+uint16_t cal_nominal_word(unsigned int step);   /* offset PWM word that centres range step on a nominal board, no cal */
 enum cal_state cal_run_state(void);
 /* Short text of the current step, or the failure reason. */
 const char *cal_run_msg(void);
