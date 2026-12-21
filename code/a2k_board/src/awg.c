@@ -253,7 +253,7 @@ static int do_peak(void *a)
 {
 	const int32_t mv = *(int32_t *)a;
 
-	if (mv < 0 || mv + abs(s_cfg.off_mv) > A2K_AWG_PEAK_MAX_MV) {
+	if (mv < 0 || mv > A2K_AWG_PEAK_MAX_MV - abs(s_cfg.off_mv)) {
 		return -ERANGE;
 	}
 	s_cfg.peak_mv = mv;
@@ -266,7 +266,7 @@ static int do_off(void *a)
 {
 	const int32_t mv = *(int32_t *)a;
 
-	if (s_cfg.peak_mv + abs(mv) > A2K_AWG_PEAK_MAX_MV) {
+	if (abs(mv) > A2K_AWG_PEAK_MAX_MV - s_cfg.peak_mv) {
 		return -ERANGE;
 	}
 	s_cfg.off_mv = mv;
@@ -387,7 +387,7 @@ static int cmd_awg(const struct shell *sh, size_t argc, char **argv)
 	} else if (argc > 2 && !strcmp(op, "offset")) {
 		rc = a2k_parse_num(argv[2] + neg, 10000, &a) ? awg_set_offset_mv(neg ? -(int32_t)a : (int32_t)a) : -EINVAL;
 	} else if (argc > 2 && (!strcmp(op, "freq") || !strcmp(op, "amp"))) {
-		rc = !a2k_parse_num(argv[2], 0xFFFFFFFF, &a) ? -EINVAL :
+		rc = !a2k_parse_num(argv[2], !strcmp(op, "freq") ? 0xFFFFFFFF : A2K_AWG_PEAK_MAX_MV, &a) ? -EINVAL :
 		     !strcmp(op, "freq") ? awg_set_freq(a) : awg_set_peak_mv(a);
 	} else if (argc > 3 && !strcmp(op, "duty")) {
 		rc = !a2k_parse_num(argv[3], 100, &a) ? -EINVAL :
