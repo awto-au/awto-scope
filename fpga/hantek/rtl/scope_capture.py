@@ -14,6 +14,9 @@
 - Contract (firmware scope_acq.c): wp_trig = trigger sample index; post_delay + 1 samples
   follow it; newest = wp_trig + post + 1, oldest = wp_trig + post + 2 (mod depth).
 - Control: arm -> poll triggered/frozen -> read wp_trig -> read the frozen ring.
+- Dual (`dual`, awto-2000#338): a = CH1, b = CH2 of the same clock. Each channel has its own Schmitt state; the trigger
+  follows channel `tsel` (0 = a, 1 = b) and always lands on slice a of its pair (wp_trig even). Digital mode records
+  the two channels' bits per clock.
 - Digital mode (`dig`, awto-2000#316): the ring holds run-length words instead of samples. Per clock the Schmitt
   bits (a, b) form a symbol; a run of equal symbols is one 16-bit word {sym[1:0] = (b, a), clocks - 1 [13:0]}
   = ring bytes (low, high). A run also closes at the trigger edge, so the trigger clock opens the word that
@@ -65,6 +68,9 @@ class ScopeCapture(Elaboratable):
         self.post_delay = Signal(pbits)
         self.pbits = pbits
         self.dig        = Signal()         # digital mode (run-length words in the ring), set while idle
+        self.dual       = Signal()         # a / b are two channels: independent Schmitt states, trigger on one of them
+        self.sec        = Signal()         # dual MINMAX: the pair is the (max, max) entry; leading ones after arm are dropped so entry A sits on even pair addresses
+        self.tsel       = Signal()         # dual: trigger channel, 0 = a, 1 = b
         self.force      = Signal()         # level: trigger on the next pair once the ring has filled (auto/forced)
         self.fill_len   = Signal(pbits)    # fill_len_en: pre-trigger bytes + post before a trigger counts (default: depth - 2, whole ring)
         self.fill_len_en = Signal()
@@ -131,6 +137,8 @@ class ScopeCapture(Elaboratable):
         h = sw // 2
         a0 = Signal(sw, reset_less=True); b0 = Signal(sw, reset_less=True); v0 = Signal()
         m.d.sync += [a0.eq(self.a), b0.eq(self.b), v0.eq(self.stb)]
+        sc = [Signal(name=f"sec{i}") for i in range(4)]       # sec follows the pair through the 4 stages to v2
+        m.d.sync += [sc[0].eq(self.sec)] + [sc[i].eq(sc[i - 1]) for i in range(1, 4)]
         def nib(x, name):
             gt, eq, ge, lt, le = (Signal(name=f"{name}_{n}") for n in ("gt", "eq", "ge", "lt", "le"))
             m.d.sync += [gt.eq(x[h:] > hi[h:]), eq.eq(x[h:] == hi[h:]), ge.eq(x[:h] >= hi[:h]),
@@ -145,31 +153,34 @@ class ScopeCapture(Elaboratable):
         m.d.sync += [a1.eq(a0), b1.eq(b0), v1.eq(v0),
                      ah.eq(a_hi), al.eq(a_lo), bh.eq(b_hi), bl.eq(b_lo)]
         # stage 2: Schmitt state through a then b (the only loop: sch)
-        sch = Signal()
+        sch = Signal(); schb = Signal()      # dual: schb = channel b's own state; else b continues from a's
         s0 = Mux(ah, 1, Mux(al, 0, sch))
-        s1 = Mux(bh, 1, Mux(bl, 0, s0))
+        s1 = Mux(bh, 1, Mux(bl, 0, Mux(self.dual, schb, s0)))
         a1b = Signal(sw, reset_less=True); b1b = Signal(sw, reset_less=True); v1b = Signal(); s0r = Signal(); s1r = Signal(); spr = Signal()
-        m.d.sync += [a1b.eq(a1), b1b.eq(b1), v1b.eq(v1), s0r.eq(s0), s1r.eq(s1), spr.eq(sch)]
+        spb = Signal()
+        m.d.sync += [a1b.eq(a1), b1b.eq(b1), v1b.eq(v1), s0r.eq(s0), s1r.eq(s1), spr.eq(sch), spb.eq(Mux(self.dual, schb, s0))]
         with m.If(v1):
-            m.d.sync += sch.eq(s1)
+            m.d.sync += [sch.eq(Mux(self.dual, s0, s1)), schb.eq(s1)]
         # stage 3: edge per sample from the registered states
         a2 = Signal(sw, reset_less=True); b2 = Signal(sw, reset_less=True); v2 = Signal(); ev0 = Signal(); fire = Signal()
-        e0 = Signal(); e1 = Signal()
+        e0 = Signal(); e1 = Signal(); ea = Signal(); eb = Signal()
         with m.Switch(self.trig_edge):
             with m.Case(EDGE_RISING):
-                m.d.comb += [e0.eq(s0r & ~spr), e1.eq(s1r & ~s0r)]
+                m.d.comb += [e0.eq(s0r & ~spr), e1.eq(s1r & ~spb)]
             with m.Case(EDGE_FALLING):
-                m.d.comb += [e0.eq(~s0r & spr), e1.eq(~s1r & s0r)]
+                m.d.comb += [e0.eq(~s0r & spr), e1.eq(~s1r & spb)]
             with m.Default():
-                m.d.comb += [e0.eq(s0r ^ spr), e1.eq(s1r ^ s0r)]
+                m.d.comb += [e0.eq(s0r ^ spr), e1.eq(s1r ^ spb)]
+        # dual: one edge source per pair, on slice a; else an edge on a or b
+        m.d.comb += [ea.eq(Mux(self.dual, Mux(self.tsel, e1, e0), e0)), eb.eq(e1 & ~self.dual)]
         m.d.sync += [a2.eq(a1b), b2.eq(b1b), v2.eq(v1b), ev0.eq(0), fire.eq(0)]
         with m.If(v1b):
-            m.d.sync += [ev0.eq(e0 | self.force), fire.eq(e0 | e1 | self.force)]   # fire: edge on a or b, or forced
+            m.d.sync += [ev0.eq(ea | self.force), fire.eq(ea | eb | self.force)]   # fire: edge on a or b, or forced
 
         # digital mode: run-length encode the symbol (s0, s1) per clock; the emitted word replaces the sample pair.
         # One stage behind the raw path (registered symbol and edge flag), so the run logic stays short.
         v1d = Signal(); s0d = Signal(); s1d = Signal(); te = Signal()
-        m.d.sync += [v1d.eq(v1b), s0d.eq(s0r), s1d.eq(s1r), te.eq(e0 | e1 | self.force)]
+        m.d.sync += [v1d.eq(v1b), s0d.eq(s0r), s1d.eq(s1r), te.eq(ea | eb | self.force)]
         cur = Signal(2); cnt = Signal(14); full = Signal(); vrun = Signal(); tmark = Signal()
         chg = Signal(); emit = Signal()
         m.d.comb += chg.eq((Cat(s0d, s1d) != cur) | full | te)
@@ -272,7 +283,13 @@ class ScopeCapture(Elaboratable):
 
         # fp counts one pair late (own enable flop: v2 fans out widely), only more conservative
         fp_en = Signal()
-        m.d.sync += fp_en.eq(v2 & self.armed)
+        first = Signal(); drop = Signal()       # first: no entry A since arm; a leading entry B is dropped
+        m.d.comb += drop.eq(first & sc[3])
+        with m.If(arm_q):
+            m.d.sync += first.eq(1)
+        with m.Elif(v2 & ~sc[3]):
+            m.d.sync += first.eq(0)
+        m.d.sync += fp_en.eq(v2 & self.armed & ~drop)
         with m.If(arm_q & self.frozen):
             m.d.sync += [fp.eq(fp0), fp_ok.eq(0), fill_ok.eq(0)]   # fill_ok must not outlive the old fill
         with m.Elif(fp_en & ~fp_ok):
@@ -285,8 +302,8 @@ class ScopeCapture(Elaboratable):
                     m.d.sync += [wr.eq(0), wlast.eq(0)]
                     m.next = "ARMED"
             with m.State("ARMED"):
-                m.d.comb += [self.armed.eq(1), en_a.eq(1), en_b.eq(1)]
-                with m.If(v2):
+                m.d.comb += [self.armed.eq(1), en_a.eq(~drop), en_b.eq(~drop)]
+                with m.If(v2 & ~drop):
                     advance()
                     with m.If(fire & fill_ok):
                         # trigger at a (k=0) or b (k=1); k=0 already wrote 1 post sample (b)
@@ -352,6 +369,57 @@ def run_case(edge_at, post, depth=256, early=range(10, 20), edge=EDGE_RISING):
     return res
 
 
+def run_dual(k1, k2, tsel, post, depth=256, edge=EDGE_RISING, dig=False):
+    """Dual: a = CH1 steps at pair k1, b = CH2 steps at pair k2; trigger on tsel. Returns wp / ring."""
+    dut = ScopeCapture(depth=depth)
+    lo_v, hi_v = (60, 200) if edge != EDGE_FALLING else (200, 60)
+    def x(k, k_step):
+        return lo_v if k < k_step else hi_v
+    res = {}
+
+    async def tb(ctx):
+        ctx.set(dut.trig_level, 128); ctx.set(dut.trig_hyst, 8); ctx.set(dut.dual, 1); ctx.set(dut.tsel, tsel)
+        ctx.set(dut.trig_edge, edge); ctx.set(dut.post_delay, post); ctx.set(dut.dig, int(dig))
+        ctx.set(dut.a, x(0, k1)); ctx.set(dut.b, x(0, k2)); ctx.set(dut.stb, 0)
+        for _ in range(4): await ctx.tick()
+        ctx.set(dut.stb, 1); ctx.set(dut.arm, 1); await ctx.tick(); ctx.set(dut.arm, 0)
+        for k in range(1, max(k1, k2) + depth):
+            ctx.set(dut.a, x(k, k1)); ctx.set(dut.b, x(k, k2))
+            await ctx.tick()
+            if ctx.get(dut.frozen) and ctx.get(dut.triggered):
+                break
+        res["frozen"] = ctx.get(dut.frozen)
+        wp = res["wp"] = ctx.get(dut.wp_trig)
+        oldest = (wp + post + 2) % depth
+        ring = []
+        for i in range(depth):
+            ctx.set(dut.rd_addr, (oldest + i) % depth); await ctx.tick()
+            ring.append(ctx.get(dut.rd_data))
+        res["ring"] = ring
+
+    s = Simulator(dut); s.add_clock(8e-9); s.add_testbench(tb); s.run()
+    return res
+
+
+def dual_check(out):
+    ok = True
+    DEPTH = 256
+    # (k1, k2, tsel, post, edge): CH1 and CH2 step at different pairs; the trigger follows tsel, wp_trig is even
+    for k1, k2, tsel, post, edge in [(300, 340, 0, 30, EDGE_RISING), (300, 340, 1, 30, EDGE_RISING), (340, 300, 0, 30, EDGE_RISING),
+                                     (340, 300, 1, 30, EDGE_RISING), (300, 340, 1, 0, EDGE_RISING), (310, 305, 1, 60, EDGE_FALLING)]:
+        r = run_dual(k1, k2, tsel, post, DEPTH, edge)
+        ring = r["ring"]
+        ks = k2 if tsel else k1
+        trig_at = DEPTH - post - 2
+        sel = ring[tsel::2]      # selected channel's bytes: the step sits at pair trig_at / 2
+        lo_first = [i for i in range(1, len(sel)) if (sel[i - 1] < 128) != (sel[i] < 128)]
+        ok_case = r["frozen"] and r["wp"] == 2 * ks % DEPTH and lo_first == [trig_at // 2]
+        ok &= ok_case
+        out(f"  dual CH1 step {k1} CH2 step {k2} trigger CH{tsel + 1} post {post:2}: wp_trig {r['wp']} (want {2 * ks % DEPTH}), "
+            f"selected-channel step at pair {lo_first} (want [{trig_at // 2}])  {'PASS' if ok_case else 'FAIL'}")
+    return ok
+
+
 def schmitt_bits(xs, lo=120, hi=136):
     lvl, out = 0, []
     for x in xs:
@@ -371,12 +439,13 @@ def dig_decode(ring):
     return bits, starts
 
 
-def run_dig(xs, post, edge=EDGE_RISING, depth=256, force=False):
+def run_dig(xs, post, edge=EDGE_RISING, depth=256, force=False, dual=False, tsel=0):
     """Digital mode: feed pairs of xs, freeze, decode the ring. Returns dict with ring, wp, bits, word starts."""
     dut = ScopeCapture(depth=depth)
     res = {}
 
     async def tb(ctx):
+        ctx.set(dut.dual, int(dual)); ctx.set(dut.tsel, tsel)
         ctx.set(dut.trig_level, 128); ctx.set(dut.trig_hyst, 8)
         ctx.set(dut.trig_edge, edge); ctx.set(dut.post_delay, post); ctx.set(dut.dig, 1); ctx.set(dut.force, int(force))
         ctx.set(dut.a, xs[0]); ctx.set(dut.b, xs[1])
@@ -449,6 +518,32 @@ def dig_check(out, lines):
     return ok
 
 
+def dig_dual_check(out):
+    """Dual digital: the ring's symbol bits are CH1 / CH2 Schmitt states, trigger word on an edge of the selected channel."""
+    import random
+    rng = random.Random(338)
+    ok = True
+    for tsel in (0, 1):
+        c1 = dig_stimulus(rng, 20000); c2 = dig_stimulus(rng, 20000, plateau=(10, 200))
+        xs = [v for p in zip(c1, c2) for v in p]
+        r = run_dig(xs, 30, EDGE_RISING, dual=True, tsel=tsel)
+        bits = r["bits"]
+        ref = [schmitt_bits(c1), schmitt_bits(c2)]
+        n = len(bits) // 2
+        off = next((o for o in range(0, len(c1) - n + 1) if ref[0][o:o + n] == bits[0::2] and ref[1][o:o + n] == bits[1::2]), None)
+        wp = r["wp"]
+        k_tr = ((wp - r["oldest"]) % 256) // 2
+        edge_here = False
+        if off is not None:
+            c = off + r["starts"][k_tr]
+            rr = ref[tsel]
+            edge_here = c > 0 and rr[c] == 1 and rr[c - 1] == 0
+        ok_case = r["frozen"] and off is not None and edge_here and (wp & 1) == 0
+        ok &= ok_case
+        out(f"  digital dual trigger CH{tsel + 1}: {n} clocks, both channels match at clock {off}, trigger word on a CH{tsel + 1} rising edge {edge_here}  {'PASS' if ok_case else 'FAIL'}")
+    return ok
+
+
 def simulate():
     lines = []
     def out(*a):
@@ -474,7 +569,9 @@ def simulate():
             f"wp_trig {r['wp']:3} (want {edge_at % DEPTH}), ring step at {steps} "
             f"(want [{trig_at}])  {'PASS' if ok else 'FAIL'}")
 
+    allok &= dual_check(out)
     allok &= dig_check(out, lines)
+    allok &= dig_dual_check(out)
 
     vpath = os.path.join(os.path.dirname(__file__), "scope_capture.v")
     d2 = ScopeCapture(depth=DEPTH)

@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-STALL_S = 60     # Diamond prints progress per stage; 60 s silent = hung
+STALL_S = int(os.environ.get("AW2_STALL_S", 60))   # Diamond prints progress per stage; 60 s silent = hung (raise on a loaded box)
 TOTAL_S = 1200   # backstop, 3x a generous cold build for this part
 
 
