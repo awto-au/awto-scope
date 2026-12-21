@@ -321,6 +321,13 @@ MCUboot size, built 2026-12-21 (mcuboot `bfbc2eff`, awto-zephyr, Zephyr 4.4):
 - UART recovery would fit a 32 KB bootloader (slot0 468 KB) but needs the USART1 header and an adapter. Changing the choice later means a new bootloader write and a relinked app, so it is decided once.
 - `CONFIG_LTO` made no difference in the bootloader.
 
+### Flash writes with IRQs masked (awto-2000#378)
+
+- An IRQ vector fetch while the flash is programming returns 0 on this APM32 (observed with gdb; the manual's flash chapter, section 3.4, does not say what a read returns, and suggests running programming code from SRAM).
+- `boards/hantek_2d82/flash_irqmask.c` wraps `flash_stm32_write_range` (one half-word per `irq_lock`) and `flash_stm32_block_erase_loop` (one page per `irq_lock`); built into both MCUboot and the app, `--wrap` plus `-fno-lto` on `flash_stm32.c` (LTO bypasses the wrap).
+- Covers `awg_arb_save()`, MCUboot recovery uploads and any other `flash_write`/`flash_erase`.
+- Bench: `scripts/flash_irq_bench.py` in awto-2000 (50 x `SOURce:ARB1:SAVE` with pipelined SCPI and capture running).
+
 ### Recovery entry (any one)
 
 - F1 held at power-on: PB12 low with PD13 driven low (`boards/hantek_2d82/mcuboot_f1.c`, same key as the stock DFU entry).
@@ -371,8 +378,8 @@ west build -b hantek_2d82 -d build-mcuboot $W/code/app --sysbuild -S mcuboot-han
    `python3 vendors/hantek/2d82/scripts/swd_flash.py --layout mcuboot --bin <build>/app/zephyr/zephyr.signed.bin`
 3. Bootloader (Dan's OK required):
    `python3 vendors/hantek/2d82/scripts/swd_flash.py --layout mcuboot --bootloader --yes-write-bootloader --bin <build>/mcuboot/zephyr/zephyr.bin`
-4. Power-cycle through uhubctl; expect the app boot log, then USB enumeration. Test F1-at-power-on, `dfu`, and an mcumgr upload of the same signed image.
-5. After it passes: flip the `--layout` default in `swd_flash.py` to `mcuboot` (all callers: `dev.py flash`, `ch2_bench.py`, `screen_compare.py`) and stop using `dfu_flash.py` / `dfu_backup.py` (stock DFU is gone).
+4. (uhubctl powers the dock hub, not the scope: use an SWD reset; a real power cycle needs a person.) Expect the app boot log, then USB enumeration. Test F1-at-power-on, `dfu`, and an mcumgr upload of the same signed image.
+5. Done 2026-12-22: `swd_flash.py` now defaults to `--layout mcuboot`. Stop using `dfu_flash.py` / `dfu_backup.py` (stock DFU is gone).
 6. Write protection (separate OK, option bytes): `python3 vendors/hantek/2d82/scripts/swd_optbytes.py wrp --sectors 14 --yes-write-option-bytes` -> WRP0 `0x00`, WRP1 `0xC0`. The write sequence is untested on this part; `read` before and after. To rewrite MCUboot later, first run it with `--sectors 0`.
 
 ### Recovery: back to the stock layout
