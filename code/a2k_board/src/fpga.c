@@ -29,10 +29,12 @@ static int fpga_probe(bool quiet);
 
 void fpga_set_efb_framing(bool efb)
 {
+	k_mutex_lock(&fpga_lock, K_FOREVER);   /* acq thread reads fpga_efb under this lock */
 	fpga_efb = efb;
 	fpga_cfg_reset();
 	s_tab_ok = false;
 	s_status.ok = false;   /* backend follows the loaded image: aw2 when it answers, else stock */
+	k_mutex_unlock(&fpga_lock);
 	if (!efb) {
 		return;
 	}
@@ -232,7 +234,11 @@ int fpga_init(void)
 	uint32_t uc;
 
 	/* Our scope image boots from config flash: the USERCODE says which runtime framing it needs (awto-2000#336) */
-	if (!mx2_sspi_op32(MX2_OP_USERCODE, &uc) && uc == MX2_USERCODE_AW2G) {
+	k_mutex_lock(&mx2_sspi_lock, K_FOREVER);
+	int uc_rc = mx2_sspi_op32(MX2_OP_USERCODE, &uc);
+
+	k_mutex_unlock(&mx2_sspi_lock);
+	if (!uc_rc && uc == MX2_USERCODE_AW2G) {
 		fpga_set_efb_framing(true);
 		return s_status.ok ? 0 : -ENODEV;
 	}

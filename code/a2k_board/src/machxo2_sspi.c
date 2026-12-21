@@ -42,6 +42,8 @@ int mx2_sspi_read32(const uint8_t *cmd, size_t ncmd, uint32_t *v)
 	return rc;
 }
 
+K_MUTEX_DEFINE(mx2_sspi_lock);
+
 int mx2_sspi_op32(uint8_t op, uint32_t *v)
 {
 	const uint8_t c[4] = { op, 0, 0, 0 };
@@ -129,8 +131,12 @@ static int cmd_id(const struct shell *sh, size_t argc, char **argv)
 	uint32_t id, uc, st;
 	uint8_t c[4] = { MX2_OP_TRACEID, 0, 0, 0 }, tr[8];
 
-	if (read32(MX2_OP_IDCODE, &id) || read32(MX2_OP_USERCODE, &uc) || xfer(c, tr, 8) ||
-	    read32(MX2_OP_READ_STATUS, &st)) {
+	k_mutex_lock(&mx2_sspi_lock, K_FOREVER);
+	int bad = read32(MX2_OP_IDCODE, &id) || read32(MX2_OP_USERCODE, &uc) || xfer(c, tr, 8) ||
+		  read32(MX2_OP_READ_STATUS, &st);
+
+	k_mutex_unlock(&mx2_sspi_lock);
+	if (bad) {
 		shell_error(sh, "sspi: spi error");
 		return -EIO;
 	}
@@ -144,7 +150,7 @@ static int cmd_id(const struct shell *sh, size_t argc, char **argv)
 }
 
 /* `sspi dump cfg|ufm|feature`: hex dump, one 16-byte page per line "pNNNN: <32 hex>" */
-static int cmd_dump(const struct shell *sh, size_t argc, char **argv)
+static int dump_locked(const struct shell *sh, size_t argc, char **argv)
 {
 	bool ufm = strcmp(argv[1], "ufm") == 0, feat = strcmp(argv[1], "feature") == 0;
 	uint32_t st;
@@ -202,6 +208,15 @@ static int cmd_dump(const struct shell *sh, size_t argc, char **argv)
 }
 
 /* `sspi hz <n>`: SPI clock for this port (bring-up: find where MISO reads change) */
+static int cmd_dump(const struct shell *sh, size_t argc, char **argv)
+{
+	k_mutex_lock(&mx2_sspi_lock, K_FOREVER);
+	int rc = dump_locked(sh, argc, argv);
+
+	k_mutex_unlock(&mx2_sspi_lock);
+	return rc;
+}
+
 static int cmd_hz(const struct shell *sh, size_t argc, char **argv)
 {
 	ARG_UNUSED(argc);

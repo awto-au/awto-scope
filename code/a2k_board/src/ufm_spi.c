@@ -33,7 +33,6 @@ static struct spi_dt_spec s_sspi = SPI_DT_SPEC_GET(
 /* ISC_ENABLE_X settle: 5 us (TN-02155), polled 8 x ~1 us. Expiry: -ETIMEDOUT. */
 #define ENABLE_POLLS    8
 
-K_MUTEX_DEFINE(ufm_lock);
 static uint8_t s_buf[(CHUNK + 1) * UFM_PAGE_BYTES];
 
 /* One CS-framed transaction: 4-byte command, optional write payload, optional read. */

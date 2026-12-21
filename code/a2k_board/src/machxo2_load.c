@@ -18,6 +18,15 @@
 #include "a2k/util/hexarg.h"
 #include "a2k_board/machxo2_sspi.h"
 #include "a2k_board/fpga.h"
+#ifdef CONFIG_AW2_FPGA
+#include "fpga_priv.h"
+/* Capture traffic waits while the FPGA reconfigures (and the framing switches). */
+#define PARK_ACQ()   k_mutex_lock(&fpga_lock, K_FOREVER)
+#define UNPARK_ACQ() k_mutex_unlock(&fpga_lock)
+#else
+#define PARK_ACQ()
+#define UNPARK_ACQ()
+#endif
 
 #define SSPI_NODE  DT_NODELABEL(machxo2_sspi)
 #define PROBE_NODE DT_NODELABEL(fpga_spi)
@@ -30,7 +39,7 @@ LOG_MODULE_REGISTER(a2k_xo2load, LOG_LEVEL_INF);
 static const struct spi_dt_spec s_rt = SPI_DT_SPEC_GET(
 	PROBE_NODE, SPI_OP_MODE_CONTROLLER | SPI_WORD_SET(8) | SPI_TRANSFER_MSB);
 
-static K_MUTEX_DEFINE(s_lock);
+#define s_lock mx2_sspi_lock   /* one SSPI owner for UFM, cfg and load */
 
 /* Opcode whitelist: the only frames this file can put on the wire (TN-02155 Table 9.3). */
 #define OP_OK(o, b1, b2, b3)                                                                   \
@@ -274,6 +283,7 @@ static int cmd_refresh(const struct shell *sh, size_t argc, char **argv)
 {
 	ARG_UNUSED(argc); ARG_UNUSED(argv);
 	k_mutex_lock(&s_lock, K_FOREVER);
+	PARK_ACQ();
 	int rc = refresh_locked(sh);
 
 	if (rc) {
@@ -282,6 +292,7 @@ static int cmd_refresh(const struct shell *sh, size_t argc, char **argv)
 		afe_resend(sh);
 	}
 	report_ids(sh);
+	UNPARK_ACQ();
 	k_mutex_unlock(&s_lock);
 	return rc;
 }
@@ -392,8 +403,10 @@ static int cmd_load_sram(const struct shell *sh, size_t argc, char **argv)
 		return -EPERM;
 	}
 	k_mutex_lock(&s_lock, K_FOREVER);
+	PARK_ACQ();
 	int rc = load_sram(sh);
 
+	UNPARK_ACQ();
 	k_mutex_unlock(&s_lock);
 	return rc;
 }

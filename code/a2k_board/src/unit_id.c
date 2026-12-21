@@ -130,8 +130,12 @@ static int cmd_id(const struct shell *sh, size_t argc, char **argv)
 	uint32_t id, uc;
 	uint8_t c[4] = { MX2_OP_TRACEID, 0, 0, 0 }, tr[8];
 
-	if (mx2_sspi_op32(MX2_OP_IDCODE, &id) || mx2_sspi_op32(MX2_OP_USERCODE, &uc) ||
-	    mx2_sspi_xfer(c, 4, tr, 8)) {
+	k_mutex_lock(&mx2_sspi_lock, K_FOREVER);
+	int bad = mx2_sspi_op32(MX2_OP_IDCODE, &id) || mx2_sspi_op32(MX2_OP_USERCODE, &uc) ||
+		  mx2_sspi_xfer(c, 4, tr, 8);
+
+	k_mutex_unlock(&mx2_sspi_lock);
+	if (bad) {
 		shell_error(sh, "fpga   sspi error");
 		return -EIO;
 	}

@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <zephyr/drivers/spi.h>
+#include <zephyr/kernel.h>
 #include <zephyr/sys/util.h>
 
 /* MachXO2 SSPI configuration port: the one owner of the transfer code (TN-02155 Table 9.3).
@@ -23,6 +24,9 @@
 #define MX2_USERCODE_AW2G 0x41573247U   /* aw2 scope image with the EFB runtime link */
 
 #define MX2_ST_READ_EN BIT(11)   /* 0 = read-protected (security bit or password) */
+
+/* The one SSPI owner (recursive): held for a whole session, ISC_ENABLE_X .. ISC_DISABLE, and around REFRESH / SRAM load. */
+extern struct k_mutex mx2_sspi_lock;
 
 /* One CS-framed transaction: ncmd command bytes (opcode + operands), then n bytes read. */
 int mx2_sspi_xfer(const uint8_t *cmd, size_t ncmd, uint8_t *rd, size_t n);
