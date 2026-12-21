@@ -2,6 +2,7 @@
 
 #include "a2k/dsp/awg_wave.h"
 #include <errno.h>
+#include <stdlib.h>
 #include <string.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
@@ -19,7 +20,10 @@
 
 LOG_MODULE_REGISTER(hantek, LOG_LEVEL_INF);
 
-#define FW_VERSION  "aw2-0.1"
+#ifndef AW2_FW_VER
+#define AW2_FW_VER "unknown"
+#endif
+#define FW_VERSION  "aw2-" AW2_FW_VER   /* VERSION_LEN bytes on the wire: a longer build id is cut */
 #define SERIAL_LEN  35        /* stock sends 0x27 = 4 + 32 + 3 */
 #define VERSION_LEN 20
 #define WAVE_MAX    6144u     /* stock capture buffer; a longer window overruns it there */
@@ -28,8 +32,7 @@ LOG_MODULE_REGISTER(hantek, LOG_LEVEL_INF);
 #define HPOS_MID    150       /* stock trigger position, 25 per div from the left edge */
 #define LEVEL_BIAS  28        /* stock level + 100 -> ADC code: 128 + level = value + 28 */
 
-static struct ht_scope s_sc;
-static struct ht_awg s_awg;
+static struct ht_scope s_sc;   /* scratch for set parsing and init_flag; reads are rebuilt from live state */
 static uint8_t s_fn;
 static uint8_t s_remote;
 static uint8_t s_keys[KEY_Q];
@@ -38,9 +41,10 @@ static uint8_t s_tx[HT_PKT];   /* last reply: an unhandled read re-sends it, as 
 static size_t s_tx_len;
 static uint16_t s_cursor;
 static bool s_rearm;
+static bool s_eor;   /* a read cut short at the record ended on a full packet: the next request gets a zero length one */
 static struct scope_frame s_frame;
 static struct {
-	uint16_t cmds, ignored, refused, waves;
+	uint16_t cmds, ignored, refused, waves, unanswered;
 } s_st;
 
 bool hantek_proto_key(uint8_t code)
@@ -80,16 +84,29 @@ static uint8_t level_code(uint8_t v)
 	return (uint8_t)(v + LEVEL_BIAS);
 }
 
-/* Run, timebase and trigger can change from the UI or SCPI: report the live value. */
+/* Everything a read reports comes from the live scope state (front panel and SCPI changes show; a value
+ * the scope clamped or refused is not echoed). Only init_flag is ours. */
 static void sync_live(void)
 {
+	struct scope_cfg c;
 	uint8_t lvl, edge;
-	const uint8_t tb = scope_acq_get_timebase();
 
-	s_sc.run = scope_acq_running();
-	if (s_sc.tb < a2k_tb_count) {
-		s_sc.tb = tb;   /* a shadow beyond the table stays: the live value is its clamp */
+	scope_cfg_get(&c);
+	for (unsigned int ch = 0; ch < SCOPE_CHANNELS; ch++) {
+		const struct scope_ch_cfg *h = &c.ch[ch];
+
+		s_sc.ch[ch][HT_CH_ON] = h->on;
+		s_sc.ch[ch][HT_CH_COUPLE] = h->coupling;
+		s_sc.ch[ch][HT_CH_PROBE] = h->probe;
+		s_sc.ch[ch][HT_CH_BW] = h->bw_limit;
+		s_sc.ch[ch][HT_CH_VDIV] = h->vdiv;
+		s_sc.ch[ch][HT_CH_POS] = (uint8_t)CLAMP(h->vpos + 100, 0, 200);
 	}
+	s_sc.run = scope_acq_running();
+	s_sc.tb = scope_acq_get_timebase();
+	s_sc.hpos = (int16_t)(HPOS_MID - c.hpos / 2);
+	s_sc.src = c.trig_src;
+	s_sc.sweep = c.sweep;
 	scope_acq_get_trigger(&lvl, &edge);
 	s_sc.level = (uint8_t)CLAMP((int)lvl - LEVEL_BIAS, 0, 200);
 	s_sc.slope = edge;
@@ -103,6 +120,7 @@ static void trigger_apply(void)
 static void wave_done(void)
 {
 	s_cursor = 0;
+	s_eor = false;
 	if (s_rearm) {
 		s_rearm = false;
 		scope_acq_start();
@@ -139,6 +157,7 @@ static void scope_set(const struct ht_req *r)
 {
 	const bool action = r->cmd == HT_SC_RESET || r->cmd == HT_SC_AUTO;
 
+	sync_live();   /* a partial set (slope, level) applies on top of the live value, not a stale one */
 	if (!ht_scope_set(&s_sc, r) && !action) {
 		s_st.ignored++;
 		LOG_WRN("scope set %02x = %02x ignored", r->cmd, ht_d8(r, 0));
@@ -169,6 +188,9 @@ static void scope_set(const struct ht_req *r)
 	case HT_SC_SRC:
 		if (s_sc.src < SCOPE_CHANNELS) {
 			scope_set_trig_src(s_sc.src);
+		} else {
+			s_st.ignored++;   /* EXT: no such trigger source */
+			LOG_WRN("trigger source %u not supported", s_sc.src);
 		}
 		break;
 	case HT_SC_SWEEP:
@@ -187,81 +209,106 @@ static void scope_set(const struct ht_req *r)
 
 static const uint8_t NOT_READY[12] = { 0, 0, 0xff, 0xff, 0, 0, 0xff, 0xff, 0, 0, 0xff, 0xff };
 
-/* Enabled channels' sample sources, 0 V for a channel the capture does not hold. */
-static unsigned int wave_src(const uint8_t *src[2])
+/* Enabled channels' sample sources; false if an enabled channel has no capture in the frame. */
+static bool wave_src(const uint8_t *src[2], unsigned int *nch)
 {
-	const bool c1 = s_sc.ch[0][HT_CH_ON], c2 = s_sc.ch[1][HT_CH_ON];
-	const uint8_t *const have2 = s_frame.mv_per_div2 ? s_frame.s2 : NULL;
+	const bool en[2] = { s_sc.ch[0][HT_CH_ON], s_sc.ch[1][HT_CH_ON] };
+	const uint8_t *const data[2] = { s_frame.s, s_frame.mv_per_div2 ? s_frame.s2 : NULL };
+	bool ok = true;
 
-	if (c1 && c2) {
-		src[0] = s_frame.s;
-		src[1] = have2;
-		return 2;
+	*nch = 0;
+	src[0] = src[1] = NULL;
+	for (unsigned int ch = 0; ch < 2; ch++) {
+		if (en[ch]) {
+			src[(*nch)++] = data[ch];
+			ok = ok && data[ch] != NULL;
+		}
 	}
-	src[0] = c2 ? have2 : s_frame.s;
-	src[1] = NULL;
-	return 1;
+	return ok && *nch > 0;
 }
 
+static void not_ready(void)
+{
+	memcpy(s_tx, NOT_READY, sizeof(NOT_READY));
+	send(sizeof(NOT_READY));
+	wave_done();
+}
+
+/* A window longer than the capture record ends at the record (a short read, as for a short stock buffer):
+ * the last packet is short, or the request after a full last packet is answered with a zero length one.
+ * No sample is repeated or invented. */
 static void wave_read(const struct ht_req *r)
 {
 	const uint32_t want = ht_d16(r, 0) + ht_d16(r, 2);
-	const uint16_t end = (uint16_t)MIN(want, WAVE_MAX);
+	const unsigned int nen = s_sc.ch[0][HT_CH_ON] + s_sc.ch[1][HT_CH_ON];
+	const uint16_t end = (uint16_t)ht_wave_end(want, nen, FPGA_CAPTURE_DEPTH, WAVE_MAX);
 	const uint8_t *src[2];
+	unsigned int nch;
 	size_t n;
 
+	if (s_eor) {
+		s_eor = false;
+		usb_scope_tx_zlp();   /* short read, as for a short stock buffer: the host stops here */
+		return;
+	}
 	if (s_cursor >= end) {
 		s_cursor = 0;   /* stock underflows here; start over */
 	}
 	if (s_cursor == 0) {
 		/* Captures run on demand while running: wait for one under the current settings, then freeze. */
 		const bool was_running = scope_acq_running();
-		const bool ok = end != 0 && scope_acq_fresh(&s_frame);
+		const uint32_t before = scope_acq_started();
+		bool ok = end != 0 && scope_acq_fresh(&s_frame);
 
+		ok = ok && (!was_running || s_frame.start > before);   /* fresh falls back to the newest on timeout */
 		if (was_running) {
 			s_rearm = true;
 			scope_acq_stop();
 		}
-		if (!ok) {
-			memcpy(s_tx, NOT_READY, sizeof(NOT_READY));
-			send(sizeof(NOT_READY));
-			wave_done();
+		if (!ok || !wave_src(src, &nch)) {
+			not_ready();
 			return;
 		}
 		s_st.waves++;
 	}
+	if (!wave_src(src, &nch)) {
+		not_ready();
+		return;
+	}
 	n = MIN((size_t)(end - s_cursor), (size_t)HT_PKT);
-	ht_wave_fill(s_tx, s_cursor, n, end, wave_src(src), src, FPGA_CAPTURE_DEPTH);
+	if (!ht_wave_fill(s_tx, s_cursor, n, end, nch, src, FPGA_CAPTURE_DEPTH)) {
+		not_ready();
+		return;
+	}
 	s_cursor += n;
 	send(n);
 	if (s_cursor >= end) {
 		wave_done();
+		s_eor = want > end && end % HT_PKT == 0;
 	}
 }
 
 /* 0x17: both rings back to back, 64 B packets without a request each. Ends with a zero
- * length packet when the total is a multiple of 64, so a read-until-short host terminates. */
+ * length packet when the total is a multiple of 64, so a read-until-short host terminates.
+ * An enabled channel without a capture gives the one byte reply, as for no channel on. */
 static void raw_read(void)
 {
 	const bool en[2] = { s_sc.ch[0][HT_CH_ON], s_sc.ch[1][HT_CH_ON] };
 	uint32_t seen = 0;
 	size_t total = 0;
 
-	if ((!en[0] && !en[1]) || !scope_acq_latest(&s_frame, &seen)) {
+	if ((!en[0] && !en[1]) || !scope_acq_latest(&s_frame, &seen) || (en[1] && !s_frame.mv_per_div2)) {
 		s_tx[0] = HT_MARK;
 		send(1);
 		return;
 	}
 	for (unsigned int ch = 0; ch < 2; ch++) {
-		const uint8_t *s = ch == 0 ? s_frame.s : (s_frame.mv_per_div2 ? s_frame.s2 : NULL);
+		const uint8_t *s = ch == 0 ? s_frame.s : s_frame.s2;
 
 		for (size_t off = 0; en[ch] && off < FPGA_CAPTURE_DEPTH; off += HT_PKT) {
 			const size_t n = MIN((size_t)HT_PKT, (size_t)FPGA_CAPTURE_DEPTH - off);
 
-			if (s == NULL) {
-				memset(s_tx, 0x80, n);
-			}
-			if (usb_scope_tx(s != NULL ? s + off : s_tx, n)) {
+			if (usb_scope_tx(s + off, n)) {
 				return;
 			}
 			total += n;
@@ -383,51 +430,66 @@ static void arb_upload(const struct ht_req *r)
 		s_arb_n = 0;
 		if (awg_arb_store(slot - 1, s_arb) == 0 && slot == 1) {
 			awg_set_type(A2K_AWG_ARB1);
-			s_awg.type = HT_AWG_ARB_FIRST;
 		}
 	}
 }
 
+/* Readback is the live AWG state: a value the AWG refused or clamped is not echoed. */
+static void awg_live(struct ht_awg *a)
+{
+	const struct awg_cfg *c = awg_cfg();
+
+	*a = (struct ht_awg){
+		.type = c->type, .out = c->on, .square = c->sq_duty, .ramp = c->ramp_sym,
+		.rise = c->trap_rise, .flat = c->trap_high, .fall = c->trap_fall,
+		.amp_mv = (uint16_t)c->peak_mv, .off_mv = (uint16_t)abs(c->off_mv), .off_neg = c->off_mv < 0,
+		.freq = c->freq_hz,
+	};
+}
+
 static void awg_set(const struct ht_req *r)
 {
+	struct ht_awg want;
 	int err = 0;
 
 	if (r->cmd == 7) {
 		arb_upload(r);
 		return;
 	}
-	if (!ht_awg_set(&s_awg, r)) {
+	awg_live(&want);
+	if (!ht_awg_set(&want, r)) {
 		s_st.ignored++;
 		LOG_WRN("awg set %02x = %02x ignored", r->cmd, ht_d8(r, 0));
 		return;
 	}
 	switch (r->cmd) {
 	case 0:
-		err = awg_set_type(s_awg.type);
+		err = awg_set_type(want.type);
 		break;
 	case 1:
-		err = awg_set_freq(s_awg.freq);
+		err = awg_set_freq(want.freq);
 		break;
 	case 2:
-		err = awg_set_peak_mv(s_awg.amp_mv);
+		err = awg_set_peak_mv(want.amp_mv);
 		break;
 	case 3:
-		err = awg_set_offset_mv(s_awg.off_neg ? -(int32_t)s_awg.off_mv : (int32_t)s_awg.off_mv);
+		err = awg_set_offset_mv(want.off_neg ? -(int32_t)want.off_mv : (int32_t)want.off_mv);
 		break;
 	case 4:
-		err = awg_set_square_duty(s_awg.square);
+		err = awg_set_square_duty(want.square);
 		break;
 	case 5:
-		err = awg_set_ramp_sym(s_awg.ramp);
+		err = awg_set_ramp_sym(want.ramp);
 		break;
 	case 6:
-		err = awg_set_trap(s_awg.rise, s_awg.flat, s_awg.fall);
+		err = awg_set_trap(want.rise, want.flat, want.fall);
 		break;
 	default:
-		err = awg_enable(s_awg.out);
+		err = awg_enable(want.out);
 		break;
 	}
 	if (err) {
+		s_st.refused++;
 		LOG_WRN("awg %02x rejected (%d)", r->cmd, err);
 	}
 }
@@ -462,7 +524,8 @@ static void sys_set(const struct ht_req *r)
 static void sys_read(const struct ht_req *r)
 {
 	size_t len = 0;
-	uint8_t id[8] = { 0 };   /* ident byte 6: no stock V07 design, reports 0 */
+	char id[FPGA_IDENT_LEN + 1];
+	uint8_t ver;
 
 	switch (r->cmd) {
 	case 0:
@@ -482,7 +545,11 @@ static void sys_read(const struct ht_req *r)
 		len = HT_PKT;
 		break;
 	case 7:
-		len = ht_sys_pack_byte(3, awg_status()->ok, s_tx);
+		if (unit_id_awg_present() < 0) {   /* not determined: no answer, not a guess */
+			s_st.unanswered++;
+			return;
+		}
+		len = ht_sys_pack_byte(3, unit_id_awg_present() > 0, s_tx);
 		break;
 	case 9:
 		len = ht_sys_pack_text(9, unit_id_hantek_serial(), SERIAL_LEN, s_tx);
@@ -490,8 +557,12 @@ static void sys_read(const struct ht_req *r)
 	case 0x0a:
 		len = ht_sys_pack_text(0x0a, FW_VERSION, VERSION_LEN, s_tx);
 		break;
-	case 0x0c:
-		len = ht_sys_pack_byte(0x0c, id[6], s_tx);
+	case 0x0c:   /* gateware image version read back over SPI; nothing answering = no reply */
+		if (fpga_ident(id, &ver)) {
+			s_st.unanswered++;
+			return;
+		}
+		len = ht_sys_pack_byte(0x0c, ver, s_tx);
 		break;
 	default:
 		break;   /* 0x0b cal table (no API), 2-5, 8, >= 0x0d: stale re-send */
@@ -533,7 +604,11 @@ static void on_packet(const uint8_t *pkt, size_t n)
 			awg_set(&r);
 		} else {
 			uint8_t tmp[10];
-			const size_t len = ht_awg_pack(&s_awg, r.cmd, tmp);
+			struct ht_awg live;
+			size_t len;
+
+			awg_live(&live);
+			len = ht_awg_pack(&live, r.cmd, tmp);
 
 			if (len > 0) {
 				memcpy(s_tx, tmp, len);
@@ -556,7 +631,6 @@ static void on_packet(const uint8_t *pkt, size_t n)
 static int hantek_proto_init(void)
 {
 	ht_scope_defaults(&s_sc);
-	ht_awg_defaults(&s_awg);
 	usb_scope_set_handler(on_packet);
 	return 0;
 }
@@ -569,8 +643,8 @@ static int cmd_stats(const struct shell *sh, size_t argc, char **argv)
 
 	ARG_UNUSED(argc);
 	ARG_UNUSED(argv);
-	shell_print(sh, "cmds=%u ignored=%u refused=%u waves=%u rx=%u tx_pkts=%u tx_timeouts=%u rx_dropped=%u",
-		    s_st.cmds, s_st.ignored, s_st.refused, s_st.waves, t->rx, t->tx_pkts, t->tx_timeouts,
+	shell_print(sh, "cmds=%u ignored=%u refused=%u unanswered=%u waves=%u rx=%u tx_pkts=%u tx_timeouts=%u rx_dropped=%u",
+		    s_st.cmds, s_st.ignored, s_st.refused, s_st.unanswered, s_st.waves, t->rx, t->tx_pkts, t->tx_timeouts,
 		    t->rx_dropped);
 	return 0;
 }

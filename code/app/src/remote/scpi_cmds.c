@@ -15,7 +15,11 @@
 #include "a2k/dsp/cal.h"
 #include "a2k/dsp/measure.h"
 #include "a2k/dsp/scale.h"
+#include "a2k_board/dmm.h"
 #include "a2k_board/fpga.h"
+#include "a2k_board/persist.h"
+#include "a2k_board/ufm.h"
+#include "a2k_board/unit_id.h"
 #include "a2k_board/stock_dfu.h"
 #include "a2k_board/boot_recovery.h"
 #include "scope_cfg.h"
@@ -46,10 +50,26 @@ scpi_result_t scpi_qfail(scpi_t *ctx)
 
 /* ── common ──────────────────────────────────────────────────────────── */
 
+/* *TST?: 0 = all checks pass, else a bit mask of the failed ones (IEEE 488.2). The AWG cannot be tested
+ * (no readable AWG-present bit yet): it is not part of the result. */
+#define TST_FPGA   BIT(0)   /* gateware ident + version read back over SPI */
+#define TST_UFM    BIT(1)   /* UFM page 0 reads */
+#define TST_DMM    BIT(2)   /* DMM link came up at boot */
+#define TST_CAL    BIT(3)   /* a valid scope cal record is loaded */
+#define TST_AWG    BIT(4)   /* AWG determined absent */
+
 static scpi_result_t core_tst_q(scpi_t *ctx)
 {
-	bool ok = fpga_status()->ok;
-	SCPI_ResultInt32(ctx, ok ? 0 : 1);   /* 0 = pass */
+	char id[FPGA_IDENT_LEN + 1];
+	uint8_t ver, page[UFM_PAGE_BYTES];
+	int32_t bad = 0;
+
+	bad |= fpga_ident(id, &ver) ? TST_FPGA : 0;
+	bad |= ufm_read(0, 1, page) ? TST_UFM : 0;
+	bad |= dmm_status()->ok ? 0 : TST_DMM;
+	bad |= persist_cal_scope()->valid == 1 ? 0 : TST_CAL;
+	bad |= unit_id_awg_present() == 0 ? TST_AWG : 0;
+	SCPI_ResultInt32(ctx, bad);
 	return SCPI_RES_OK;
 }
 

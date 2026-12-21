@@ -23,7 +23,7 @@ static char s_hantek[UNIT_ID_STR_LEN];
 static char s_id[UNIT_ID_STR_LEN];
 /* USB iSerial: fixed length, space padded, as the descriptor length is set before unit_id_init() */
 char unit_id_usb_sn[UNIT_SERIAL_LEN + 1] = "                                ";
-static char s_model[] = "2D82AUTO";
+static char s_model[] = "2?82AUTO";   /* ? = AWG fitted or not not determined */
 static uint8_t s_uid[UNIT_UID_LEN];
 static int8_t s_awg = -1;
 static bool s_serial_ok;
@@ -76,7 +76,7 @@ void unit_id_init(void)
 	}
 #endif
 	refresh_id();
-	s_model[1] = (s_awg == 0) ? 'C' : 'D';
+	s_model[1] = s_awg < 0 ? '?' : s_awg ? 'D' : 'C';
 	LOG_INF("unit id: serial %s, awg %d", s_serial_ok ? "ok" : "none", s_awg);
 }
 

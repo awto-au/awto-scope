@@ -111,17 +111,16 @@ static void test_wave(void)
 		a[i] = (uint8_t)i;
 		b[i] = (uint8_t)(255 - i);
 	}
-	ht_wave_fill(out, 0, 512, 512, 2, src, 256);
+	CHECK(ht_wave_fill(out, 0, 512, 512, 2, src, 256), "full record fits");
 	CHECK(out[0] == 0 && out[1] == 255 && out[2] == 1 && out[3] == 254 && out[511] == 0,
 	      "interleave 256+256 exact");
-	ht_wave_fill(out, 0, 64, 64, 1, one, 256);
+	CHECK(ht_wave_fill(out, 0, 64, 64, 1, one, 256), "centre slice fits");
 	CHECK(out[0] == 96 && out[63] == 159, "centre slice %d", out[0]);
-	ht_wave_fill(out, 0, 64, 1200, 1, one, 256);
-	CHECK(out[0] == 0 && out[63] == 13, "stretch %d", out[63]);
-	ht_wave_fill(out, 0, 4, 8, 2, one, 256);
-	CHECK(out[1] == 0x80 && out[3] == 0x80, "missing channel is 0 V");
-	ht_wave_fill(out, 0, 4, 2400, 2, src, 256);
-	CHECK(out[0] == 0 && out[1] == 255, "long window");
+	CHECK(ht_wave_end(1200, 1, 256, 6144) == 256, "window clamps to the record, one channel");
+	CHECK(ht_wave_end(2400, 2, 256, 6144) == 512, "window clamps to the record, two channels");
+	CHECK(ht_wave_end(100, 2, 256, 6144) == 100 && ht_wave_end(9000, 2, 8000, 6144) == 6144, "short window, cap");
+	CHECK(!ht_wave_fill(out, 0, 4, 8, 2, one, 256), "missing channel is refused, not 0 V");
+	CHECK(!ht_wave_fill(out, 0, 64, 1200, 1, one, 256), "window beyond the record is refused, not repeated");
 }
 
 int main(void)

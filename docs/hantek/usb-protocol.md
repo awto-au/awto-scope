@@ -42,7 +42,8 @@ Code: `code/a2k_board/src/usb_scope.c` (transport), `code/app/src/remote/hantek_
 | 3 set `0` function, `5` remote | stored (no UI switch) |
 | 3 set `1`, `0x0d` | ignored, as stock |
 | 3 set `2`-`4` FPGA reprogram, `6`-`0x0c`, `0x0e`/`0x0f` cal, serial, name table, factory setup | refused |
-| 3 read `0` function, `1` UID, `6` keys, `7` AWG present, `9` serial, `0x0a` version, `0x0c` FPGA ident | served |
+| 3 read `0` function, `1` UID, `6` keys, `9` serial, `0x0a` version (`aw2-<git describe>`), `0x0c` gateware image version read over SPI (no reply if none answers) | served |
+| 3 read `7` AWG present | no reply while the AWG is not determined (no detection yet) |
 | 3 read `0x0b` cal table | no reply data (stale re-send, as for a bad band) |
 | bank > 3, flag > 1 | ignored |
 
@@ -50,8 +51,9 @@ Code: `code/a2k_board/src/usb_scope.c` (transport), `code/app/src/remote/hantek_
 - Arb upload (bank 2 cmd 7): 512 samples stored to the RAM slot only; stock also writes flash; ours never does (arb slots are RAM only, #310).
 - Hpos maps to scope_cfg as `(150 - value) * 2` in 1/50 div, clamped to +-250.
 - Unhandled reads re-send the previous reply; with none sent yet, nothing.
-- `0x16` data: both channels interleaved (CH1 first) when both enabled; total = `[5:7] + [7:9]` bytes, at most 6144, 64 per request. Capture depth is 256 samples per channel: windows up to 256 samples per channel are the centre slice, larger ones repeat samples across the record. A window that is not larger than the cursor restarts at 0 (stock underflows). First call stops the scope, the last restarts it.
-- `0x17`: one request streams CH1 then CH2 (enabled channels, 256 B each) in 64 B packets, then a zero length packet when the total is a multiple of 64.
+- `0x16` data: both channels interleaved (CH1 first) when both enabled; total = `[5:7] + [7:9]` bytes, at most 6144, 64 per request. Capture depth is 256 samples per channel: windows up to 256 samples per channel are the centre slice; a larger window ends at the record (256 or 512 B), nothing is repeated. When that is a multiple of 64, the request after the last full packet is answered with a zero length packet. A window that is not larger than the cursor restarts at 0 (stock underflows). First call stops the scope, the last restarts it. An enabled channel without a capture, or no capture newer than the request while running, gives the 12 byte not-ready reply (never 0 V).
+- Scope and AWG reads (`0x00`-`0x15`, bank 2 tags) report the live scope / AWG state; a rejected or clamped value is not echoed. Trigger source above 1 (EXT) is ignored.
+- `0x17`: one request streams CH1 then CH2 (enabled channels, 256 B each) in 64 B packets, then a zero length packet when the total is a multiple of 64. An enabled channel without a capture gives the 1 byte reply.
 - Bank 3 read `7`: bit 0 only (no OR with 2), side effect of switching the AWG off is not reproduced.
 - Bank 3 read `9`: serial from the unit UFM, 39 B reply as stock.
 - Remote keys: the keypad hands key codes to `hantek_proto_key()` while remote control is on; queue is 16 deep.

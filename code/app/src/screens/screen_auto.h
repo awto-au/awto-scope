@@ -9,12 +9,12 @@
 
 extern const a2k_screen_ops_t screen_auto_ops;
 
-/* What apply could not do exactly (WS-S setters pending, see screen_auto_apply.c). */
+/* What apply could not do exactly. */
 struct auto_result {
 	uint32_t tb_ns;        /* time/div actually set */
 	bool     tb_clamped;   /* wanted slower than the timebase table allows */
 	bool     range_clipped;/* wanted V/div above the largest input range */
-	int      rc;           /* first front-end error, 0 = ok */
+	int      rc;           /* first error: front end -EIO, hpos / sweep not honoured -ENOTSUP, 0 = ok */
 };
 
 /* Set front end, timebase and trigger for preset id; no UI. 0 or -EINVAL / front-end error. */

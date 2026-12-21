@@ -28,7 +28,10 @@ size_t a2k_scpi_real_to_str(float v, char *s, size_t n)
 }
 
 #define IDN_MAKER   "awto"
-#define IDN_VERSION "aw2-0.1"
+#ifndef AW2_FW_VER
+#define AW2_FW_VER "unknown"
+#endif
+#define IDN_VERSION "aw2-" AW2_FW_VER
 
 static size_t port_write(scpi_t *ctx, const char *data, size_t len)
 {

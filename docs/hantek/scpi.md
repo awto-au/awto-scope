@@ -31,9 +31,9 @@ The aw2 firmware speaks SCPI text. The commands are IEEE 488.2 common commands p
 
 | Command | Reply / effect |
 |---|---|
-| `*IDN?` | `awto,<model>,<serial>,aw2-<ver>`. Model `2D82AUTO` with AWG, `2C82AUTO` without (`unit_id_model()`); serial = Hantek serial from the UFM record `UFM_ID_SERIAL` (set by `:SYSTem:SERial` or shell `serial`), else the MCU UID in hex (`unit_id.c`; shell `id` shows both). Same string is the USB serial; a changed serial reaches USB at the next enumeration (reset). |
+| `*IDN?` | `awto,<model>,<serial>,aw2-<git describe of the build>`. Model `2D82AUTO` with AWG, `2C82AUTO` without, `2?82AUTO` while the AWG is not determined (`unit_id_model()`; the aw2 gateware has no readable AWG-present bit yet, stock reads FPGA STATUS bit 6 = the DAC_PD pad); serial = Hantek serial from the UFM record `UFM_ID_SERIAL` (set by `:SYSTem:SERial` or shell `serial`), else the MCU UID in hex (`unit_id.c`; shell `id` shows both). Same string is the USB serial; a changed serial reaches USB at the next enumeration (reset). |
 | `*RST` | Default scope setup (both channels 1 V/div DC, trigger code 128, rising, Auto sweep, 1 µs/div, position 0, Y-T), acquisition running. |
-| `*TST?` | `0` if an FPGA design answered (aw2 gateware or the stock V07 ident read), else `1` |
+| `*TST?` | `0` = all checks pass, else the sum of the failed ones: 1 gateware ident+version not read back, 2 UFM page 0 not readable, 4 DMM link not up at boot, 8 no valid scope cal record, 16 AWG determined absent. The AWG itself is not tested (no detection). |
 | `*CLS` `*ESE[?]` `*ESR?` `*OPC[?]` `*SRE[?]` `*STB?` `*WAI` | IEEE 488.2 (library) |
 | `*OPC?` | Blocks until the DMM function switch and the scope's pending change have settled, then `1` (IEEE 488.2: always `1`). If the internal hang guard expires, it still replies `1` and pushes -200 to the error queue; check `SYSTem:ERRor?`. |
 | `SYSTem:ERRor[:NEXT]?` `SYSTem:ERRor:COUNt?` `SYSTem:VERSion?` | SCPI-99 (library) |
@@ -77,8 +77,8 @@ The aw2 firmware speaks SCPI text. The commands are IEEE 488.2 common commands p
 | `DMM:HOLD ON\|OFF` `[?]` | Same state as the DMM screen's HOLD key; `DMM:MEASure?` returns the frozen reading. Entering the DMM screen clears it. |
 | `*SAV <1\|2>` / `*RCL <n>` | Custom1 / Custom2 scope setup (channels, trigger, timebase). Saves to the UFM log once persistence is armed; -200 otherwise or if the slot is empty. Other slots give -222. |
 | `:SAVE:WAVeform <1>` / `:LOAD:WAVeform <1>` | Stored waveform, one RAM slot. Load stops the run and shows the stored frame; measurements and `:WAV:DATA?` read it. |
-| `:ACQuire:MDEPth 3000\|6000` `[?]` | Stored only: both backends capture 256 points. |
-| `:AUTomotive:PRESet <id>` | Applies a preset by the id `auto list` prints (front end, timebase, trigger). Unknown id gives -222. |
+| `:ACQuire:MDEPth <256>` `[?]` | The capture holds 256 points; the query returns 256 and any other value gives -224. |
+| `:AUTomotive:PRESet <id>` | Applies a preset by the id `auto list` prints (front end, timebase, trigger, CH1 on, CH2 on when the preset uses it). Unknown id gives -222; -240 if the relays did not take the front end within the bound while the scope runs; -200 for a preset that needs trigger position or AUTO sweep until the scope honours them (the rest is applied). |
 | `:CALibrate:STARt [unix]` / `:STATus?` / `:ABORt` | Background calibration + verify (awto-2000#246, `calibration-process.md`): AWG vs DMM, scope per V/div vs AWG. Needs the AWG wired to CH1 and the DMM. `STATus?` = `IDLE\|RUNNING\|DONE\|FAILED\|ABORTED,"step"`; -200 if already running. |
 | `:CALibrate:STATus?` | Replies `state,"step","stage",elapsed_ms,stage_no,stage_n` (state IDLE\|RUNNING\|DONE\|FAILED\|ABORTED). |
 | `:CALibrate:VERify:STARt` / `:VERify?` | Linearity verify of the stored cal without recalibrating; `VERify?` = `RUNNING`, or `PASS\|FAIL\|NONE "summary"`, then one text per range: INL, gain error, offset. A FAIL marks the record invalid. |
@@ -91,7 +91,7 @@ The aw2 firmware speaks SCPI text. The commands are IEEE 488.2 common commands p
 | `:SYSTem:BEEPer ON\|OFF` `[?]` | Key sound. |
 | `:SYSTem:SERial "<text>"` | Store the Hantek serial as a UFM log record (appends one record, no erase); 3..31 printable chars, no spaces, must contain `-`. Errors: -104 data type (not a string), -240 rejected or write failed. Kept across `persist_compact`. |
 | `:SYSTem:SERial?` | The serial `*IDN?` reports (the UID hex when none is stored). |
-| `:SYSTem:INFO?` | `"<model>","aw2 <git> <date>","n/a","<FPGA>"`; no PCB revision is readable. FPGA is `Hantek Vnn` or `aw2_gateware`. |
+| `:SYSTem:INFO?` | `"<model>","aw2 <git> <date>","n/a","<FPGA>"`; no PCB revision is readable. FPGA is read back live: `AW2G v<image version>`, or `none` when no gateware answers. |
 | `:SYSTem:UID?` | MCU 96-bit UID, 24 hex digits (stock bank 3 read 1). |
 | `:SYSTem:USBMode SCPI\|HANTek` / `?` | USB personality (2FE3:0100 SCPI + shell, or 0483:2D42 Hantek); saved, applied by a cold reboot 100 ms after the reply. |
 | `:SYSTem:BATTery?` | `<level 0..4>,<charging 0\|1>`; the 5-bar gauge's top two bars both report 4. |

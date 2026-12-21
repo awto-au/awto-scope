@@ -71,7 +71,7 @@ string(TIMESTAMP AW2_BUILD_DATE "%Y-%m-%d" UTC)
 if(NOT AW2_GIT)
   set(AW2_GIT "nogit")
 endif()
-target_compile_definitions(app PRIVATE AW2_FW_STR="${AW2_GIT} ${AW2_BUILD_DATE}")
+target_compile_definitions(app PRIVATE AW2_FW_STR="${AW2_GIT} ${AW2_BUILD_DATE}" AW2_FW_VER="${AW2_GIT}")
 
 # SCPI parser, vendored (third_party/scpi-parser/README.md). USE_FULL_ERROR_LIST: SYST:ERR? text.
 set(SCPI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/scpi-parser/libscpi)

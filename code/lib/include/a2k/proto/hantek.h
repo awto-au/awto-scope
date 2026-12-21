@@ -100,10 +100,13 @@ size_t ht_sys_pack_byte(uint8_t sel, uint8_t v, uint8_t *o);   /* 5 bytes */
 size_t ht_sys_pack_text(uint8_t sel, const char *s, size_t width, uint8_t *o);   /* NUL padded */
 size_t ht_sys_pack_uid(const uint8_t uid[12], uint8_t *o);     /* 3 x u32 big endian, 16 bytes */
 
-/* Waveform window (cmd 0x16): bytes pos..pos+n of a total-byte read. nch 1 interleaves one
- * channel, 2 interleaves src[0], src[1]; NULL src = 0 V (0x80). Windows up to depth samples
- * per channel are the centre slice, larger ones repeat samples across the record. */
-void ht_wave_fill(uint8_t *out, size_t pos, size_t n, size_t total, unsigned nch,
+/* Waveform window (cmd 0x16): the record holds depth real samples per channel, so a read of want bytes
+ * ends at min(want, max, nch * depth). Never repeated or invented samples. */
+size_t ht_wave_end(uint32_t want, unsigned nch, size_t depth, size_t max);
+/* Bytes pos..pos+n of a total-byte read: nch 1 serves src[0], 2 interleaves src[0], src[1]; windows
+ * below depth samples per channel are the centre slice. False (out untouched) if a needed src is NULL
+ * or the window does not fit the record. */
+bool ht_wave_fill(uint8_t *out, size_t pos, size_t n, size_t total, unsigned nch,
 		  const uint8_t *const src[2], size_t depth);
 
 #endif /* A2K_PROTO_HANTEK_H */

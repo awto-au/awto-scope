@@ -9,6 +9,7 @@
 #include <string.h>
 #include <zephyr/kernel.h>
 #include <zephyr/sys/reboot.h>
+#include "a2k_board/fpga.h"
 #include "a2k_board/persist.h"
 #include "a2k_board/backlight.h"
 #include "a2k_board/power.h"
@@ -122,9 +123,7 @@ scpi_result_t scpi_load_wave(scpi_t *ctx)
 
 /* ── :ACQuire:MDEPth ─────────────────────────────────────────────────── */
 
-/* Stored only: both V07 backends capture FPGA_CAPTURE_DEPTH points, no depth register is driven. */
-static uint16_t s_mdepth = 3000;
-
+/* The capture holds FPGA_CAPTURE_DEPTH points and nothing selects another depth: only that value is accepted. */
 scpi_result_t scpi_acq_mdepth(scpi_t *ctx)
 {
 	int32_t d;
@@ -132,17 +131,16 @@ scpi_result_t scpi_acq_mdepth(scpi_t *ctx)
 	if (!SCPI_ParamInt32(ctx, &d, TRUE)) {
 		return SCPI_RES_ERR;
 	}
-	if (d != 3000 && d != 6000) {
+	if (d != FPGA_CAPTURE_DEPTH) {
 		SCPI_ErrorPush(ctx, SCPI_ERROR_ILLEGAL_PARAMETER_VALUE);
 		return SCPI_RES_ERR;
 	}
-	s_mdepth = (uint16_t)d;
 	return SCPI_RES_OK;
 }
 
 scpi_result_t scpi_acq_mdepth_q(scpi_t *ctx)
 {
-	SCPI_ResultUInt32(ctx, s_mdepth);
+	SCPI_ResultUInt32(ctx, FPGA_CAPTURE_DEPTH);
 	return SCPI_RES_OK;
 }
 
@@ -164,7 +162,7 @@ scpi_result_t scpi_auto_preset(scpi_t *ctx)
 		return range_err(ctx);
 	}
 	if (rc) {
-		SCPI_ErrorPush(ctx, SCPI_ERROR_HARDWARE_ERROR);
+		SCPI_ErrorPush(ctx, rc == -ENOTSUP ? SCPI_ERROR_EXECUTION_ERROR : SCPI_ERROR_HARDWARE_ERROR);
 		return SCPI_RES_ERR;
 	}
 	return SCPI_RES_OK;
@@ -344,10 +342,16 @@ scpi_result_t scpi_sys_beep_q(scpi_t *ctx)
 	return SCPI_RES_OK;
 }
 
-/* model, firmware, PCB, FPGA. No PCB revision is readable: "n/a". */
+/* model, firmware, PCB, FPGA. No PCB revision is readable: "n/a". FPGA is read back live: "<ident> v<image>" or "none". */
 scpi_result_t scpi_sys_info_q(scpi_t *ctx)
 {
-	const char *fpga = "aw2_gateware";
+	char fpga[24] = "none";
+	char id[FPGA_IDENT_LEN + 1];
+	uint8_t ver;
+
+	if (fpga_ident(id, &ver) == 0) {
+		snprintf(fpga, sizeof(fpga), "%s v%u", id, ver);
+	}
 
 	SCPI_ResultText(ctx, unit_id_model());
 	SCPI_ResultText(ctx, "aw2 " AW2_FW_STR);

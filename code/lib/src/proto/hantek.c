@@ -2,8 +2,6 @@
 
 #include <string.h>
 
-#define ZERO_CODE 0x80u   /* offset binary: 0 V */
-
 bool ht_req_parse(const uint8_t *pkt, size_t n, struct ht_req *r)
 {
 	if (pkt == NULL || n < 5 || pkt[2] > HT_BANK_SYS || pkt[3] > HT_FLAG_READ) {
@@ -344,22 +342,31 @@ size_t ht_sys_pack_uid(const uint8_t uid[12], uint8_t *o)
 
 /* ── waveform ────────────────────────────────────────────────────────── */
 
-void ht_wave_fill(uint8_t *out, size_t pos, size_t n, size_t total, unsigned nch,
+size_t ht_wave_end(uint32_t want, unsigned nch, size_t depth, size_t max)
+{
+	const size_t record = nch * depth;
+	size_t end = want < max ? want : max;
+
+	return end < record ? end : record;
+}
+
+bool ht_wave_fill(uint8_t *out, size_t pos, size_t n, size_t total, unsigned nch,
 		  const uint8_t *const src[2], size_t depth)
 {
 	const size_t per = nch ? (total + nch - 1) / nch : 0;
 
+	if (nch == 0 || nch > 2 || per > depth || pos + n > total) {
+		return false;
+	}
+	for (unsigned int c = 0; c < nch; c++) {
+		if (src[c] == NULL) {
+			return false;
+		}
+	}
 	for (size_t i = 0; i < n; i++) {
 		const size_t b = pos + i;
-		const size_t k = nch ? b / nch : 0;
-		const uint8_t *s = src[nch > 1 ? b % nch : 0];
-		size_t idx;
 
-		if (s == NULL || per == 0 || depth == 0) {
-			out[i] = ZERO_CODE;
-			continue;
-		}
-		idx = per <= depth ? depth / 2 - per / 2 + k : k * depth / per;
-		out[i] = idx < depth ? s[idx] : ZERO_CODE;
+		out[i] = src[nch > 1 ? b % nch : 0][depth / 2 - per / 2 + b / nch];
 	}
+	return true;
 }

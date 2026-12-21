@@ -1,5 +1,5 @@
 /* Vehicle diagnosis: apply a preset through the public scope_acq / fpga API, plus bench shell `auto`.
- * Gaps vs stock are recorded in adapt_pending(); WS-S setters replace them. */
+ * hpos and sweep: see ACQ_HONOURS_HPOS_SWEEP. */
 #include "screens/screen_auto.h"
 #include "scope_acq.h"
 #include "scope_cfg.h"
@@ -10,20 +10,63 @@
 #include <zephyr/shell/shell.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <errno.h>
 
 LOG_MODULE_REGISTER(aw2_auto, LOG_LEVEL_INF);
 
 #define MAX_TB_NS 2000000u   /* a2k_tb_ns[] last step; 500 s/div needs WS-S */
 
-/* TODO(WS-S): invert, hpos, auto sweep have no setters yet. */
-static void adapt_pending(const struct auto_preset *p)
+/* hpos and sweep reach the capture only when scope_acq honours them (awto-2000#386 items 1, 2); until
+ * then a preset that needs either returns -ENOTSUP after applying the rest. */
+#define ACQ_HONOURS_HPOS_SWEEP 0
+
+/* Relays of both channels: 2 x (pulse + settle), one acquisition poll to see the change, x1.25. */
+#define AFE_VERIFY_MS ((2 * (FPGA_AFE_PULSE_MS + FPGA_AFE_SETTLE_MS) + CONFIG_LV_DEF_REFR_PERIOD) * 5 / 4)
+
+static bool afe_applied(unsigned int ch)
 {
-	if (p->hpos_pct != 50) {
-		LOG_DBG("TODO WS-S hpos %u%%", p->hpos_pct);
+	struct fpga_afe want, have;
+
+	scope_cfg_afe(ch, &want);
+	return fpga_afe_get(ch, &have) == 0 && have.mv_per_div == want.mv_per_div && have.dc == want.dc &&
+	       have.bw_limit == want.bw_limit && have.gnd == want.gnd && have.off == want.off;
+}
+
+/* The capture thread writes the relays: wait for them while the scope runs. A stopped scope applies at the
+ * next start, nothing to verify. */
+static int afe_verify(bool ch2)
+{
+	const int64_t t0 = k_uptime_get();
+
+	while (scope_acq_running()) {
+		if (afe_applied(0) && (!ch2 || afe_applied(1))) {
+			return 0;
+		}
+		if (k_uptime_get() - t0 > AFE_VERIFY_MS) {
+			LOG_WRN("auto: front end not applied after %lld ms (limit %d ms)", k_uptime_get() - t0,
+				(int)AFE_VERIFY_MS);
+			return -EIO;
+		}
+		k_sleep(K_MSEC(5));
 	}
+	return 0;
+}
+
+static int hpos_sweep_apply(const struct auto_preset *p)
+{
+	const bool needs = p->hpos_pct != 50 || (p->flags & AUTO_F_AUTO);
+
+	if (!needs) {
+		return 0;
+	}
+	if (!ACQ_HONOURS_HPOS_SWEEP) {
+		return -ENOTSUP;
+	}
+	scope_set_hpos(CLAMP((50 - (int)p->hpos_pct) * (SCOPE_HPOS_UNIT / 10), -SCOPE_HPOS_MAX, SCOPE_HPOS_MAX));
 	if (p->flags & AUTO_F_AUTO) {
-		LOG_DBG("TODO WS-S auto sweep");
+		scope_set_sweep(SCOPE_SWEEP_AUTO);
 	}
+	return 0;
 }
 
 static unsigned int probe_index(uint8_t x)
@@ -43,6 +86,7 @@ static uint16_t set_channel(struct scope_cfg *c, unsigned int ch, uint32_t shown
 	struct scope_ch_cfg *h = &c->ch[ch];
 	uint32_t want = shown_mv / probe;
 
+	h->on = true;
 	h->vdiv = scope_vdiv_step_ceil(want);
 	*clipped |= want > scope_vdiv_mv(h->vdiv);
 	h->coupling = ac ? SCOPE_CPL_AC : SCOPE_CPL_DC;
@@ -85,7 +129,10 @@ int screen_auto_apply(uint16_t id, struct auto_result *r)
 
 	scope_acq_set_trigger((uint8_t)CLAMP(code, SCOPE_ACQ_LEVEL_MIN, SCOPE_ACQ_LEVEL_MAX),
 			      (p->flags & AUTO_F_FALL) ? FPGA_EDGE_FALLING : FPGA_EDGE_RISING);
-	adapt_pending(p);
+	r->rc = afe_verify(p->c2_mv != 0);
+	if (r->rc == 0) {
+		r->rc = hpos_sweep_apply(p);
+	}
 	LOG_INF("auto %u '%s': %u mV/div, tb %u ns, trig code %d rc %d", id, p->name, mv1,
 		r->tb_ns, (int)code, r->rc);
 	return r->rc;
@@ -95,6 +142,8 @@ void screen_auto_hint_text(uint16_t id, const struct auto_result *r, char *buf, 
 {
 	if (r && r->tb_clamped) {
 		snprintf(buf, n, "Slower timebase wanted; limit reached");
+	} else if (r && r->rc == -ENOTSUP) {
+		snprintf(buf, n, "Trigger position/sweep not applied");
 	} else if (r && r->rc) {
 		snprintf(buf, n, "Front end error %d", r->rc);
 	} else {

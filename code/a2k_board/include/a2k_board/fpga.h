@@ -36,6 +36,8 @@
 #define FPGA_FAST_OFF2      BIT(2)
 #define FPGA_REG_AFE1       0x1D00u   /* CH1 front-end byte -> U7 74HC595; CH2 at +1 -> U1 */
 #define FPGA_REG_AFE_DIV    0x1D02u   /* 595 shift step = value + 1 fabric clocks, default 31 (EFB image) */
+#define FPGA_REG_IDENT      0x1F10u   /* 4 bytes "AW2G" (EFB image) */
+#define FPGA_IDENT_LEN      4u
 #define FPGA_REG_UNMAPPED   0x1FFFu   /* unmapped: reads FPGA_UNMAPPED_VALUE (alive probe) */
 #define FPGA_UNMAPPED_VALUE 0xA5u
 
@@ -86,6 +88,9 @@ bool             fpga_has_pre(void);
 /* Loaded image implements FPGA_DECIM_DUAL (version >= 8). */
 bool             fpga_has_dual(void);
 bool             fpga_has_awg_table(void);
+/* Live readback of the gateware ident (FPGA_REG_IDENT) and image version (FPGA_REG_VER) over SPI.
+ * -ENODEV if nothing answers or the ident is not "AW2G"; else the SPI error. ident is NUL terminated. */
+int              fpga_ident(char ident[FPGA_IDENT_LEN + 1], uint8_t *version);
 /* Write FPGA_REG_PRE from t->pre (no-op before version 6). */
 int              fpga_write_pre(const struct fpga_trigger *t);
 /* Ring depth of the loaded image: FPGA_RING_DEPTH from version 5, else FPGA_CAPTURE_DEPTH. */

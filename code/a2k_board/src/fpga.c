@@ -4,6 +4,7 @@
 #if defined(CONFIG_AW2_FPGA)
 
 #include <errno.h>
+#include <string.h>
 #include <zephyr/logging/log.h>
 #include "a2k_board/drv.h"
 #include "a2k_board/fpga_diag.h"
@@ -70,6 +71,24 @@ bool fpga_has_dual(void)
 bool fpga_has_awg_table(void)
 {
 	return s_status.ok && s_ver >= 7;
+}
+
+int fpga_ident(char ident[FPGA_IDENT_LEN + 1], uint8_t *version)
+{
+	uint8_t id[FPGA_IDENT_LEN], ver = 0;
+	int rc = fpga_read(FPGA_REG_IDENT, id, sizeof(id));
+
+	rc = rc ?: fpga_read(FPGA_REG_VER, &ver, 1);
+	if (rc) {
+		return rc;
+	}
+	if (memcmp(id, "AW2G", FPGA_IDENT_LEN) != 0) {
+		return -ENODEV;
+	}
+	memcpy(ident, id, FPGA_IDENT_LEN);
+	ident[FPGA_IDENT_LEN] = '\0';
+	*version = ver;
+	return 0;
 }
 
 bool fpga_has_pre(void)
