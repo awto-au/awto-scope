@@ -288,14 +288,14 @@ Writing the bootloader region needs Dan's explicit OK each time.
 
 | Region | Start | Size | Notes |
 |---|---|---|---|
-| mcuboot | `0x08000000` | 60 KB (`0xF000`) | 15 WRP sectors of 4 KB; image is 57596 B (93.7 %) |
-| slot0 (app, signed) | `0x0800F000` | 440 KB (`0x6E000`) | image header 0x400, vector table at `0x0800F400`; app + header + signature 440630 B (97.8 %) |
+| mcuboot | `0x08000000` | 56 KB (`0xE000`) | 14 WRP sectors of 4 KB; image is 56152 B (97.9 %) |
+| slot0 (app, signed) | `0x0800E000` | 444 KB (`0x6F000`) | image header 0x400, vector table at `0x0800E400`; see the build summary |
 | arb | `0x0807D000` | 8 KB | unchanged (`awg_arb_save()`) |
 | nvs | `0x0807F000` | 4 KB | unchanged (`calibration_kv_set()`, `bk_save()`) |
 | RetainedMem | `0x2001FFF0` | 16 B SRAM | boot-mode flag app -> MCUboot; carved off the top of sram0 in both images |
 
 - Source of truth: `code/app/snippets/mcuboot-hantek_2d82/boards/hantek_2d82.overlay` (applied to both images by the snippet).
-- The slot loses 28 KB against the stock layout (480 KB); app headroom is 9.9 KB at the 2026-12-21 build. The flash-size work (#277) decides whether 60 KB for USB recovery stays affordable.
+- The slot is 36 KB smaller than the stock layout (480 KB). The flash-size work (#277) keeps the app inside it.
 
 ### Why these choices
 
@@ -314,7 +314,8 @@ MCUboot size, built 2026-12-21 (mcuboot `bfbc2eff`, awto-zephyr, Zephyr 4.4):
 | ED25519 + USB CDC, log off | 68676 |
 | ED25519 + UART (USART1), log off | 41828 |
 | ECDSA P-256 + UART, log off | 30752 |
-| **ECDSA P-256 + USB CDC, log off (chosen)** | **57596** |
+| ECDSA P-256 + USB CDC, log off | 57596 |
+| **same, USB BOS/vendor requests/deferred messages and hash request off (chosen)** | **56152** |
 | raw SMP framing | -300 (not used) |
 
 - UART recovery would fit a 32 KB bootloader (slot0 468 KB) but needs the USART1 header and an adapter. Changing the choice later means a new bootloader write and a relinked app, so it is decided once.
@@ -345,12 +346,12 @@ west build -b hantek_2d82 -d build-mcuboot $W/code/app --sysbuild -S mcuboot-han
 ```
 
 - Outputs: `build-mcuboot/mcuboot/zephyr/zephyr.bin` (bootloader), `build-mcuboot/app/zephyr/zephyr.signed.bin` (app).
-- MCUboot's link region is its partition, so the build fails if it outgrows 60 KB; the app's is slot0.
+- MCUboot's link region is its partition, so the build fails if it outgrows 56 KB; the app's is slot0.
 - Plain (non-sysbuild) builds are unchanged and still link at `0x08005000` for the stock bootloader.
 
 ### Checks done without writing the bootloader region (2026-12-21)
 
-- Renode runs the real MCUboot ELF: signed image verified and jumped to (app PC in slot0, app VTOR `0x0800F400`); a flipped payload byte and a wiped header magic both stay in the bootloader. Script `vendors/hantek/2d82/scripts/mcuboot_renode_check.py` (awto-2000). Renode has no USB device model, so recovery itself is not exercised.
+- Renode runs the real MCUboot ELF: signed image verified and jumped to (app PC in slot0, app VTOR `0x0800E400`); a flipped payload byte and a wiped header magic both stay in the bootloader. Script `vendors/hantek/2d82/scripts/mcuboot_renode_check.py` (awto-2000). Renode has no USB device model, so recovery itself is not exercised.
 - `imgtool verify` with the key passes.
 - SWD write fix (#229/#234) re-checked on the unit: 3 x 32 KB random writes, 0 bytes differ on full readback, app region CRC 240/240 after restoring the original bytes.
 - Not tested until the bootloader is written: boot time (software SHA-256 of the image on every boot), USB recovery enumeration at 72 MHz, F1 entry, `SYSTem:DFU`, mcumgr upload.
@@ -372,7 +373,7 @@ west build -b hantek_2d82 -d build-mcuboot $W/code/app --sysbuild -S mcuboot-han
    `python3 vendors/hantek/2d82/scripts/swd_flash.py --layout mcuboot --bootloader --yes-write-bootloader --bin <build>/mcuboot/zephyr/zephyr.bin`
 4. Power-cycle through uhubctl; expect the app boot log, then USB enumeration. Test F1-at-power-on, `dfu`, and an mcumgr upload of the same signed image.
 5. After it passes: flip the `--layout` default in `swd_flash.py` to `mcuboot` (all callers: `dev.py flash`, `ch2_bench.py`, `screen_compare.py`) and stop using `dfu_flash.py` / `dfu_backup.py` (stock DFU is gone).
-6. Write protection (separate OK, option bytes): `python3 vendors/hantek/2d82/scripts/swd_optbytes.py wrp --sectors 15 --yes-write-option-bytes` -> WRP0 `0x00`, WRP1 `0x80`. The write sequence is untested on this part; `read` before and after. To rewrite MCUboot later, first run it with `--sectors 0`.
+6. Write protection (separate OK, option bytes): `python3 vendors/hantek/2d82/scripts/swd_optbytes.py wrp --sectors 14 --yes-write-option-bytes` -> WRP0 `0x00`, WRP1 `0xC0`. The write sequence is untested on this part; `read` before and after. To rewrite MCUboot later, first run it with `--sectors 0`.
 
 ### Recovery: back to the stock layout
 

@@ -19,12 +19,12 @@
 
 		boot_partition: partition@0 {
 			label = "mcuboot";
-			reg = <0x00000000 0x0000F000>;     /* 60 KB = 15 WRP sectors */
+			reg = <0x00000000 0x0000E000>;     /* 56 KB = 14 WRP sectors */
 			read-only;
 		};
-		slot0_partition: partition@f000 {
+		slot0_partition: partition@e000 {
 			label = "image-0";
-			reg = <0x0000F000 0x0006E000>;     /* 440 KB */
+			reg = <0x0000E000 0x0006F000>;     /* 444 KB */
 		};
 		arb_partition: partition@7d000 {
 			label = "arb";
