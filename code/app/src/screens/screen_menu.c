@@ -20,12 +20,12 @@
 enum { R_BACKLIGHT, R_DIM, R_OFF, R_SOUND, R_BOOT, R_USB, R_LANG, R_CAL, R_INFO, N_ROWS };
 
 #ifdef HAVE_AUTO
-#define HINT_AUTO "  F1 Vehicle diag"
+#define HINT "UP/DN L/R change  F1 Vehicle diag"   /* the long form is wider than the 320 px screen */
 #else
-#define HINT_AUTO ""
+#define HINT "UP/DN select  L/R change"
 #endif
 #define ROW_Y0  32
-#define ROW_H   20
+#define ROW_H   18   /* 9 rows end above the diag hint line */
 #define VAL_W  150
 
 static const char *const s_name[N_ROWS] = {
@@ -101,7 +101,7 @@ void screen_menu_enter(void *ctx)
 		lv_obj_set_style_text_align(s_val[i], LV_TEXT_ALIGN_RIGHT, LV_PART_MAIN);
 		lv_obj_align(s_val[i], LV_ALIGN_TOP_RIGHT, -8, ROW_Y0 + i * ROW_H);
 	}
-	lv_obj_align(text(lv_color_make(0x80, 0x80, 0x80), "UP/DN select  L/R change" HINT_AUTO),
+	lv_obj_align(text(lv_color_make(0x80, 0x80, 0x80), HINT),
 		     LV_ALIGN_BOTTOM_MID, 0, -4);
 #if defined(CONFIG_AW2_KEY_TEST)
 	lv_obj_align(text(lv_color_make(0x80, 0x80, 0x80), "Diag: F2 keys F3 regs F4 relay"),
