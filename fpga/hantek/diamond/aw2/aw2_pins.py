@@ -8,6 +8,7 @@ matches, not a reserved/config pin. Fails (exit 1) on any mismatch; LPF is not w
 IO types are LVTTL33 everywhere: SSTL25_I pads (ENC, DAC) fail Diamond DRC on the 3.3 V banks.
 """
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -30,6 +31,7 @@ PINS += [(f"db[{i}]", p, IN, None, "UP") for i, p in enumerate(DB)]
 SPI_PADS = {"spi_sck": (31, None), "spi_miso": (32, None), "spi_mosi": (49, "UP")}   # pulls as benched probe6
 RESERVED = set(range(11, 27)) | {44, 46, 47, 48, 50}
 USERCODE = "AW2G"
+ENC_SLEW = os.environ.get("AW2_ENC_SLEW", "")   # "" = Diamond default (SLOW); FAST = stock V07
 
 
 def load_iomap(path):
@@ -68,7 +70,8 @@ def lpf():
         drv = f" DRIVE={drive}" if drive else ""
         iot = "LVTTL33"
         pm = f" PULLMODE={pull}" if pull else ""
-        o.append(f'IOBUF PORT "{port}" IO_TYPE={iot}{drv}{pm};')
+        sl = f" SLEWRATE={ENC_SLEW}" if ENC_SLEW and port in ("enca", "encb") else ""   # stock V07 pinout: ENCA/ENCB SLEWRATE FAST
+        o.append(f'IOBUF PORT "{port}" IO_TYPE={iot}{drv}{pm}{sl};')
     for port, (_, pull) in SPI_PADS.items():
         o.append(f'IOBUF PORT "{port}" IO_TYPE=LVCMOS33' + (f" PULLMODE={pull};" if pull else ";"))
     return "\n".join(o) + "\n"
