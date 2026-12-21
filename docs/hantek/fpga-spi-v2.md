@@ -263,3 +263,12 @@ chip-ID, pin-status and the JTAG hooks; none of it is in `aw2_gateware` yet.
     A flat stretch is cut into 16384-clock words (131 us), so the version 5 fill of 3072 words took at most 0.4 s, not the 1.5 s estimated from edges only.
   - Known digital columns at 1 ms/div: 192 / 256 in both versions (32 post words reach 4 periods right of the trigger at 1 kHz); not changed by the fill register.
 - `0x1F08` version = 6.
+
+## aw2 v8: dual-channel capture (awto-2000#338)
+- `0x1F08` version byte is 8. `0x1C14` bit 6 = DUAL, bit 7 = dual trigger channel (0 = ADC half a, 1 = half b). Both set with FAST_CH1 / FAST_CH2 low (each ADC half carries its own channel).
+- Ring layout: bytes alternate half a / half b (one pair per clock); each channel owns one ring byte parity, `depth / 2` bytes. No extra EBR: the existing ring is split by parity.
+- SAMPLE: one pair per `2^(n+1)` x 4 ns (125 MSa/s per channel at n = 0). MINMAX: (min, min) then (max, max) pair entries; the window starts on a multiple of 4 ring bytes.
+- Each channel has its own Schmitt state; the trigger edge comes from the selected channel only. `wp_trig` is in ring bytes as in single mode.
+- Parity to channel: set by `AW2_DUAL_CH1_PAR` (scope_acq.c); `fpga par 1|2|d` measures it (route test 2026-12-21, r7: CH1 live moves odd parity, CH2 live moves even).
+- Digital + dual: gateware models it (`rtl/scope_capture.py dig_dual_check`); firmware does not use it yet (digital is single-channel only).
+- Resources, Diamond r8: 1076 LUT4, 611 / 640 slices, 7 / 7 EBR; clkos setup +0.256 ns; one ODDR TRACE min-pulse-width error, as r7.
