@@ -44,8 +44,8 @@ LOG_MODULE_REGISTER(a2k_cal, LOG_LEVEL_INF);
 #define CAP_BYTES         512
 #define CAP_GAP_MS        1
 /* Wall-clock limits: measured stage times x 1.25 (#246 comment). Expiry: the run fails, the log names the stage. */
-#define CAL_LIMIT_MS      14000
-#define VER_LIMIT_MS      14000
+#define CAL_LIMIT_MS      15850   /* 1.25 x the two-channel cal stages (awto-2000#338) */
+#define VER_LIMIT_MS      22900   /* 1.25 x the two-channel verify stages (awto-2000#338) */
 
 /* ---- design constants ---- */
 
