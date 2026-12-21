@@ -19,14 +19,18 @@ const char *a2k_meas_name(unsigned int item)
 }
 
 /* Position (in samples, interpolated) where s crosses level going up (dir > 0) or down, from
- * index 'from'; -1 if none. *next = index to continue from. */
-static float cross(const uint8_t *s, uint16_t n, uint16_t from, float level, int dir, uint16_t *next)
+ * index 'from'; -1 if none. *next = index to continue from. A crossing counts only after s was
+ * hyst beyond the level on the far side since 'from' or the last crossing: noise and (min, max)
+ * envelope pairs would chatter around the level otherwise. */
+static float cross(const uint8_t *s, uint16_t n, uint16_t from, float level, float hyst, int dir, uint16_t *next)
 {
+	bool armed = false;
+
 	for (uint16_t i = from; i + 1 < n; i++) {
 		float a = s[i], b = s[i + 1];
-		bool hit = dir > 0 ? (a < level && b >= level) : (a > level && b <= level);
 
-		if (hit) {
+		armed = armed || (dir > 0 ? a <= level - hyst : a >= level + hyst);
+		if (armed && (dir > 0 ? (a < level && b >= level) : (a > level && b <= level))) {
 			*next = i + 1;
 			return i + (level - a) / (b - a);
 		}
@@ -102,12 +106,13 @@ void a2k_meas_all(const uint8_t *s, uint16_t n, struct a2k_meas_all *o)
 	o->v[A2K_M_PRESHOOT] = (base - (float)mn) / amp * 100.0f;
 	o->ok[A2K_M_OVERSHOOT] = o->ok[A2K_M_PRESHOOT] = true;
 
-	/* mid-level crossings, hysteresis-free: the record is one capture, noise is the user's problem */
+	/* mid-level crossings with amp / 8 hysteresis (as measure.c): noise and (min, max) pair frames */
+	const float hy = amp / 8.0f;
 	uint16_t nx;
-	float r1 = cross(s, n, 0, mid, +1, &nx);
-	float r2 = r1 < 0 ? -1.0f : cross(s, n, (uint16_t)(r1 + 1.0f), mid, +1, &nx);
+	float r1 = cross(s, n, 0, mid, hy, +1, &nx);
+	float r2 = r1 < 0 ? -1.0f : cross(s, n, (uint16_t)(r1 + 1.0f), mid, hy, +1, &nx);
 	uint16_t after_r1 = (uint16_t)(r1 < 0 ? 0 : r1 + 1.0f);
-	float f_after = r1 < 0 ? -1.0f : cross(s, n, after_r1, mid, -1, &nx);   /* fall after first rise */
+	float f_after = r1 < 0 ? -1.0f : cross(s, n, after_r1, mid, hy, -1, &nx);   /* fall after first rise */
 	float lastr = r1;
 
 	/* rising crossings: first, last and count give the mean period */
@@ -115,7 +120,7 @@ void a2k_meas_all(const uint8_t *s, uint16_t n, struct a2k_meas_all *o)
 	uint16_t at = 0;
 
 	while (true) {
-		float x = cross(s, n, at, mid, +1, &nx);
+		float x = cross(s, n, at, mid, hy, +1, &nx);
 
 		if (x < 0) {
 			break;
@@ -142,24 +147,51 @@ void a2k_meas_all(const uint8_t *s, uint16_t n, struct a2k_meas_all *o)
 	/* 10-90 % edge times, first edge of each direction */
 	float lo = base + 0.1f * amp, hi = base + 0.9f * amp;
 	uint16_t k;
-	float a = cross(s, n, 0, lo, +1, &k);
+	float a = cross(s, n, 0, lo, 0.0f, +1, &k);
 
 	if (a >= 0) {
-		float b = cross(s, n, k - 1, hi, +1, &nx);
+		float b = cross(s, n, k - 1, hi, 0.0f, +1, &nx);
 
 		if (b >= a) {
 			o->v[A2K_M_RISE] = b - a;
 			o->ok[A2K_M_RISE] = true;
 		}
 	}
-	a = cross(s, n, 0, hi, -1, &k);
+	a = cross(s, n, 0, hi, 0.0f, -1, &k);
 	if (a >= 0) {
-		float b = cross(s, n, k - 1, lo, -1, &nx);
+		float b = cross(s, n, k - 1, lo, 0.0f, -1, &nx);
 
 		if (b >= a) {
 			o->v[A2K_M_FALL] = b - a;
 			o->ok[A2K_M_FALL] = true;
 		}
+	}
+}
+
+/* (min, max) pair record: levels from the pairs, timing from the pair midlines (min + max) / 2, whose noise
+ * extremes cancel. Midline index i = pair i = bytes 2i, 2i + 1. */
+void a2k_meas_all_env(const uint8_t *s, uint16_t n, struct a2k_meas_all *o)
+{
+	static const uint8_t timing[] = { A2K_M_FREQ, A2K_M_PERIOD, A2K_M_RISE, A2K_M_FALL,
+					  A2K_M_PWIDTH, A2K_M_NWIDTH, A2K_M_PDUTY, A2K_M_NDUTY };
+	uint8_t mid[A2K_MEAS_ENV_MAX / 2];
+	struct a2k_meas_all e;
+	const uint16_t np = (uint16_t)(n / 2u);
+
+	a2k_meas_all(s, n, o);
+	if (np < 2 || np > sizeof(mid)) {
+		return;
+	}
+	for (uint16_t i = 0; i < np; i++) {
+		mid[i] = (uint8_t)(((unsigned)s[2u * i] + s[2u * i + 1u] + 1u) / 2u);
+	}
+	a2k_meas_all(mid, np, &e);
+	for (unsigned int k = 0; k < sizeof(timing); k++) {
+		const unsigned int it = timing[k];
+		const bool per_sample = it != A2K_M_PDUTY && it != A2K_M_NDUTY;   /* % stays, samples double */
+
+		o->ok[it] = e.ok[it];
+		o->v[it] = e.v[it] * (!per_sample ? 1.0f : it == A2K_M_FREQ ? 0.5f : 2.0f);
 	}
 }
 

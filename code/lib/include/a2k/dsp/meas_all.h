@@ -22,6 +22,11 @@ struct a2k_meas_all {
 
 void a2k_meas_all(const uint8_t *s, uint16_t n, struct a2k_meas_all *out);
 
+/* Longest record a2k_meas_all_env() takes: n / 2 midline bytes on its stack. */
+#define A2K_MEAS_ENV_MAX 256u
+/* Record of (min, max) byte pairs (aw2 ring frames): timing items come from the pair midlines. */
+void a2k_meas_all_env(const uint8_t *s, uint16_t n, struct a2k_meas_all *out);
+
 /* Item name as the stock menu shows it. */
 const char *a2k_meas_name(unsigned int item);
 /* Scale raw v of item to SI; *unit is "V", "s", "Hz" or "%". */

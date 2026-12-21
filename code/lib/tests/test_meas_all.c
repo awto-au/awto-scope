@@ -3,6 +3,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static int s_fail;
@@ -60,6 +61,48 @@ static void test_edges(void)
 	CHECK(NEAR(m.v[A2K_M_PERIOD], 64.0f, 0.5f), "period %g", (double)m.v[A2K_M_PERIOD]);
 }
 
+/* Noisy sine, raw and as (min, max) pair frames ordered along the waveform (aw2 ring frames): period must not chatter */
+static void test_noisy_period(void)
+{
+	enum { N = 256, K = 23, PER = 85 };   /* 3 periods in 256 frame bytes */
+	uint8_t raw[N], pair[N];
+	struct a2k_meas_all m;
+	unsigned seed = 12345;
+
+	for (int i = 0; i < N; i++) {
+		seed = seed * 1103515245u + 12345u;
+		raw[i] = (uint8_t)(128 + (int)lroundf(20.0f * sinf(6.2831853f * (float)i / PER)) + (int)((seed >> 16) % 7) - 3);
+	}
+	a2k_meas_all(raw, N, &m);
+	CHECK(m.ok[A2K_M_PERIOD] && NEAR(m.v[A2K_M_PERIOD], PER, 2.0f), "noisy raw period %g", (double)m.v[A2K_M_PERIOD]);
+
+	int prev = 128;
+
+	for (int j = 0; j < N; j += 2) {
+		int mn = 255, mx = 0;
+
+		for (int q = 0; q < 2 * K; q++) {   /* 2K ring bytes at 1 / K frame byte spacing, noise on each */
+			float ph = 6.2831853f * ((float)j + (float)q / K) / PER;
+
+			seed = seed * 1103515245u + 12345u;
+			int v = 128 + (int)lroundf(20.0f * sinf(ph)) + (int)((seed >> 16) % 7) - 3;
+
+			mn = v < mn ? v : mn;
+			mx = v > mx ? v : mx;
+		}
+		if (abs(prev - mn) > abs(prev - mx)) {
+			int t = mn; mn = mx; mx = t;
+		}
+		pair[j] = (uint8_t)mn;
+		pair[j + 1] = (uint8_t)mx;
+		prev = mx;
+	}
+	a2k_meas_all_env(pair, N, &m);
+	CHECK(m.ok[A2K_M_PERIOD] && NEAR(m.v[A2K_M_PERIOD], PER, 3.0f), "pair period %g", (double)m.v[A2K_M_PERIOD]);
+	CHECK(m.ok[A2K_M_FREQ] && NEAR(m.v[A2K_M_FREQ], 1.0f / PER, 0.0005f), "pair freq %g", (double)m.v[A2K_M_FREQ]);
+	CHECK(m.ok[A2K_M_PKPK] && m.v[A2K_M_PKPK] >= 40, "pair pkpk %g", (double)m.v[A2K_M_PKPK]);
+}
+
 static void test_flat(void)
 {
 	uint8_t s[256];
@@ -78,6 +121,7 @@ int main(void)
 {
 	test_square();
 	test_edges();
+	test_noisy_period();
 	test_flat();
 	printf("test_meas_all: %s\n", s_fail ? "FAIL" : "PASS");
 	return s_fail != 0;

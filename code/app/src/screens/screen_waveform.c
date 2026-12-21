@@ -626,7 +626,7 @@ static void show_slots(const struct scope_cfg *c, int i0, int n)
             ch = 0;
         }
         if (!have[ch] && c->ch[ch].on && n >= 2) {
-            a2k_meas_all((ch ? s_frame->s2 : s_frame->s) + i0, (uint16_t)n, &m[ch]);
+            scope_frame_meas(s_frame, ch, i0, n, &m[ch]);
             have[ch] = true;
         }
         if (have[ch] && m[ch].ok[v->meas[i].item]) {

@@ -57,9 +57,10 @@ The aw2 firmware speaks SCPI text. The commands are IEEE 488.2 common commands p
 | `:TFORce` / `:TRIGger:HALF` / `:SINGle` / `:AUToscale` | Force one capture, level to the middle of the source trace, single capture, autoset |
 | `:WAVeform:SOURce CHAN1\|CHAN2` `[?]` | CH2 only with the stock V07 design (stock-capture.md); else -240 |
 | `:WAVeform:FORMat BYTE` `[?]` | BYTE only |
-| `:WAVeform:POINts?` | `256` |
-| `:WAVeform:PREamble?` | `0,0,256,1,xinc,xorigin,0,yinc,0,128`: Rigol order. t = i·xinc + xorigin (trigger at t = 0); V = (code − 128)·yinc |
-| `:WAVeform:DATA?` | IEEE 488.2 block `#3256` + 256 codes, oldest first, trigger at sample 128. The record can span more than the 12 screen divisions. |
+| `:WAVeform:MODE NORMal\|RAW` `[?]` | RAW = full depth of the aw2 ring: `:WAV:DATA?` streams the 6,144 B ring of the next capture (below); NORMal (default) = the 256-byte frame. Per port. The V07 backend, a stopped scope and image versions < 5 stay on the frame (stopped: `:WAV:DATA?` in RAW is an error, -200, with a zero block) |
+| `:WAVeform:POINts?` | `256`; `6144` in RAW on the aw2 ring |
+| `:WAVeform:PREamble?` | `0,0,256,1,xinc,xorigin,0,yinc,0,128`: Rigol order. t = i·xinc + xorigin (trigger at t = 0); V = (code − 128)·yinc. RAW: type 2, points 6144, xinc = ring byte period, xorigin = −3072·xinc |
+| `:WAVeform:DATA?` | IEEE 488.2 block `#3256` + 256 codes, oldest first, trigger at sample 128. The record can span more than the 12 screen divisions. RAW (aw2): block `#46144` + the whole ring, oldest first, trigger at byte 3072; cal gain, invert and GND as in the frame; (min, max) pairs at decim >= 2 (as the frame, at the capture's own decimation: no reduction to the screen span); digital mode = run-length words. Streamed in 256 B chunks, never buffered whole; waits for a capture that starts after the query (up to the fresh-frame limit, else -200 and a zero block). |
 | `:MEASure:ITEM? <item>[,CHAN1\|CHAN2]` | `VMAX VMIN VPP VTOP VBASe VAMP VMID VAVG VRMS` (V, probe included), `PERiod RTIMe FTIMe PWIDth NWIDth` (s), `FREQuency` (Hz), `OVERshoot PREShoot PDUTy NDUTy` (fractions), over the whole 256-sample record. VRMS is about zero. `9.9E37` if not computable. |
 | `:MEASure:ITEM? VDC\|VACRMS\|VTRMS\|MFREQuency[,CHAN1\|CHAN2[,<frames>]]` | Meter readings over `<frames>` fresh captures (1..128, default 32; one if stopped): DC mean, AC RMS, AC+DC RMS (V), frequency (Hz). Windowed to whole periods. See meter.md. |
 | `:SOURce:FUNCtion[:SHAPe] SQUare\|RAMP\|SINusoid\|TRAPezoid\|ARB1..ARB4` `[?]` | AWG waveform (query: `SQU RAMP SIN TRAP ARB1..4`). Frequency is clamped to the type's maximum. aw2 gateware: SIN/SQU/RAMP only, others -221. ARBn needs a stored slot. |

@@ -479,7 +479,7 @@ scpi_result_t scpi_meas_item_q(scpi_t *ctx)
 	float v = RIGOL_INVALID;
 	const char *unit;
 
-	a2k_meas_all(s, FPGA_CAPTURE_DEPTH, &m);
+	scope_frame_meas(f, ch, 0, FPGA_CAPTURE_DEPTH, &m);
 	if (m.ok[item]) {
 		v = a2k_meas_scaled((unsigned int)item, m.v[item], vpc, f->ts, &unit);
 		if (unit[0] == '%') {

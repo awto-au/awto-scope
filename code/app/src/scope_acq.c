@@ -12,6 +12,7 @@
 #include <zephyr/sys/util.h>
 #include "a2k/dsp/acq_limit.h"
 #include "a2k/dsp/cal.h"
+#include "a2k/dsp/meas_all.h"
 #include "a2k/dsp/dig_decode.h"
 #include "a2k/dsp/ring_reduce.h"
 #include "a2k/dsp/scale.h"
@@ -125,6 +126,19 @@ static uint8_t mid_level(const struct scope_frame *f)
 
 	return (uint8_t)CLAMP(a2k_cal_inv(gain ? gain : A2K_CAL_UNITY, (int)(mn + mx) / 2),
 			      SCOPE_ACQ_LEVEL_MIN, SCOPE_ACQ_LEVEL_MAX);
+}
+
+void scope_frame_meas(const struct scope_frame *f, unsigned int ch, unsigned int i0, unsigned int n, struct a2k_meas_all *out)
+{
+	const uint8_t *s = ch ? f->s2 : f->s;
+
+	if (f->pairs) {
+		i0 &= ~1u;
+		n &= ~1u;
+		a2k_meas_all_env(s + i0, (uint16_t)n, out);
+	} else {
+		a2k_meas_all(s + i0, (uint16_t)n, out);
+	}
 }
 
 bool scope_acq_trigger_50_of(const struct scope_frame *f)
@@ -583,6 +597,64 @@ static int aw2_capture_dig(struct scope_frame *f, uint16_t oldest, unsigned tw, 
 	return rc;
 }
 
+static void invert(uint8_t *s, size_t n);
+
+/* :WAV:MODE RAW hand-off: the acq thread streams one capture's ring, chunk by chunk, to the requester's thread. */
+#define RING_CHUNK_MS 125   /* consumer emits one 256 B chunk: <= TX_STALL_MS (100) of scpi_port.c, x 1.25 */
+static struct {
+	atomic_t req;           /* 1: a capture started after .after is wanted */
+	uint32_t after;
+	const uint8_t *buf;
+	size_t n;
+	uint16_t depth;
+	bool end, abort;
+	bool dig, gnd, inv;
+	uint16_t gain;
+	struct k_sem ready, done;
+} s_ring;
+
+static void ring_chunk(uint8_t *t, size_t n, void *ctx)
+{
+	ARG_UNUSED(ctx);
+	if (s_ring.abort) {
+		return;
+	}
+	if (!s_ring.dig) {
+		if (s_ring.gnd) {
+			memset(t, A2K_ZERO_CODE, n);
+		} else {
+			a2k_cal_apply(s_ring.gain, t, n);
+			if (s_ring.inv) {
+				invert(t, n);
+			}
+		}
+	}
+	s_ring.buf = t;
+	s_ring.n = n;
+	k_sem_give(&s_ring.ready);
+	if (k_sem_take(&s_ring.done, K_MSEC(RING_CHUNK_MS)) != 0) {
+		s_ring.abort = true;
+		LOG_WRN("scope_acq: ring consumer stalled");
+	}
+}
+
+static void ring_serve(const struct scope_frame *f, uint16_t oldest, uint16_t depth, bool dig, uint8_t *chunk)
+{
+	struct scope_cfg cfg;
+
+	scope_cfg_get(&cfg);
+	s_ring.depth = depth;
+	s_ring.dig = dig;
+	s_ring.gnd = cfg.ch[0].coupling == SCOPE_CPL_GND;
+	s_ring.inv = cfg.ch[0].invert;
+	s_ring.gain = scope_acq_cal_gain(0, 0, f->mv_per_div);
+	s_ring.end = s_ring.abort = false;
+	(void)fpga_ring_stream(oldest, depth, chunk, ring_chunk, NULL);
+	s_ring.end = true;
+	k_sem_give(&s_ring.ready);
+	atomic_set(&s_ring.req, 0);
+}
+
 static int aw2_capture(struct scope_frame *f, atomic_val_t gen)
 {
 	const uint16_t depth = fpga_ring_depth();
@@ -617,6 +689,10 @@ static int aw2_capture(struct scope_frame *f, atomic_val_t gen)
 	if (rc == 0) {
 		const uint16_t oldest = (wp + trig.post + 2) % depth;
 
+		if (atomic_get(&s_ring.req) && f->start > s_ring.after) {
+			ring_serve(f, oldest, depth, dig, chunk);
+		}
+
 		if (dig) {   /* edge words -> one level per column, trigger word at the trigger column */
 			rc = aw2_capture_dig(f, oldest, (depth - trig.post - 2) / 2, depth, pl.decim, chunk);
 		} else {
@@ -646,11 +722,13 @@ static int aw2_capture(struct scope_frame *f, atomic_val_t gen)
 		}
 	}
 	f->decim = pl.decim;
+	f->pairs = trig.minmax || pl.k > 1 || (dig && pl.decim >= 1);
 	f->mv_per_div = afe.mv_per_div;
 	f->mv_per_div2 = 0;
 	f->gain = scope_acq_cal_gain(0, 0, afe.mv_per_div);
 	a2k_cal_apply(f->gain, f->s, sizeof(f->s));
 	f->ts = a2k_sample_s(pl.decim) * pl.k;
+	f->ring_ts = a2k_sample_s(pl.decim);
 	return rc;
 }
 
@@ -714,6 +792,42 @@ static const struct acq_backend acq_aw2 = {
 	.capture = aw2_capture, .sample_s = aw2_sample_s, .worst_ms = aw2_worst_ms,
 	.afe_ms = FPGA_AFE_PULSE_MS + FPGA_AFE_SETTLE_MS, .afe_pre = aw2_afe_pre,
 };
+int scope_acq_ring(scope_ring_fn fn, void *ctx)
+{
+	if (!s_be || s_be != &acq_aw2 || fpga_ring_depth() <= FPGA_CAPTURE_DEPTH) {
+		return -ENOTSUP;
+	}
+	k_sem_reset(&s_ring.ready);
+	k_sem_reset(&s_ring.done);
+	s_ring.after = (uint32_t)atomic_get(&s_started);
+	atomic_set(&s_ring.req, 1);
+
+	const int64_t limit_ms = fresh_limit_ms(s_be);
+	int64_t t_ms = limit_ms;
+	int n_chunks = 0;
+
+	while (true) {
+		k_sem_give(&s_go);
+		if (k_sem_take(&s_ring.ready, K_MSEC(MIN(t_ms, (int64_t)WAIT_POLL_MS))) != 0) {
+			t_ms -= WAIT_POLL_MS;
+			if (t_ms <= 0 || !scope_acq_running()) {
+				atomic_set(&s_ring.req, 0);
+				LOG_WRN("scope_acq: no ring capture in %lld ms (limit %lld ms)", limit_ms - t_ms, limit_ms);
+				return n_chunks ? -EIO : -ETIMEDOUT;
+			}
+			continue;
+		}
+		if (s_ring.end) {
+			break;
+		}
+		fn(s_ring.buf, s_ring.n, ctx);
+		n_chunks++;
+		t_ms = RING_CHUNK_MS;
+		k_sem_give(&s_ring.done);
+	}
+	return s_ring.abort ? -EIO : s_ring.depth;
+}
+
 /* aw2_gateware answering wins; else the stock V07 design if built in and its ident matches. */
 static const struct acq_backend *pick(void)
 {
@@ -788,6 +902,8 @@ static void invert(uint8_t *s, size_t n)
 static void acq_thread(void *a, void *b, void *c)
 {
 	ARG_UNUSED(a); ARG_UNUSED(b); ARG_UNUSED(c);
+	k_sem_init(&s_ring.ready, 0, 1);
+	k_sem_init(&s_ring.done, 0, 1);
 
 	while (true) {
 		k_sem_take(&s_go, K_FOREVER);

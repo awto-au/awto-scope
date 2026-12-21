@@ -2,6 +2,7 @@
 #define SCOPE_ACQ_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include "a2k_board/fpga.h"
 
@@ -28,6 +29,7 @@ struct scope_frame {
 	uint8_t  sweep;                        /* enum scope_sweep used */
 	uint8_t  src;                          /* trigger source channel used */
 	bool     roll;                         /* roll mode: s[] is a scrolling history, newest last */
+	bool     pairs;                        /* s[] holds (min, max) byte pairs (aw2 ring frames at decim >= 1) */
 	bool     triggered;                    /* a trigger event ended the capture (V07 STATUS b0); AUTO timeout = false */
 	bool     force;                        /* forced trigger requested for this capture */
 	bool     src_off;                      /* trigger source channel is off: no triggering */
@@ -38,6 +40,7 @@ struct scope_frame {
 	uint16_t gain;                         /* Q15 stock gain already applied to s[] */
 	uint16_t gain2;                        /* same for s2[] */
 	float    ts;                           /* seconds per sample */
+	float    ring_ts;                      /* aw2 gateware: seconds per ring byte (:WAV:MODE RAW); 0 = no ring */
 	uint8_t  s[FPGA_CAPTURE_DEPTH];        /* CH1, oldest first, trigger at SCOPE_ACQ_TRIG_INDEX */
 	uint8_t  s2[FPGA_CAPTURE_DEPTH];       /* CH2, same time base; valid if mv_per_div2 */
 };
@@ -60,6 +63,16 @@ uint16_t scope_acq_gain(void);
 uint16_t scope_acq_gain_ch(unsigned int ch);
 /* Copy the newest frame if it is newer than *seen; returns true and updates *seen. */
 bool scope_acq_latest(struct scope_frame *out, uint32_t *seen);
+/* a2k_meas_all over n bytes of channel ch from byte i0; pair frames take the envelope path (even i0, n). */
+struct a2k_meas_all;
+
+/* Full-depth ring of the next capture (aw2 gateware, scope running), oldest byte first, fn(chunk, n, ctx) per page-bounded
+ * chunk on the caller's thread; the chunk is valid until fn returns. Cal gain, invert and GND as in the frame; digital
+ * mode streams the run-length words. Returns the ring depth streamed (the trigger sits at depth / 2), or < 0:
+ * -ENOTSUP (no aw2 ring), -ETIMEDOUT (no capture), -EIO (stream broke off after fn calls). */
+typedef void (*scope_ring_fn)(const uint8_t *chunk, size_t n, void *ctx);
+int scope_acq_ring(scope_ring_fn fn, void *ctx);
+void scope_frame_meas(const struct scope_frame *f, unsigned int ch, unsigned int i0, unsigned int n, struct a2k_meas_all *out);
 /* A frame whose capture started after this call (current settings); stopped: the newest.
  * Falls back to the newest on timeout. Returns false if there has been no capture. */
 bool scope_acq_fresh(struct scope_frame *out);

@@ -285,9 +285,44 @@ static scpi_result_t wav_format_q(scpi_t *ctx)
 	return SCPI_RES_OK;
 }
 
+static const scpi_choice_def_t s_wav_mode[] = { { "NORMal", 0 }, { "RAW", 1 }, SCPI_CHOICE_LIST_END };
+
+/* :WAVeform:MODE NORMal | RAW. RAW = the aw2 ring (:WAV:DATA?, :WAV:POINts?, :WAV:PREamble?); the V07 backend stays on the frame. */
+static scpi_result_t wav_mode(scpi_t *ctx)
+{
+	int32_t m;
+
+	if (!SCPI_ParamChoice(ctx, s_wav_mode, &m, TRUE)) {
+		return SCPI_RES_ERR;
+	}
+	port(ctx)->raw = m == 1;
+	return SCPI_RES_OK;
+}
+
+static scpi_result_t wav_mode_q(scpi_t *ctx)
+{
+	SCPI_ResultMnemonic(ctx, port(ctx)->raw ? "RAW" : "NORM");
+	return SCPI_RES_OK;
+}
+
+/* RAW applies when the frame came from the aw2 ring. */
+static bool wav_raw(scpi_t *ctx)
+{
+	return port(ctx)->raw && port(ctx)->frame.ring_ts > 0.0f && fpga_ring_depth() > FPGA_CAPTURE_DEPTH;
+}
+
 static scpi_result_t wav_points_q(scpi_t *ctx)
 {
-	SCPI_ResultUInt32(ctx, FPGA_CAPTURE_DEPTH);
+	uint32_t n = FPGA_CAPTURE_DEPTH;
+
+	if (port(ctx)->raw) {
+		uint32_t seen = 0;
+
+		if (scope_acq_latest(&port(ctx)->frame, &seen) && wav_raw(ctx)) {
+			n = fpga_ring_depth();
+		}
+	}
+	SCPI_ResultUInt32(ctx, n);
 	return SCPI_RES_OK;
 }
 
@@ -301,18 +336,20 @@ static scpi_result_t wav_preamble_q(scpi_t *ctx)
 	const struct scope_frame *f = &port(ctx)->frame;
 	const uint8_t *s;
 	uint16_t mv;
-	float xinc = f->ts;
+	const bool raw = wav_raw(ctx);
+	const float xinc = raw ? f->ring_ts : f->ts;
+	const uint32_t points = raw ? fpga_ring_depth() : FPGA_CAPTURE_DEPTH;
 
 	if (!scpi_chan_data(ctx, port(ctx)->src, &s, &mv)) {
 		return scpi_qfail(ctx);
 	}
 
 	SCPI_ResultInt32(ctx, 0);                      /* BYTE */
-	SCPI_ResultInt32(ctx, 0);                      /* NORMal */
-	SCPI_ResultInt32(ctx, FPGA_CAPTURE_DEPTH);
+	SCPI_ResultInt32(ctx, raw ? 2 : 0);            /* NORMal / RAW */
+	SCPI_ResultInt32(ctx, (int32_t)points);
 	SCPI_ResultInt32(ctx, 1);
 	SCPI_ResultFloat(ctx, xinc);
-	SCPI_ResultFloat(ctx, -(float)SCOPE_ACQ_TRIG_INDEX * xinc);
+	SCPI_ResultFloat(ctx, -(float)(points / 2) * xinc);
 	SCPI_ResultInt32(ctx, 0);
 	SCPI_ResultFloat(ctx, a2k_volts_per_code(mv));
 	SCPI_ResultInt32(ctx, 0);
@@ -320,7 +357,43 @@ static scpi_result_t wav_preamble_q(scpi_t *ctx)
 	return SCPI_RES_OK;
 }
 
-/* Raw ADC codes, oldest first, trigger at sample FPGA_CAPTURE_DEPTH / 2. */
+/* RAW: block header, then each ring chunk as it arrives (no copy of the ring); a short stream is zero padded. */
+struct ring_out {
+	scpi_t *ctx;
+	size_t sent, total;
+};
+
+static void ring_emit(const uint8_t *d, size_t n, void *arg)
+{
+	struct ring_out *o = arg;
+
+	n = MIN(n, o->total - o->sent);
+	SCPI_ResultArbitraryBlockData(o->ctx, d, n);
+	o->sent += n;
+}
+
+static scpi_result_t wav_data_ring(scpi_t *ctx)
+{
+	static const uint8_t zeros[16];
+	struct ring_out o = { .ctx = ctx, .total = fpga_ring_depth() };
+
+	SCPI_ResultArbitraryBlockHeader(ctx, o.total);
+	int rc = scope_acq_ring(ring_emit, &o);
+
+	while (o.sent < o.total) {
+		const size_t n = MIN(sizeof(zeros), o.total - o.sent);
+
+		SCPI_ResultArbitraryBlockData(ctx, zeros, n);
+		o.sent += n;
+	}
+	if (rc < 0) {
+		SCPI_ErrorPush(ctx, rc == -ETIMEDOUT ? SCPI_ERROR_EXECUTION_ERROR : SCPI_ERROR_HARDWARE_ERROR);
+		return SCPI_RES_ERR;
+	}
+	return SCPI_RES_OK;
+}
+
+/* Raw ADC codes, oldest first, trigger at sample FPGA_CAPTURE_DEPTH / 2 (:WAV:MODE RAW: the ring, trigger at depth / 2). */
 static scpi_result_t wav_data_q(scpi_t *ctx)
 {
 	const uint8_t *s;
@@ -331,6 +404,9 @@ static scpi_result_t wav_data_q(scpi_t *ctx)
 		SCPI_ResultArbitraryBlock(ctx, "", 0);
 		ctx->first_output = FALSE;
 		return SCPI_RES_ERR;
+	}
+	if (wav_raw(ctx)) {
+		return wav_data_ring(ctx);
 	}
 	SCPI_ResultArbitraryBlock(ctx, s, FPGA_CAPTURE_DEPTH);
 	return SCPI_RES_OK;
@@ -376,6 +452,8 @@ const scpi_command_t scpi_cmds[] = {
 	{ .pattern = "WAVeform:SOURce?", .callback = wav_source_q },
 	{ .pattern = "WAVeform:FORMat", .callback = wav_format },
 	{ .pattern = "WAVeform:FORMat?", .callback = wav_format_q },
+	{ .pattern = "WAVeform:MODE", .callback = wav_mode },
+	{ .pattern = "WAVeform:MODE?", .callback = wav_mode_q },
 	{ .pattern = "WAVeform:POINts?", .callback = wav_points_q },
 	{ .pattern = "WAVeform:PREamble?", .callback = wav_preamble_q },
 	{ .pattern = "WAVeform:DATA?", .callback = wav_data_q },

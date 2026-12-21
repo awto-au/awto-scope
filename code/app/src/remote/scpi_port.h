@@ -19,6 +19,7 @@ struct scpi_port {
 	void *arg;
 	struct scope_frame frame;   /* scratch for :WAV:DATA? and :MEAS */
 	uint8_t src;                /* :WAV:SOUR channel, 0 = CH1 */
+	bool raw;                   /* :WAV:MODE RAW: :WAV:DATA? streams the aw2 ring */
 };
 
 extern const scpi_command_t scpi_cmds[];

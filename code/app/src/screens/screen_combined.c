@@ -591,7 +591,7 @@ static void show_meas_ch(unsigned int ch, const struct scope_cfg *c, int i0, int
 	}
 	float vpc = a2k_volts_per_code(mv) * (float)scope_probe_x(c->ch[ch].probe);
 
-	a2k_meas_all((ch ? s_frame->s2 : s_frame->s) + i0, (uint16_t)n, &m);
+	scope_frame_meas(s_frame, ch, i0, n, &m);
 	a2k_fmt_si(pp, sizeof(pp), a2k_meas_scaled(A2K_M_PKPK, m.v[A2K_M_PKPK], vpc, s_frame->ts, &unit), "V");
 	if (m.ok[A2K_M_FREQ]) {
 		a2k_fmt_si(f, sizeof(f), a2k_meas_scaled(A2K_M_FREQ, m.v[A2K_M_FREQ], vpc, s_frame->ts, &unit), "Hz");

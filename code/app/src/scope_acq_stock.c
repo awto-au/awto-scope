@@ -292,6 +292,7 @@ static int stock_roll(struct scope_frame *f, const struct fpga_afe afe[2], atomi
 	f->mv_per_div2 = afe[1].mv_per_div;
 	f->ts = pt;
 	f->decim = 0;
+	f->pairs = false;
 	return 0;
 }
 
@@ -357,6 +358,7 @@ static int stock_capture(struct scope_frame *f, atomic_val_t gen)
 	a2k_cal_apply(f->gain2, f->s2, sizeof(f->s2));
 	f->ts = (float)r.ns / (float)il * 1e-9f;
 	f->decim = 0;
+	f->pairs = false;
 	return rc;
 }
 

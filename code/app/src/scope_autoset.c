@@ -129,7 +129,7 @@ void scope_autoset_frame(const struct scope_frame *f)
 	unsigned int src = (c.ch[1].on && f->mv_per_div2 && (mx1 - mn1 > mx0 - mn0 || !c.ch[0].on)) ? 1 : 0;
 	struct a2k_meas_all m;
 
-	a2k_meas_all(src ? f->s2 : f->s, FPGA_CAPTURE_DEPTH, &m);
+	scope_frame_meas(f, src, 0, FPGA_CAPTURE_DEPTH, &m);
 	if (a.round + 1 >= ROUNDS) {
 		finish(src);
 		return;
