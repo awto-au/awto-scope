@@ -604,9 +604,39 @@ static void minmax_order(uint8_t *s, size_t n)
  * Fast steps (old decim < MINMAX_DECIM) and digital mode: one ring byte per frame byte. Else the deepest ring that
  * covers the screen at the lowest decim; k ring bytes per frame byte, (min, max) of 2k bytes per frame byte pair. */
 struct aw2_plan {
-	uint8_t decim;
+	uint8_t decim;   /* FPGA_REG_DECIM n */
 	uint8_t k;
+	uint8_t deff;    /* log2 decimation of the time per channel byte: a2k_sample_s(deff); = decim except dual SAMPLE (decim + 1) */
+	bool    mm;      /* dual only: MINMAX ring */
 };
+
+/* Ring slice (byte parity) of CH1 in dual mode; CH2 is the other. awto-2000#338 */
+#define AW2_DUAL_CH1_PAR 0u
+/* Dual: stream bytes per channel the frame can use. The ring has depth / 2 per channel; 4 ring bytes of window alignment slack. */
+#define AW2_DUAL_USABLE (((FPGA_RING_DEPTH / 2u - 4u) / FPGA_CAPTURE_DEPTH) * FPGA_CAPTURE_DEPTH)
+
+static struct aw2_plan aw2_plan_dual(uint8_t tb)
+{
+	const uint64_t ns = a2k_tb_ns[tb];
+	const uint8_t d256 = (uint8_t)MAX(a2k_tb_decim(ns, FPGA_CAPTURE_DEPTH), 0);
+	uint8_t d = d256;
+	unsigned int k = 1;
+
+	if (d256 >= SCOPE_ACQ_MINMAX_DECIM && fpga_ring_depth() > FPGA_CAPTURE_DEPTH) {
+		d = (uint8_t)MAX(a2k_tb_decim(ns, AW2_DUAL_USABLE), 0);
+	}
+	const bool mm = d >= SCOPE_ACQ_MINMAX_DECIM && fpga_has_minmax() && d256 >= SCOPE_ACQ_MINMAX_DECIM;
+
+	if (!mm) {
+		d = MAX(d, 1);   /* a SAMPLE channel byte is 2^(n+1) x 4 ns: n = 0 is the fastest, 125 MSa/s */
+	}
+	if (d256 >= SCOPE_ACQ_MINMAX_DECIM) {
+		const uint64_t span = (uint64_t)A2K_HDIV * ns * 1000u / ((uint64_t)A2K_SAMPLE_PS << d);   /* channel bytes across the screen */
+
+		k = (unsigned int)CLAMP((span + FPGA_CAPTURE_DEPTH - 1) / FPGA_CAPTURE_DEPTH, 1, AW2_DUAL_USABLE / FPGA_CAPTURE_DEPTH);
+	}
+	return (struct aw2_plan){ .decim = mm ? d : (uint8_t)(d - 1), .k = (uint8_t)k, .deff = d, .mm = mm };
+}
 
 static struct aw2_plan aw2_plan_for(uint8_t tb, bool dig)
 {
@@ -615,12 +645,39 @@ static struct aw2_plan aw2_plan_for(uint8_t tb, bool dig)
 	const uint16_t depth = fpga_ring_depth();
 
 	if (dig || depth == FPGA_CAPTURE_DEPTH || (d256 >= 0 && d256 < SCOPE_ACQ_MINMAX_DECIM)) {
-		return (struct aw2_plan){ (uint8_t)MAX(d256, 0), 1 };
+		return (struct aw2_plan){ .decim = (uint8_t)MAX(d256, 0), .k = 1, .deff = (uint8_t)MAX(d256, 0) };
 	}
 	const uint8_t d = (uint8_t)MAX(a2k_tb_decim(ns, depth), 0);
 	const uint64_t span = (uint64_t)A2K_HDIV * ns * 1000u / ((uint64_t)A2K_SAMPLE_PS << d);   /* ring bytes across the screen */
 
-	return (struct aw2_plan){ d, (uint8_t)CLAMP((span + FPGA_CAPTURE_DEPTH - 1) / FPGA_CAPTURE_DEPTH, 1, depth / FPGA_CAPTURE_DEPTH) };
+	return (struct aw2_plan){ .decim = d, .k = (uint8_t)CLAMP((span + FPGA_CAPTURE_DEPTH - 1) / FPGA_CAPTURE_DEPTH, 1, depth / FPGA_CAPTURE_DEPTH),
+				 .deff = d };
+}
+
+/* Capture mode from the channel switches: both on = dual (each ADC half its own channel), else one channel through
+ * both halves (FAST route). A one-channel setting with CH1 off captures CH2. */
+struct acq_mode {
+	bool dual;
+	unsigned int ch;   /* single: the channel captured */
+};
+
+static struct acq_mode acq_mode_of(const struct scope_cfg *c)
+{
+	return (struct acq_mode){ .dual = fpga_has_dual() && c->ch[0].on && c->ch[1].on, .ch = (!c->ch[0].on && c->ch[1].on) ? 1u : 0u };
+}
+
+static struct acq_mode acq_mode_now(void)
+{
+	struct scope_cfg c;
+
+	scope_cfg_get(&c);
+	return acq_mode_of(&c);
+}
+
+/* Plan of the current mode (dual or single) for tb. */
+static struct aw2_plan aw2_plan_cur(uint8_t tb, bool dig)
+{
+	return acq_mode_now().dual ? aw2_plan_dual(tb) : aw2_plan_for(tb, dig);
 }
 
 static bool aw2_dig(void)
@@ -666,7 +723,7 @@ static void dig_feed(uint8_t *c, size_t n, void *ctx)
 	a2k_dig_stream_feed(ctx, c, n);
 }
 
-static int aw2_capture_dig(struct scope_frame *f, uint16_t oldest, unsigned tw, unsigned lw, uint16_t depth, uint8_t decim, uint8_t *chunk)
+static int aw2_capture_dig(struct scope_frame *f, uint8_t *dst, uint16_t oldest, unsigned tw, unsigned lw, uint16_t depth, uint8_t decim, uint8_t *chunk)
 {
 	const uint8_t hi = (uint8_t)MIN(f->level + SCOPE_ACQ_HYST, 255), lo = (uint8_t)MAX(f->level - SCOPE_ACQ_HYST, 0);
 	const uint32_t need = (uint32_t)SCOPE_ACQ_TRIG_INDEX << decim;   /* samples before the trigger the first column needs */
@@ -688,12 +745,12 @@ static int aw2_capture_dig(struct scope_frame *f, uint16_t oldest, unsigned tw, 
 	}
 	struct a2k_dig_stream ds;
 
-	a2k_dig_stream_init(&ds, f->s, sizeof(f->s), SCOPE_ACQ_TRIG_INDEX, decim, hi, lo, A2K_ZERO_CODE, decim >= 1, -(int32_t)acc);
+	a2k_dig_stream_init(&ds, dst, FPGA_CAPTURE_DEPTH, SCOPE_ACQ_TRIG_INDEX, decim, hi, lo, A2K_ZERO_CODE, decim >= 1, -(int32_t)acc);
 	/* pass 2: forward from that word to the newest */
 	rc = rc ?: fpga_ring_stream((uint16_t)((oldest + 2u * first) % depth), (size_t)depth - 2u * first, chunk, dig_feed, &ds);
 	a2k_dig_stream_end(&ds);
 	if (rc == 0 && decim >= 1) {
-		minmax_order(f->s, sizeof(f->s));
+		minmax_order(dst, FPGA_CAPTURE_DEPTH);
 	}
 	return rc;
 }
@@ -709,8 +766,8 @@ static struct {
 	size_t n;
 	uint16_t depth;
 	bool end, abort;
-	bool dig, gnd, inv;
-	uint16_t gain;
+	bool dig, inv[2], gnd[2], dual;
+	uint16_t gain[2];       /* dual: by ring byte parity; single: [0] */
 	struct k_sem ready, done;
 } s_ring;
 
@@ -721,12 +778,24 @@ static void ring_chunk(uint8_t *t, size_t n, void *ctx)
 		return;
 	}
 	if (!s_ring.dig) {
-		if (s_ring.gnd) {
-			memset(t, A2K_ZERO_CODE, n);
-		} else {
-			a2k_cal_apply(s_ring.gain, t, n);
-			if (s_ring.inv) {
-				invert(t, n);
+		for (size_t i = 0; i < (s_ring.dual ? n : 1u); i++) {   /* dual: bytes alternate channels (chunks start even) */
+			const unsigned int p = s_ring.dual ? (unsigned int)(i & 1u) : 0u;
+
+			if (s_ring.dual) {
+				if (s_ring.gnd[p]) {
+					t[i] = A2K_ZERO_CODE;
+				} else {
+					const int v = a2k_cal_fwd(s_ring.gain[p], t[i]);
+
+					t[i] = (uint8_t)CLAMP(s_ring.inv[p] ? 256 - v : v, 0, 255);
+				}
+			} else if (s_ring.gnd[0]) {
+				memset(t, A2K_ZERO_CODE, n);
+			} else {
+				a2k_cal_apply(s_ring.gain[0], t, n);
+				if (s_ring.inv[0]) {
+					invert(t, n);
+				}
 			}
 		}
 	}
@@ -739,16 +808,22 @@ static void ring_chunk(uint8_t *t, size_t n, void *ctx)
 	}
 }
 
-static void ring_serve(const struct scope_frame *f, uint16_t oldest, uint16_t depth, bool dig, uint8_t *chunk)
+/* ch: the single channel the ring carries, or -1: dual (CH1 / CH2 on alternate bytes, CH1 on parity AW2_DUAL_CH1_PAR). */
+static void ring_serve(const struct scope_frame *f, uint16_t oldest, uint16_t depth, bool dig, uint8_t *chunk, int ch)
 {
 	struct scope_cfg cfg;
 
 	scope_cfg_get(&cfg);
 	s_ring.depth = depth;
 	s_ring.dig = dig;
-	s_ring.gnd = cfg.ch[0].coupling == SCOPE_CPL_GND;
-	s_ring.inv = cfg.ch[0].invert;
-	s_ring.gain = scope_acq_cal_gain(0, 0, f->mv_per_div);
+	s_ring.dual = ch < 0;
+	for (unsigned int p = 0; p < 2; p++) {
+		const unsigned int c = s_ring.dual ? (p == AW2_DUAL_CH1_PAR ? 0u : 1u) : (unsigned int)ch;
+
+		s_ring.gnd[p] = cfg.ch[c].coupling == SCOPE_CPL_GND;
+		s_ring.inv[p] = cfg.ch[c].invert;
+		s_ring.gain[p] = scope_acq_cal_gain(s_ring.dual, c, c ? f->mv_per_div2 : f->mv_per_div);
+	}
 	s_ring.end = s_ring.abort = false;
 	(void)fpga_ring_stream(oldest, depth, chunk, ring_chunk, NULL);
 	s_ring.end = true;
@@ -756,7 +831,7 @@ static void ring_serve(const struct scope_frame *f, uint16_t oldest, uint16_t de
 	atomic_set(&s_ring.req, 0);
 }
 
-static struct il_state s_il[10];   /* per range: slice B (odd ring bytes) follows slice A; the balance is MCU-only */
+static struct il_state s_il[2][10];   /* per channel and range: slice B (odd ring bytes) follows slice A; the balance is MCU-only */
 
 #ifdef CONFIG_SHELL
 #include <zephyr/shell/shell.h>
@@ -765,13 +840,13 @@ static struct il_state s_il[10];   /* per range: slice B (odd ring bytes) follow
 static int cmd_adcab(const struct shell *sh, size_t argc, char **argv)
 {
 	ARG_UNUSED(argc); ARG_UNUSED(argv);
-	for (unsigned int i = 0; i < ARRAY_SIZE(s_il); i++) {
+	for (unsigned int i = 0; i < ARRAY_SIZE(s_il[0]); i++) {
 		static const uint16_t mv[10] = { 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000 };
 		struct a2k_adc_b t;
 
 		scope_acq_adc_b(0, 0, mv[i], &t);
 		shell_print(sh, "adcab %5u mV: cal gain %u/32768 add %d/16, capture add %d/16 (%s)", mv[i], t.g_q15, (int)t.add,
-			    (int)s_il[i].bal, s_il[i].valid ? "valid" : "none yet");
+			    (int)s_il[0][i].bal, s_il[0][i].valid ? "valid" : "none yet");
 	}
 	return 0;
 }
@@ -868,6 +943,14 @@ static struct {
 	uint32_t arm_us, read_us, proc_us, n;
 } s_perf;
 
+/* Route channel ch (0/1) to both ADC halves (FAST pins), or neither (ch < 0: dual). */
+static int fast_route(int ch)
+{
+	int rc = fpga_fast_set(ch == 0 ? FPGA_FAST_CH2 : FPGA_FAST_CH1, false);
+
+	return rc ?: ch < 0 ? fpga_fast_set(FPGA_FAST_CH1 | FPGA_FAST_CH2, false) : fpga_fast_set(ch ? FPGA_FAST_CH2 : FPGA_FAST_CH1, true);
+}
+
 /* Roll (aw2_gateware, steps >= A2K_TB_AW2_ROLL): one point per screen / 256, the mean of a forced decim-15 capture
  * that fills the point's time (ring 805 ms at most), appended to the history in f->s. */
 #define ROLL_DECIM    15
@@ -878,6 +961,7 @@ static struct {
 static int64_t s_roll_next;   /* uptime of the next point */
 static uint8_t s_roll_tb;     /* settings the history was taken under */
 static uint16_t s_roll_mv;
+static unsigned int s_roll_ch;
 
 struct roll_sum {
 	uint32_t sum;
@@ -905,8 +989,9 @@ static uint16_t roll_points(uint8_t tb)
 	return (uint16_t)CLAMP((us > ROLL_OVERHEAD_US ? us - ROLL_OVERHEAD_US : 0) / ROLL_SAMPLE_US, 8, fpga_ring_depth() - ROLL_POST - 2);
 }
 
-static int aw2_roll(struct scope_frame *f, atomic_val_t gen)
+static int aw2_roll(struct scope_frame *f, atomic_val_t gen, unsigned int ch)
 {
+	uint8_t *const dst = ch ? f->s2 : f->s;
 	const float pt = roll_point_s(f->tb);
 	struct fpga_afe afe;
 	const bool fresh = !f->roll_primed || s_roll_tb != f->tb;
@@ -919,8 +1004,8 @@ static int aw2_roll(struct scope_frame *f, atomic_val_t gen)
 	struct roll_sum rs = { 0 };
 	uint16_t wp;
 
-	scope_acq_afe(0, &afe);
-	const bool reset = fresh || s_roll_mv != afe.mv_per_div;
+	scope_acq_afe(ch, &afe);
+	const bool reset = fresh || s_roll_mv != afe.mv_per_div || s_roll_ch != ch;
 
 	while (!reset && k_uptime_get() < s_roll_next) {
 		if (scope_acq_cancelled(gen)) {
@@ -930,7 +1015,7 @@ static int aw2_roll(struct scope_frame *f, atomic_val_t gen)
 	}
 	const int64_t t0 = k_uptime_get();
 	const uint32_t c0 = k_cycle_get_32();
-	int rc = fpga_fast_set(FPGA_FAST_CH1, true);
+	int rc = fast_route((int)ch);
 
 	rc = rc ?: capture(&trig, gen, &wp);
 	const uint32_t c1 = k_cycle_get_32();
@@ -942,20 +1027,31 @@ static int aw2_roll(struct scope_frame *f, atomic_val_t gen)
 	}
 	uint8_t a = (uint8_t)((rs.sum + cnt / 2) / cnt);
 
-	f->gain = scope_acq_cal_gain(0, 0, afe.mv_per_div);
-	a2k_cal_apply(f->gain, &a, 1);
+	a2k_cal_apply(scope_acq_cal_gain(0, ch, afe.mv_per_div), &a, 1);
 	/* frames are consumed slower than points are due: the history advances by the points that fell due, holding the new value */
 	const int64_t pt_ms = MAX((int64_t)(pt * 1000.0f), 1);
-	const size_t shifts = reset ? sizeof(f->s) : (size_t)CLAMP(1 + (t0 - s_roll_next) / pt_ms, 1, (int64_t)sizeof(f->s));
+	const size_t shifts = reset ? FPGA_CAPTURE_DEPTH : (size_t)CLAMP(1 + (t0 - s_roll_next) / pt_ms, 1, (int64_t)FPGA_CAPTURE_DEPTH);
 
-	memmove(f->s, f->s + shifts, sizeof(f->s) - shifts);
-	memset(f->s + sizeof(f->s) - shifts, a, shifts);
+	memmove(dst, dst + shifts, FPGA_CAPTURE_DEPTH - shifts);
+	memset(dst + FPGA_CAPTURE_DEPTH - shifts, a, shifts);
 	f->roll_primed = true;
 	s_roll_tb = f->tb;
 	s_roll_mv = afe.mv_per_div;
+	s_roll_ch = ch;
 	s_roll_next = reset ? t0 + pt_ms : s_roll_next + (int64_t)shifts * pt_ms;
-	f->mv_per_div = afe.mv_per_div;
-	f->mv_per_div2 = 0;
+	if (ch == 0) {
+		f->mv_per_div = afe.mv_per_div;
+		f->mv_per_div2 = 0;
+		f->gain = scope_acq_cal_gain(0, 0, afe.mv_per_div);
+	} else {
+		struct fpga_afe a0;
+
+		scope_acq_afe(0, &a0);
+		f->mv_per_div = a0.mv_per_div;
+		f->mv_per_div2 = afe.mv_per_div;
+		f->gain = A2K_CAL_UNITY;
+		f->gain2 = scope_acq_cal_gain(0, 1, afe.mv_per_div);
+	}
 	f->ts = pt;
 	f->ring_ts = 0;
 	f->decim = 0;
@@ -967,8 +1063,10 @@ static int aw2_roll(struct scope_frame *f, atomic_val_t gen)
 	return 0;
 }
 
-static int aw2_capture(struct scope_frame *f, atomic_val_t gen)
+/* One channel through both ADC halves (interleaved, 250 MSa/s), into f->s (ch 0) or f->s2 (ch 1). */
+static int aw2_capture_single(struct scope_frame *f, atomic_val_t gen, unsigned int ch)
 {
+	uint8_t *const dst = ch ? f->s2 : f->s;
 	const uint16_t depth = fpga_ring_depth();
 	const bool dig = aw2_dig();
 	const struct aw2_plan pl = aw2_plan_for(f->tb, dig);
@@ -976,7 +1074,7 @@ static int aw2_capture(struct scope_frame *f, atomic_val_t gen)
 	uint8_t *const chunk = s_chunk;
 
 	if (f->roll && !dig) {
-		return aw2_roll(f, gen);
+		return aw2_roll(f, gen, ch);
 	}
 	f->roll_primed = false;
 	aw2_trig_plan(&trig, pl, dig);
@@ -988,13 +1086,13 @@ static int aw2_capture(struct scope_frame *f, atomic_val_t gen)
 	struct fpga_afe afe;
 	uint16_t wp;
 
-	scope_acq_afe(0, &afe);
-	struct il_state *st = &s_il[CLAMP(a2k_cal_step(afe.mv_per_div), 0, 9)];
+	scope_acq_afe(ch, &afe);
+	struct il_state *st = &s_il[ch][CLAMP(a2k_cal_step(afe.mv_per_div), 0, 9)];
 	struct a2k_adc_b adc_cal;
 
-	scope_acq_adc_b(0, 0, afe.mv_per_div, &adc_cal);
+	scope_acq_adc_b(0, ch, afe.mv_per_div, &adc_cal);
 	const uint32_t t0 = k_cycle_get_32();
-	int rc = fpga_fast_set(FPGA_FAST_CH1, true);   /* both ADCs on CH1: aw2 pairs are one channel */
+	int rc = fast_route((int)ch);   /* both ADCs on the channel: aw2 pairs are one channel */
 
 	rc = rc ?: capture(&trig, gen, &wp);
 	const uint32_t t1 = k_cycle_get_32();
@@ -1003,13 +1101,13 @@ static int aw2_capture(struct scope_frame *f, atomic_val_t gen)
 		const uint16_t oldest = (wp + trig.post + 2) % depth;
 
 		if (atomic_get(&s_ring.req) && f->start > s_ring.after) {
-			ring_serve(f, oldest, depth, dig, chunk);
+			ring_serve(f, oldest, depth, dig, chunk, (int)ch);
 		}
 
 		if (dig) {   /* edge words -> one level per column, trigger word at the trigger column */
 			const unsigned tw = (depth - trig.post - 2) / 2;   /* trigger word, counted from the oldest */
 
-			rc = aw2_capture_dig(f, oldest, tw, trig.pre ? tw - trig.pre / 2 : 0, depth, pl.decim, chunk);
+			rc = aw2_capture_dig(f, dst, oldest, tw, trig.pre ? tw - trig.pre / 2 : 0, depth, pl.decim, chunk);
 		} else {
 			/* frame byte 0 sits (depth / 2 - 128 k) ring bytes after the oldest, the trigger at frame byte 128 */
 			const uint16_t first = (uint16_t)((oldest + depth / 2 - (FPGA_CAPTURE_DEPTH / 2) * pl.k) % depth);
@@ -1018,21 +1116,21 @@ static int aw2_capture(struct scope_frame *f, atomic_val_t gen)
 						 .acc_on = pl.decim == 0 && pl.k > 1 && fpga_il_enabled() };
 
 			if (mean) {
-				a2k_reduce_init_mean(&as.red, f->s, sizeof(f->s), pl.k);
+				a2k_reduce_init_mean(&as.red, dst, FPGA_CAPTURE_DEPTH, pl.k);
 			} else {
-				a2k_reduce_init(&as.red, f->s, sizeof(f->s), pl.k);
+				a2k_reduce_init(&as.red, dst, FPGA_CAPTURE_DEPTH, pl.k);
 			}
 			as.mm_on = trig.minmax && fpga_il_enabled();   /* B's offset: the last decim 0 record of this range, else the cal */
 			as.odd_on = as.acc_on;
 			rc = fpga_ring_stream(first, (size_t)FPGA_CAPTURE_DEPTH * pl.k, chunk, aw2_chunk, &as);
 			a2k_reduce_end(&as.red, A2K_ZERO_CODE);
 			if (rc == 0 && !mean && (trig.minmax || pl.k > 1)) {
-				minmax_order(f->s, sizeof(f->s));
+				minmax_order(dst, FPGA_CAPTURE_DEPTH);
 			}
 			if (rc == 0 && as.acc_on) {
 				il_acc_finish(&as.acc, st, &adc_cal);
 			} else if (rc == 0 && pl.decim == 0 && fpga_il_enabled()) {   /* decim > 0 SAMPLE repeats slice A, the reference: nothing to correct */
-				il_balance_apply(f->s, sizeof(f->s), first, 1, st, &adc_cal);
+				il_balance_apply(dst, FPGA_CAPTURE_DEPTH, first, 1, st, &adc_cal);
 			}
 		}
 	}
@@ -1040,10 +1138,23 @@ static int aw2_capture(struct scope_frame *f, atomic_val_t gen)
 
 	f->decim = pl.decim;
 	f->pairs = !mean && (trig.minmax || pl.k > 1 || (dig && pl.decim >= 1));
-	f->mv_per_div = afe.mv_per_div;
-	f->mv_per_div2 = 0;
-	f->gain = scope_acq_cal_gain(0, 0, afe.mv_per_div);
-	a2k_cal_apply(f->gain, f->s, sizeof(f->s));
+	const uint16_t gain = scope_acq_cal_gain(0, ch, afe.mv_per_div);
+
+	a2k_cal_apply(gain, dst, FPGA_CAPTURE_DEPTH);
+	if (ch == 0) {
+		f->mv_per_div = afe.mv_per_div;
+		f->mv_per_div2 = 0;
+		f->gain = gain;
+	} else {   /* CH1 is off: its trace is not shown */
+		struct fpga_afe a0;
+
+		scope_acq_afe(0, &a0);
+		f->mv_per_div = a0.mv_per_div;
+		f->mv_per_div2 = afe.mv_per_div;
+		f->gain = A2K_CAL_UNITY;
+		f->gain2 = gain;
+		memset(f->s, A2K_ZERO_CODE, sizeof(f->s));
+	}
 	f->ts = a2k_sample_s(pl.decim) * pl.k;
 	f->ring_ts = a2k_sample_s(pl.decim);
 	s_perf.arm_us = k_cyc_to_us_floor32(t1 - t0);
@@ -1053,11 +1164,108 @@ static int aw2_capture(struct scope_frame *f, atomic_val_t gen)
 	return rc;
 }
 
+/* Dual: ring bytes alternate CH1 / CH2 (one pair per window at 125 MSa/s >> n; MINMAX: (min, min), (max, max) entries).
+ * Each channel's bytes (one ring parity) are the same stream a single channel's ring gives, reduced the same way. */
+struct dual_stream {
+	struct a2k_reduce red[2];   /* by ring byte parity */
+};
+
+static void dual_chunk(uint8_t *t, size_t n, void *ctx)
+{
+	static uint8_t par[2][FPGA_MAX_BURST / 2];
+	struct dual_stream *d = ctx;
+
+	for (size_t i = 0; i + 1 < n; i += 2) {
+		par[0][i / 2] = t[i];
+		par[1][i / 2] = t[i + 1];
+	}
+	a2k_reduce_feed(&d->red[0], par[0], n / 2);
+	a2k_reduce_feed(&d->red[1], par[1], n / 2);
+}
+
+static int aw2_capture_dual(struct scope_frame *f, atomic_val_t gen, const struct scope_cfg *cfg)
+{
+	const uint16_t depth = fpga_ring_depth();
+	const struct aw2_plan pl = aw2_plan_dual(f->tb);
+	const unsigned int c1p = AW2_DUAL_CH1_PAR, c2p = c1p ^ 1u;
+	struct fpga_trigger trig = {
+		.edge = f->edge, .level = f->level, .hyst = SCOPE_ACQ_HYST,
+		.post = depth / 2 - 2, .decim = pl.decim, .minmax = pl.mm, .dual = true,
+		.tsel_b = (cfg->trig_src ? c2p : c1p) == 1u,
+	};
+	uint8_t *const chunk = s_chunk;
+	struct fpga_afe afe[2];
+	uint16_t wp;
+
+	f->roll_primed = false;
+	/* the frame reads 256 k channel bytes = 512 k ring bytes, 256 k of them before the trigger (+ 4 of window slack) */
+	trig.pre = fpga_has_pre() ? (uint16_t)(FPGA_CAPTURE_DEPTH * pl.k + 4u) : 0;
+	struct fpga_trigger fill = trig;
+
+	fill.post = 0;
+	trig.auto_ms = MAX(AUTO_MIN_MS, fpga_capture_window_ms(&fill));
+	scope_acq_afe(0, &afe[0]);
+	scope_acq_afe(1, &afe[1]);
+	const uint32_t t0 = k_cycle_get_32();
+	int rc = fast_route(-1);
+
+	rc = rc ?: capture(&trig, gen, &wp);
+	const uint32_t t1 = k_cycle_get_32();
+
+	if (rc == 0) {
+		const uint16_t adj = pl.mm ? (wp & 2u) : 0u;   /* MINMAX windows start on a multiple of 4 ring bytes */
+		const uint16_t first = (uint16_t)((wp + depth - (uint16_t)(FPGA_CAPTURE_DEPTH * pl.k) - adj) % depth);
+		struct dual_stream ds;
+
+		if (atomic_get(&s_ring.req) && f->start > s_ring.after) {
+			f->mv_per_div = afe[0].mv_per_div;
+			f->mv_per_div2 = afe[1].mv_per_div;
+			ring_serve(f, (wp + depth / 2) % depth, depth, false, chunk, -1);   /* oldest = trigger + post + 2 */
+		}
+		a2k_reduce_init(&ds.red[c1p], f->s, FPGA_CAPTURE_DEPTH, pl.k);
+		a2k_reduce_init(&ds.red[c2p], f->s2, FPGA_CAPTURE_DEPTH, pl.k);
+		rc = fpga_ring_stream(first, 2u * FPGA_CAPTURE_DEPTH * pl.k, chunk, dual_chunk, &ds);
+		a2k_reduce_end(&ds.red[0], A2K_ZERO_CODE);
+		a2k_reduce_end(&ds.red[1], A2K_ZERO_CODE);
+		if (rc == 0 && (pl.mm || pl.k > 1)) {
+			minmax_order(f->s, FPGA_CAPTURE_DEPTH);
+			minmax_order(f->s2, FPGA_CAPTURE_DEPTH);
+		}
+	}
+	const uint32_t t2 = k_cycle_get_32();
+
+	f->decim = pl.deff;
+	f->pairs = pl.mm || pl.k > 1;
+	f->mv_per_div = afe[0].mv_per_div;
+	f->mv_per_div2 = afe[1].mv_per_div;
+	f->gain = scope_acq_cal_gain(1, 0, afe[0].mv_per_div);
+	f->gain2 = scope_acq_cal_gain(1, 1, afe[1].mv_per_div);
+	a2k_cal_apply(f->gain, f->s, sizeof(f->s));
+	a2k_cal_apply(f->gain2, f->s2, sizeof(f->s2));
+	f->ts = a2k_sample_s(pl.deff) * pl.k;
+	f->ring_ts = pl.mm ? a2k_sample_s(pl.decim) / 2.0f : a2k_sample_s(pl.decim);
+	s_perf.arm_us = k_cyc_to_us_floor32(t1 - t0);
+	s_perf.read_us = k_cyc_to_us_floor32(t2 - t1);
+	s_perf.proc_us = k_cyc_to_us_floor32(k_cycle_get_32() - t2);
+	s_perf.n++;
+	return rc;
+}
+
+static int aw2_capture(struct scope_frame *f, atomic_val_t gen)
+{
+	struct scope_cfg cfg;
+
+	scope_cfg_get(&cfg);
+	const struct acq_mode md = acq_mode_of(&cfg);
+
+	return md.dual ? aw2_capture_dual(f, gen, &cfg) : aw2_capture_single(f, gen, md.ch);
+}
+
 static float aw2_sample_s(uint8_t tb)
 {
-	const struct aw2_plan pl = aw2_plan_for(tb, aw2_dig());
+	const struct aw2_plan pl = aw2_plan_cur(tb, aw2_dig());
 
-	return a2k_sample_s(pl.decim) * pl.k;
+	return a2k_sample_s(pl.deff) * pl.k;
 }
 
 /* One ring page read x 1.25 (`fpga ring`, docs/hantek/fpga-spi-v2.md step 4). Digital reads up to 3 passes. */
@@ -1069,8 +1277,9 @@ static float aw2_sample_s(uint8_t tb)
  * Roll: the point interval plus the point capture. */
 static uint32_t aw2_worst_ms(uint8_t tb)
 {
-	const bool dig = aw2_dig();
-	const struct aw2_plan pl = aw2_plan_for(tb, dig);
+	const bool dual = acq_mode_now().dual;
+	const bool dig = aw2_dig() && !dual;
+	const struct aw2_plan pl = aw2_plan_cur(tb, dig);
 
 	if (dig) {   /* the ring fills with edges, not samples: pre + post words need ~80 periods; 1 s = signals above ~100 Hz */
 		return AW2_DIG_WORST_MS + (fpga_ring_depth() / FPGA_MAX_BURST) * AW2_PAGE_US * 3u / 1000u;
@@ -1083,6 +1292,12 @@ static uint32_t aw2_worst_ms(uint8_t tb)
 	struct fpga_trigger t = { 0 };
 
 	aw2_trig_plan(&t, pl, false);
+	if (dual) {
+		t.minmax = pl.mm;
+		t.dual = true;
+		t.pre = fpga_has_pre() ? (uint16_t)(FPGA_CAPTURE_DEPTH * pl.k + 4u) : 0;
+		t.auto_ms = MAX(AUTO_MIN_MS, fpga_capture_window_ms(&(struct fpga_trigger){ .pre = t.pre, .decim = t.decim, .minmax = t.minmax, .dual = true }));
+	}
 	const uint32_t post_ms = (uint32_t)ceilf((float)t.post * a2k_sample_s(pl.decim) * 1000.0f);
 	const uint32_t read_ms = ((uint32_t)pl.k + 1u) * AW2_PAGE_US / 1000u + 1u;
 	const uint32_t poll_ms = (uint32_t)CLAMP(fpga_capture_window_ms(&t) / 8, 1, WAIT_POLL_MS);
@@ -1161,13 +1376,13 @@ static void pos_sync(unsigned int ch, const struct scope_cfg *cfg, bool applied)
 	s_pos_applied[ch] = vpos;
 }
 
-/* Push the scope_cfg front end to the relays when the configuration changed; CH1 only (aw2 pairs are one channel). */
+/* Push the scope_cfg front end of both channels to the relays when the configuration changed. */
 static void afe_sync(void)
 {
 	uint32_t g = scope_cfg_gen();
 	struct fpga_afe want, have;
 	struct scope_cfg cfg;
-	bool applied = false;
+	bool applied = false, applied1 = false;
 
 	if (g == s_afe_applied) {
 		return;
@@ -1181,8 +1396,16 @@ static void afe_sync(void)
 			LOG_WRN("scope_acq: CH1 front end not applied");
 		}
 	}
+	scope_cfg_afe(1, &want);
+	if ((fpga_afe_get(1, &have) || have.mv_per_div != want.mv_per_div || have.dc != want.dc ||
+	     have.bw_limit != want.bw_limit || have.gnd != want.gnd || have.off != want.off)) {
+		applied1 = true;
+		if (fpga_afe_apply(1, &want)) {
+			LOG_WRN("scope_acq: CH2 front end not applied");
+		}
+	}
 	for (unsigned int ch = 0; ch < SCOPE_CHANNELS; ch++) {
-		pos_sync(ch, &cfg, applied && ch == 0);
+		pos_sync(ch, &cfg, ch == 0 ? applied : applied1);
 	}
 	s_afe_applied = g;
 }
@@ -1193,6 +1416,8 @@ static void afe_sync(void)
 #define CAL_POST 16u
 #define CAL_HW_WAIT_MS 250   /* acq thread's in-flight capture ends within WAIT_POLL_MS once stopped; + one ring read, x1.25 */
 
+static bool s_cal_dual;   /* cal captures run in dual mode (each ADC half its own channel) */
+
 int scope_acq_cal_begin(void)
 {
 	scope_acq_stop();
@@ -1200,7 +1425,18 @@ int scope_acq_cal_begin(void)
 		LOG_WRN("scope_acq: cal: capture hardware busy for %d ms", CAL_HW_WAIT_MS);
 		return -EBUSY;
 	}
-	return fpga_fast_set(FPGA_FAST_CH1, true);   /* as aw2_capture: both ADCs on CH1 */
+	s_cal_dual = false;
+	return fast_route(0);
+}
+
+void scope_acq_cal_mode(bool dual)
+{
+	s_cal_dual = dual && fpga_has_dual();
+}
+
+bool scope_acq_cal_dual(void)
+{
+	return s_cal_dual;
 }
 
 void scope_acq_cal_end(void)
@@ -1218,15 +1454,22 @@ int scope_acq_cal_capture(unsigned int ch, unsigned int n, float *mean_a, float 
 	uint32_t sum[2] = { 0, 0 };
 	bool clip = false;
 
-	if (ch > 0) {
-		return -ENOTSUP;   /* the aw2 backend delivers CH1 only (awto-2000#338) */
+	if (ch > 1) {
+		return -EINVAL;
 	}
+	t.dual = s_cal_dual;
 	n = MIN(n, (unsigned int)sizeof(buf)) & ~1u;
 	if (n == 0) {
 		return -EINVAL;
 	}
 	afe_sync();   /* scope_cfg changes reach the relays here, the acq thread is parked */
-	int rc = fpga_capture(&t, &wp);
+	int rc = fast_route(s_cal_dual ? -1 : (int)ch);
+	const unsigned int par = ch == 0 ? AW2_DUAL_CH1_PAR : AW2_DUAL_CH1_PAR ^ 1u;
+
+	if (s_cal_dual) {
+		t.tsel_b = par == 1u;
+	}
+	rc = rc ?: fpga_capture(&t, &wp);
 	const uint16_t first = (uint16_t)((wp + t.post + 2u + depth - n) % depth);   /* the ring's newest byte is at wp + post + 1 */
 
 	rc = rc ?: fpga_ring_read(first, buf, n);
@@ -1237,8 +1480,10 @@ int scope_acq_cal_capture(unsigned int ch, unsigned int n, float *mean_a, float 
 
 	for (unsigned int i = 0; i < n; i++) {   /* n and depth are even: buf[i] has the parity of first + i */
 		sum[(first + i) & 1u] += buf[i];
-		lo = MIN(lo, buf[i]);
-		hi = MAX(hi, buf[i]);
+		if (!s_cal_dual || ((first + i) & 1u) == par) {   /* dual: the other half carries the other channel */
+			lo = MIN(lo, buf[i]);
+			hi = MAX(hi, buf[i]);
+		}
 	}
 	clip = lo == 0 || hi == 255;
 	if (clip) {
@@ -1246,6 +1491,9 @@ int scope_acq_cal_capture(unsigned int ch, unsigned int n, float *mean_a, float 
 	}
 	*mean_a = (float)sum[0] / ((float)n / 2.0f);   /* even ring bytes: slice A, the reference of the interleave balance */
 	*mean_b = (float)sum[1] / ((float)n / 2.0f);
+	if (s_cal_dual) {   /* the channel's own ADC half: both means are its bytes */
+		*mean_a = *mean_b = (par ? *mean_b : *mean_a);
+	}
 	return clip ? -ERANGE : 0;
 }
 

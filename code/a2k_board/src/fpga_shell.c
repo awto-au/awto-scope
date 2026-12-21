@@ -203,6 +203,54 @@ static int cmd_capture(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+/* fpga par <1|2|d> [decim] [mm]: ADC half routing. Forced capture with FAST routed to CH1 / CH2 (single) or neither (dual,
+ * the dual bit set on image >= 8); per ring parity (even = slice a) min / mean / max of the newest 1024 bytes. */
+static int cmd_par(const struct shell *sh, size_t argc, char **argv)
+{
+	static uint8_t buf[1024];
+	struct fpga_trigger t = { .edge = FPGA_EDGE_RISING, .level = 128, .hyst = 8, .post = 16, .force = true };
+	uint32_t decim = 0;
+	uint16_t wp;
+	const bool dual = argv[1][0] == 'd';
+
+	if ((argv[1][0] != '1' && argv[1][0] != '2' && !dual) || (argc > 2 && !a2k_parse_num(argv[2], 15, &decim))) {
+		shell_error(sh, "fpga par: <1|2|d> [decim 0..15] [mm]");
+		return -EINVAL;
+	}
+	t.decim = decim;
+	t.minmax = argc > 3 && !strcmp(argv[3], "mm");
+	t.dual = dual && fpga_has_dual();
+	int rc = fpga_fast_set(dual ? FPGA_FAST_CH1 | FPGA_FAST_CH2 : argv[1][0] == '1' ? FPGA_FAST_CH2 : FPGA_FAST_CH1, false);
+
+	rc = rc ?: dual ? 0 : fpga_fast_set(argv[1][0] == '1' ? FPGA_FAST_CH1 : FPGA_FAST_CH2, true);
+	rc = rc ?: fpga_capture(&t, &wp);
+	const uint16_t depth = fpga_ring_depth();
+
+	rc = rc ?: fpga_ring_read((uint16_t)((wp + t.post + 2u + depth - sizeof(buf)) % depth), buf, sizeof(buf));
+	if (rc) {
+		shell_error(sh, "fpga par: rc=%d", rc);
+		return rc;
+	}
+	const uint16_t first = (uint16_t)((wp + t.post + 2u + depth - sizeof(buf)) % depth);
+
+	for (unsigned int p = 0; p < 2; p++) {
+		uint32_t sum = 0, n = 0;
+		uint8_t lo = 255, hi = 0;
+
+		for (size_t i = 0; i < sizeof(buf); i++) {
+			if (((first + i) & 1u) == p) {
+				sum += buf[i];
+				n++;
+				lo = MIN(lo, buf[i]);
+				hi = MAX(hi, buf[i]);
+			}
+		}
+		shell_print(sh, "fpga par %s dual=%d decim=%u mm=%d parity %u: min %u mean %u.%03u max %u", argv[1], t.dual, t.decim, t.minmax, p, lo,
+			    (unsigned int)(sum / n), (unsigned int)((sum % n) * 1000 / n), hi);
+	}
+	return 0;
+}
+
 static void ring_sum_fn(uint8_t *c, size_t n, void *ctx)
 {
 	uint32_t *sum = ctx;
@@ -433,6 +481,7 @@ SHELL_SUBCMD_ADD((fpga), ident, NULL, "Stock design ident register (REG 0x05)", 
 SHELL_SUBCMD_ADD((fpga), read, NULL, "read <addr hex> [n dec]", cmd_read, 2, 1);
 SHELL_SUBCMD_ADD((fpga), write, NULL, "write <addr hex> <byte hex>...", cmd_write, 3, 15);
 SHELL_SUBCMD_ADD((fpga), capture, NULL, "capture [level hex] [n dec] [force] [decim dec] [mm|dig]: arm, wait, print window; decim = log2", cmd_capture, 1, 5);
+SHELL_SUBCMD_ADD((fpga), par, NULL, "par <1|2|d> [decim] [mm]: per ring parity min/mean/max, FAST routed to CH1 / CH2 or dual", cmd_par, 2, 2);
 SHELL_SUBCMD_ADD((fpga), ring, NULL, "ring [reps]: read the whole ring, time per pass", cmd_ring, 1, 1);
 SHELL_SUBCMD_ADD((fpga), il, NULL, "il <on|off>: MCU even/odd offset correction of scope captures", cmd_il, 2, 0);
 SHELL_SUBCMD_ADD((fpga), dig, NULL, "dig <on|off>: scope backend captures digital run-length words (image >= 4)", cmd_dig, 2, 0);
