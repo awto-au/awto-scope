@@ -611,7 +611,7 @@ struct aw2_plan {
 };
 
 /* Ring slice (byte parity) of CH1 in dual mode; CH2 is the other. awto-2000#338 */
-#define AW2_DUAL_CH1_PAR 0u
+#define AW2_DUAL_CH1_PAR 1u
 /* Dual: stream bytes per channel the frame can use. The ring has depth / 2 per channel; 4 ring bytes of window alignment slack. */
 #define AW2_DUAL_USABLE (((FPGA_RING_DEPTH / 2u - 4u) / FPGA_CAPTURE_DEPTH) * FPGA_CAPTURE_DEPTH)
 
