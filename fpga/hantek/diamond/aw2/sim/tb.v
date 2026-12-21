@@ -33,7 +33,7 @@ module tb;
   initial begin
     wait (!dut.rst_bus); repeat (200) @(posedge dut.bus_clk);
     chk(dut.fe.efb.cr1, 8'h80, "cr1 SPE"); chk(dut.fe.efb.cr2, 8'h20, "cr2 SDBRE");
-    readn(16'h1F08, 2);  chk(rd[0], 8'h07, "version"); chk(rd[1], 8'h01, "pll lock");
+    readn(16'h1F08, 2);  chk(rd[0], 8'h08, "version"); chk(rd[1], 8'h01, "pll lock");
     readn(16'h1F10, 4);
     chk(rd[0], "A", "id0"); chk(rd[1], "W", "id1"); chk(rd[2], "2", "id2"); chk(rd[3], "G", "id3");
     writen(16'h1D10, 8'h00, 8'h40); readn(16'h1D10, 2);

@@ -40,6 +40,7 @@ R_STATUS, R_CTRL   = 0x1C00, 0x1C01
 R_WPTRIG           = 0x1C04           # wp_trig [7:0]; [12:8] at +1 (version >= 5)
 R_TEDGE, R_TLEVEL, R_THYST = 0x1C10, 0x1C11, 0x1C12
 R_DECIM            = 0x1C14           # [3:0] log2 decimation, [4] MINMAX (min/max pair per window), see decimate.py,
+                                      # [6] dual: a = CH1, b = CH2 (awto-2000#338), [7] dual trigger channel (0 = a, 1 = b),
                                       # [5] digital mode (run-length words in the ring, decimation 0), see scope_capture.py
 R_POSTDLY          = 0x1C18           # post [7:0]; [12:8] at 0x1C19 (version >= 5)
 R_FILL             = 0x1C1A           # pre-trigger fill + post, ring bytes [7:0]; +1: [4:0] high, bit 7 enable (version >= 6); off = whole ring
@@ -60,7 +61,7 @@ R_VER, R_PLL       = 0x1F08, 0x1F09   # version byte, bit0 = PLL lock
 RING_END           = 0x1800           # ring reads below this address (6144 B); registers from 0x1C00
 R_IDENT            = 0x1F10           # 4 bytes "AW2G"
 IDENT = b"AW2G"
-VERSION = 7        # 2 MINMAX decimation; 3 no on-chip interleave cal (MCU balances A/B); 4 digital mode; 5 ring 6144 B; 6 pre-fill reg; 7 AWG plays an MCU-written 512 x 12 table
+VERSION = 8        # 8 dual-channel capture (R_DECIM [7:6]);  2 MINMAX decimation; 3 no on-chip interleave cal (MCU balances A/B); 4 digital mode; 5 ring 6144 B; 6 pre-fill reg; 7 AWG plays an MCU-written 512 x 12 table
 RING_DEPTH = 6144  # byte-frontend ring: 4 x 1024 B + 2 x 512 x 16 bit = 6 EBR (the AWG table is the 7th)
 POST_BITS = 13
 AWG_MEM = "awg_init.mem"    # pmi_ram_dp init file (mid-scale), written next to the emitted Verilog
@@ -119,7 +120,7 @@ class Aw2Gateware(Elaboratable):
         m.submodules.cap  = cap  = ScopeCapture(depth=self.depth, rd_domain=rdd, split_mem=bm, pbits=POST_BITS if bm else 8)
 
         m.d.comb += [dec.a.eq(self.adc_a), dec.b.eq(self.adc_b), dec.stb.eq(self.stb),
-                     cap.a.eq(dec.out_a), cap.b.eq(dec.out_b), cap.stb.eq(dec.out_stb)]
+                     cap.a.eq(dec.out_a), cap.b.eq(dec.out_b), cap.stb.eq(dec.out_stb), cap.sec.eq(dec.out_sec)]
 
         # config domain: registers written by the host, frame domain: per-frame state
         if bm:
@@ -141,12 +142,13 @@ class Aw2Gateware(Elaboratable):
         r_level = Signal(8, init=128)
         r_hyst  = Signal(8, init=4)
         r_post  = Signal(POST_BITS if bm else 8, init=30)
-        r_decim = Signal(6)
+        r_decim = Signal(8)
         r_fill  = Signal(POST_BITS if bm else 8); r_fill_en = Signal()
         arm_tgl = Signal()
         m.d.comb += [cap.trig_edge.eq(r_edge), cap.trig_level.eq(r_level),
                      cap.trig_hyst.eq(r_hyst), cap.post_delay.eq(r_post),
                      dec.log2.eq(r_decim[:4]), dec.minmax.eq(r_decim[4]), cap.dig.eq(r_decim[5]),
+                     dec.dual.eq(r_decim[6]), cap.dual.eq(r_decim[6]), cap.tsel.eq(r_decim[7]),
                      cap.fill_len.eq(r_fill), cap.fill_len_en.eq(r_fill_en)]
 
         # config-domain toggle -> 2-flop sync -> one-cycle pulse in sync
@@ -747,6 +749,126 @@ def simulate_ring(depth=RING_DEPTH):
     return allok
 
 
+def simulate_dual(depth=RING_DEPTH, only=None):
+    """Dual capture through the byte port (awto-2000#338): CH1 / CH2 steps at different clocks, trigger on either channel.
+
+    decim 0: ring byte 2k = CH1 sample k, 2k + 1 = CH2 sample k, wp_trig = 2 x the selected channel's step clock.
+    SAMPLE / MINMAX windows: the ring pairs follow decimate.model; the selected channel steps at the trigger pair."""
+    from decimate import model
+    dut = Aw2Gateware(depth=depth, frontend="byte")
+    res = {}
+    flags = {"go": False}
+
+    def ch1(k):
+        return 200 + k % 50 if k >= flags["E1"] else 10 + k % 100
+
+    def ch2(k):
+        return 230 + k % 20 if k >= flags["E2"] else 30 + (3 * k) % 90
+
+    async def bus_tick(ctx, n=1):
+        for _ in range(n): await ctx.tick("bus")
+
+    async def send(ctx, b):
+        ctx.set(dut.rx_data, b); ctx.set(dut.rx_valid, 1)
+        await bus_tick(ctx); ctx.set(dut.rx_valid, 0); await bus_tick(ctx, 2)
+
+    async def frame(ctx, cmd, addr, data=(), reads=0):
+        for b in (cmd, addr >> 8, addr & 0xFF, *data): await send(ctx, b)
+        got = []
+        for _ in range(reads):
+            await bus_tick(ctx, 3)
+            got.append(ctx.get(dut.tx_data))
+            ctx.set(dut.tx_pop, 1); await bus_tick(ctx); ctx.set(dut.tx_pop, 0)
+        ctx.set(dut.frame_end, 1); await bus_tick(ctx); ctx.set(dut.frame_end, 0)
+        await bus_tick(ctx, 2)
+        return got
+
+    async def feeder(ctx):
+        k = 0
+        while not flags.get("done"):
+            if flags["go"]:
+                ctx.set(dut.adc_a, ch1(k)); ctx.set(dut.adc_b, ch2(k)); k += 1
+                flags["k"] = k
+            else:
+                k = 0
+                ctx.set(dut.adc_a, 10); ctx.set(dut.adc_b, 30)
+            await ctx.tick()
+
+    cases = [(0, 0, 0, 300), (1, 0, 0, 300), (0, 0, 0, 360), (0, 2, 0, 700), (1, 2, 0, 700), (1, 3, 1, 700), (0, 1, 1, 700), (0, 2, 1, 701), (1, 2, 1, 703), (0, 1, 1, 705)]   # tsel, n, minmax, step clock (CH1; CH2 = + 50 << n)
+
+    if only:
+        cases = [c for c in cases if c in only]
+
+    async def tb(ctx):
+        ctx.set(dut.pll_lock, 1)
+        await bus_tick(ctx, 4)
+        post = depth // 2 - 2
+        for tsel, n, mm, E in cases:
+            flags["E1"] = depth * (1 << n) + E
+            flags["E2"] = flags["E1"] + (50 << n) if tsel == 0 else flags["E1"] - (50 << n)
+            dec = n | mm << 4 | 1 << 6 | tsel << 7
+            for reg, v in ((0x1C11, 128), (0x1C12, 8), (0x1C10, 0), (0x1C18, post & 0xFF), (0x1C19, post >> 8), (0x1C14, dec),
+                           (0x1C1A, 0), (0x1C1B, 0)):
+                await frame(ctx, CMD_WRITE, reg, data=[v])
+            await frame(ctx, CMD_WRITE, 0x1C01, data=[1])
+            await bus_tick(ctx, 8)
+            flags["go"] = True
+            while True:
+                await bus_tick(ctx, 200)
+                st = (await frame(ctx, CMD_READ, 0x1C00, reads=1))[0]
+                if st & 0b100 and st & 0b010: break
+            flags["go"] = False
+            wp = await frame(ctx, CMD_READ, 0x1C04, reads=2)
+            ring = []
+            for pos in range(0, depth, 256):
+                ring += await frame(ctx, CMD_READ, pos, reads=256)
+            res[(tsel, n, mm, E)] = (wp[0] | wp[1] << 8, ring, dict(flags))
+            await bus_tick(ctx, 20)
+        flags["done"] = True
+
+    s = Simulator(dut)
+    s.add_clock(8e-9, phase=4e-9); s.add_clock(16e-9, phase=4e-9, domain="bus")
+    s.add_testbench(tb); s.add_testbench(feeder); s.run()
+    allok = True
+    for (tsel, n, mm, E), (wp, ring, fl) in res.items():
+        post = depth // 2 - 2
+        o = (wp + post + 2) % depth
+        lin = ring[o:] + ring[:o]
+        pairs = [(lin[i], lin[i + 1]) for i in range(0, depth, 2)]
+        sel = [p[tsel] for p in pairs]
+        trig_pair = (depth - post - 2) // 2
+        if n == 0:
+            E1, E2 = fl["E1"], fl["E2"]
+            t0 = (E1 if tsel == 0 else E2) - trig_pair
+            exp = [((200 + k % 50 if k >= E1 else 10 + k % 100), (230 + k % 20 if k >= E2 else 30 + (3 * k) % 90)) for k in range(t0, t0 + len(pairs))]
+            bad = [i for i in range(len(pairs)) if pairs[i] != exp[i]]
+            step = [i for i in range(1, len(sel)) if (sel[i - 1] < 128) != (sel[i] < 128)]
+            ok = not bad and step == [trig_pair] and wp % 2 == 0
+            what = f"decim 0: wp_trig {wp}, ring = CH1 / CH2 samples with {len(bad)} mismatches, selected-channel step at pair {step}"
+        else:
+            # clocks before / after the window: rebuild the stream the feeder produced and find the ring in the model
+            ncl = max(fl["E1"], fl["E2"]) + 4 * depth * (1 << n)
+            clocks = [((200 + k % 50 if k >= fl["E1"] else 10 + k % 100), (230 + k % 20 if k >= fl["E2"] else 30 + (3 * k) % 90)) for k in range(ncl)]
+            found = None
+            for ph in range(1 << n):
+                full = model(clocks, n, bool(mm), ph, True)
+                # locate the ring run in the model (pair sequence)
+                seq = pairs[8:]
+                head = seq[:6]
+                for q in range(len(full) - len(seq)):
+                    if full[q:q + 6] == head and full[q:q + len(seq)] == seq:
+                        found = (ph, q)
+                        break
+                if found:
+                    break
+            step = [i for i in range(1, len(sel)) if (sel[i - 1] < 128) != (sel[i] < 128)]
+            ok = found is not None and (not mm or found[1] % 2 == (o // 2) % 2) and bool(step) and (not mm or abs(step[0] - trig_pair) <= 1) and (mm or step == [trig_pair])
+            what = f"n {n} {'MINMAX' if mm else 'SAMPLE'}: ring matches decimate.model at {found}{' (entry A on even ring pair addresses)' if mm else ''}, selected-channel step at pair {step[:2]} (trigger pair {trig_pair})"
+        allok &= ok
+        print(f"  dual ring {depth}: trigger CH{tsel + 1}, {what}  {'PASS' if ok else 'FAIL'}")
+    return allok
+
+
 def emit_byte(path):
     d = Aw2Gateware(depth=RING_DEPTH, frontend="byte", ram_pmi=True)
     with open(os.path.join(os.path.dirname(os.path.abspath(path)), AWG_MEM), "w") as fh:
@@ -763,10 +885,13 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--byte-sim", action="store_true", help="self-test the byte-frontend variant only")
     ap.add_argument("--ring-sim", action="store_true", help="self-test the full-depth ring (byte frontend) only")
+    ap.add_argument("--dual-sim", action="store_true", help="self-test dual-channel capture (byte frontend) only")
     ap.add_argument("--emit-byte", metavar="PATH", help="emit the byte-frontend Verilog (Diamond build) and exit")
     a = ap.parse_args()
     if a.emit_byte:
         emit_byte(a.emit_byte); raise SystemExit(0)
+    if a.dual_sim:
+        raise SystemExit(0 if simulate_dual() else 1)
     if a.ring_sim:
         raise SystemExit(0 if simulate_ring() else 1)
     if a.byte_sim:

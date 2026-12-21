@@ -59,6 +59,11 @@ bool fpga_has_digital(void)
 	return s_status.ok && s_ver >= 4;
 }
 
+bool fpga_has_dual(void)
+{
+	return s_status.ok && s_ver >= 8;
+}
+
 bool fpga_has_awg_table(void)
 {
 	return s_status.ok && s_ver >= 7;

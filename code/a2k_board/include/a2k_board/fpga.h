@@ -17,6 +17,8 @@
 #define FPGA_REG_TEDGE      0x1C10u   /* FPGA_EDGE_*; TLEVEL and THYST follow at +1, +2 */
 #define FPGA_REG_DECIM      0x1C14u   /* [3:0] log2 decimation: 250 MSa/s >> n; [4] MINMAX (image version >= 2) */
 #define FPGA_DECIM_DIGITAL  BIT(5)    /* image version >= 4: ring holds run-length words of the Schmitt bits (level +- hyst), decim must be 0 */
+#define FPGA_DECIM_DUAL     BIT(6)    /* image version >= 8: a = one channel, b = the other, each at 125 MSa/s (ring bytes alternate); decim n = 2^n clocks per window */
+#define FPGA_DECIM_TSEL_B   BIT(7)    /* dual: trigger on the channel of ring slice b (odd bytes) */
 #define FPGA_DECIM_MINMAX   BIT(4)    /* ring holds (min, max) per window of 2^n clocks instead of subsampled A */
 #define FPGA_REG_POSTDLY    0x1C18u   /* samples captured after the trigger, 2 bytes LE from image version 5 (1 before) */
 #define FPGA_REG_PRE        0x1C1Au   /* ring bytes written before a trigger counts, 2 bytes LE [12:0], bit 15 enables; 0 = whole ring (image version >= 6) */
@@ -26,7 +28,7 @@
 #define FPGA_REG_AWG_FREQ   0x1E24u   /* 4 bytes LE, f = word * 125 MHz / 2^32 */
 #define FPGA_REG_AWG_TAB    0x2000u   /* write-only table, image version >= 7: sample i = 12-bit DAC code, low byte at +2i, bits [11:8] at +2i+1 */
 #define FPGA_AWG_PTS        512u      /* table length = one period */
-#define FPGA_REG_VER        0x1F08u   /* image version byte: 2 = MINMAX decimation, 3 = no on-chip interleave cal, config regs write-only, 4 = digital mode, 5 = ring 6144 B, 13-bit wp_trig / post, 6 = pre-trigger fill register, 7 = AWG plays an MCU-written 512 x 12 table */
+#define FPGA_REG_VER        0x1F08u   /* image version byte: 2 = MINMAX decimation, 3 = no on-chip interleave cal, config regs write-only, 4 = digital mode, 5 = ring 6144 B, 13-bit wp_trig / post, 6 = pre-trigger fill register, 7 = AWG plays an MCU-written 512 x 12 table, 8 = dual-channel capture */
 #define FPGA_REG_PWM1       0x1D10u   /* CH1 offset PWM word, 2 bytes LE, pad 3; CH2 at +2, pad 2 */
 #define FPGA_REG_FAST       0x1D20u   /* bit0 FAST CH1, bit1 FAST CH2, bit2 drive the CH2 offset pad (EFB image) */
 #define FPGA_FAST_CH1       BIT(0)
@@ -66,6 +68,8 @@ struct fpga_trigger {
 	uint16_t auto_ms; /* capture(): no freeze after this long -> write FPGA_REG_FORCE (AUTO sweep); 0 = wait for an edge */
 	bool    force;   /* trigger without an edge once the ring has filled (EFB image only) */
 	bool    minmax;  /* decim >= 1: (min, max) pairs; needs fpga_has_minmax() */
+	bool    dual;    /* both ADC halves are separate channels (no FAST); needs fpga_has_dual() */
+	bool    tsel_b;  /* dual: trigger on slice b (odd ring bytes) */
 	bool    digital; /* run-length words (a2k/dsp/dig_decode.h), post = bytes after the trigger word's first, even; needs fpga_has_digital() */
 };
 
@@ -79,6 +83,8 @@ bool             fpga_has_minmax(void);
 bool             fpga_has_digital(void);
 /* Loaded image implements FPGA_REG_PRE (version >= 6). */
 bool             fpga_has_pre(void);
+/* Loaded image implements FPGA_DECIM_DUAL (version >= 8). */
+bool             fpga_has_dual(void);
 bool             fpga_has_awg_table(void);
 /* Write FPGA_REG_PRE from t->pre (no-op before version 6). */
 int              fpga_write_pre(const struct fpga_trigger *t);
@@ -93,7 +99,8 @@ bool             fpga_digital_wanted(void);
 /* FPGA_REG_DECIM byte for *t. */
 static inline uint8_t fpga_decim_byte(const struct fpga_trigger *t)
 {
-	return t->digital ? FPGA_DECIM_DIGITAL : t->decim | (t->minmax ? FPGA_DECIM_MINMAX : 0);
+	return (t->dual ? FPGA_DECIM_DUAL | (t->tsel_b ? FPGA_DECIM_TSEL_B : 0) : 0) |
+	       (t->digital ? FPGA_DECIM_DIGITAL : t->decim | (t->minmax ? FPGA_DECIM_MINMAX : 0));
 }
 int              fpga_read(uint16_t addr, uint8_t *buf, size_t n);
 int              fpga_write(uint16_t addr, const uint8_t *buf, size_t n);

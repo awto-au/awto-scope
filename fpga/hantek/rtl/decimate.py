@@ -3,6 +3,9 @@
 
 - `log2` = n, `minmax` = mode. Output is one (out_a, out_b) pair per `out_stb`.
 - n = 0: pairs pass through (250 MSa/s), either mode.
+- `dual` (both channels on, awto-2000#338): a = CH1 and b = CH2 sampled together, each at 125 MSa/s. n = 0 passes the pair.
+  SAMPLE: the pair of the first clock of every 2^n-clock window. MINMAX: per window two pairs, (min a, min b) then
+  (max a, max b), min / max per channel over 2^n samples.
 - SAMPLE (minmax = 0): slice A of the first clock of every 2^(n-1)-clock window; two kept samples per pair.
 - MINMAX (minmax = 1): per window of 2^n clocks (2^(n+1) samples) one pair (min, max) over both slices.
   Same time per pair as SAMPLE at the same n. The CPU orders each pair along the waveform.
@@ -30,21 +33,23 @@ class Decimate(Elaboratable):
         self.a = Signal(sw); self.b = Signal(sw); self.stb = Signal(init=1)
         self.log2 = Signal(4)
         self.minmax = Signal()
+        self.dual = Signal()
         self.out_a = Signal(sw); self.out_b = Signal(sw); self.out_stb = Signal()
+        self.out_sec = Signal()   # dual MINMAX: this output is the (max, max) entry
 
     def elaborate(self, platform):
         m = Module()
         sw = self.sw
         # clocks per window - 1; registered: log2 / minmax change only on a config write
         mask = Signal(self.CW)
-        mm = Signal(); bypass = Signal(); mask0 = Signal()
+        mm = Signal(); bypass = Signal(); mask0 = Signal(); dl = Signal()
         with m.Switch(self.log2):
             for n in range(1, self.MAX_LOG2 + 1):
                 with m.Case(n):
-                    m.d.sync += mask.eq(Mux(self.minmax, (1 << n) - 1, (1 << (n - 1)) - 1))
+                    m.d.sync += mask.eq(Mux(self.minmax | self.dual, (1 << n) - 1, (1 << (n - 1)) - 1))
             with m.Default():
                 m.d.sync += mask.eq(0)
-        m.d.sync += [mm.eq(self.minmax), bypass.eq(self.log2 == 0), mask0.eq(mask == 0)]
+        m.d.sync += [mm.eq(self.minmax), dl.eq(self.dual), bypass.eq(self.log2 == 0), mask0.eq(mask == 0)]
 
         # stage 0: window counter. `keep` = this clock opens a window (registered).
         cnt = Signal(self.CW); keep = Signal(init=1)
@@ -65,8 +70,10 @@ class Decimate(Elaboratable):
         # stage 2: sort the pair (MINMAX), or pass a / a (SAMPLE), or a / b (bypass)
         lo1 = Signal(sw, reset_less=True); hi1 = Signal(sw, reset_less=True); f1 = Signal(); v1 = Signal()
         sel_lo = Signal(); sel_hi = Signal()
-        m.d.comb += [sel_lo.eq(mm & ~bypass & gt1), sel_hi.eq(bypass | (mm & ~gt1))]
-        m.d.sync += [lo1.eq(Mux(sel_lo, b1, a1)), hi1.eq(Mux(sel_hi, b1, a1)), f1.eq(f1a), v1.eq(v1a)]
+        # dual: SAMPLE keeps (a, b); MINMAX lane A takes a only (lane B below takes b)
+        m.d.comb += [sel_lo.eq(mm & ~bypass & ~dl & gt1), sel_hi.eq(bypass | (dl & ~mm) | (mm & ~dl & ~gt1))]
+        lbx = Signal(sw, reset_less=True)
+        m.d.sync += [lo1.eq(Mux(sel_lo, b1, a1)), hi1.eq(Mux(sel_hi, b1, a1)), f1.eq(f1a), v1.eq(v1a), lbx.eq(b1)]
 
         # stage 3: accumulate into mn / mx (the output registers). The compares have no feedback path:
         # stage 2 holds x[k] while mn / mx hold the result through x[k-2], so
@@ -83,6 +90,8 @@ class Decimate(Elaboratable):
         m.d.comb += new.eq(v2 & f2)
         with m.If(bypass):
             m.d.comb += [take_mn.eq(v2), take_mx.eq(v2)]
+        with m.Elif(dl & ~mm):
+            m.d.comb += [take_mn.eq(new), take_mx.eq(new)]
         with m.Elif(mm):
             m.d.comb += [take_mn.eq(v2 & (f2 | (lt_b & (fp2 | lt_a)))),
                          take_mx.eq(v2 & (f2 | (gt_b & (fp2 | gt_a))))]
@@ -92,8 +101,8 @@ class Decimate(Elaboratable):
             m.d.sync += mn.eq(lo2)
         with m.If(take_mx):
             m.d.sync += mx.eq(hi2)
-        m.d.sync += emit_s.eq(Mux(bypass, v2, new & half & ~mm))
-        with m.If(bypass | mm):
+        m.d.sync += emit_s.eq(Mux(bypass, v2, new & (half | dl) & ~mm))
+        with m.If(bypass | mm | dl):
             m.d.sync += half.eq(0)
         with m.Elif(new):
             m.d.sync += half.eq(~half)
@@ -101,16 +110,42 @@ class Decimate(Elaboratable):
             m.d.sync += started.eq(0)
         with m.Elif(new):
             m.d.sync += started.eq(1)
-        m.d.comb += [self.out_a.eq(mn), self.out_b.eq(mx),
-                     self.out_stb.eq(Mux(bypass | ~mm, emit_s, new & started))]
+
+        # dual MINMAX lane B: the same accumulate on b (lo = hi = b), same flags / strobes as lane A
+        lb2 = Signal(sw, reset_less=True); mnb = Signal(sw, reset_less=True); mxb = Signal(sw, reset_less=True)
+        lt_a2 = Signal(reset_less=True); lt_b2 = Signal(reset_less=True); gt_a2 = Signal(reset_less=True); gt_b2 = Signal(reset_less=True)
+        m.d.sync += [lb2.eq(lbx), lt_a2.eq(lbx < mnb), lt_b2.eq(lbx < lb2), gt_a2.eq(lbx > mxb), gt_b2.eq(lbx > lb2)]
+        with m.If(v2 & (f2 | (lt_b2 & (fp2 | lt_a2)))):
+            m.d.sync += mnb.eq(lb2)
+        with m.If(v2 & (f2 | (gt_b2 & (fp2 | gt_a2)))):
+            m.d.sync += mxb.eq(lb2)
+
+        # output registers. dual MINMAX: entry 1 = (min a, min b) at the window event, entry 2 = (max a, max b) one clock later
+        ev = Signal(); ev2 = Signal(); hx = Signal(sw, reset_less=True); hxb = Signal(sw, reset_less=True)
+        oa = Signal(sw, reset_less=True); ob = Signal(sw, reset_less=True); ost = Signal(); osec = Signal()
+        m.d.comb += ev.eq(mm & dl & ~bypass & new & started)
+        m.d.sync += [ev2.eq(ev), hx.eq(mx), hxb.eq(mxb),
+                     oa.eq(Mux(ev2, hx, mn)),
+                     ob.eq(Mux(ev2, hxb, Mux(dl & mm, mnb, mx))),
+                     ost.eq(Mux(bypass | ~mm, emit_s, new & started) | ev2), osec.eq(ev2)]
+        m.d.comb += [self.out_a.eq(oa), self.out_b.eq(ob), self.out_stb.eq(ost), self.out_sec.eq(osec)]
         return m
 
 
-def model(clocks, n, minmax, phase):
+def model(clocks, n, minmax, phase, dual=False):
     """Expected (a, b) pairs for a stream of (a, b) clocks; windows start at clock `phase`."""
     if n == 0:
         return list(clocks)
     out = []
+    if dual:
+        w = 1 << n
+        for s in range(phase, len(clocks) - w + 1, w):
+            win = clocks[s:s + w]
+            if minmax:
+                out += [(min(c[0] for c in win), min(c[1] for c in win)), (max(c[0] for c in win), max(c[1] for c in win))]
+            else:
+                out.append(win[0])
+        return out
     if minmax:
         w = 1 << n
         for s in range(phase, len(clocks) - w + 1, w):
@@ -132,7 +167,8 @@ def simulate():
     dut = Decimate()
     res = {}
     rnd = random.Random(316)
-    cases = [(0, 0), (0, 1), (1, 0), (2, 0), (4, 0), (1, 1), (2, 1), (3, 1), (5, 1)]
+    cases = [(0, 0, 0), (0, 1, 0), (1, 0, 0), (2, 0, 0), (4, 0, 0), (1, 1, 0), (2, 1, 0), (3, 1, 0), (5, 1, 0),
+             (0, 0, 1), (1, 0, 1), (3, 0, 1), (1, 1, 1), (2, 1, 1), (3, 1, 1), (5, 1, 1)]
 
     def stream(k, n):
         # noise 100..110 plus one single-sample spike per ~2 windows, on either slice
@@ -144,11 +180,11 @@ def simulate():
         return s
 
     async def tb(ctx):
-        for n, mmode in cases:
-            ctx.set(dut.log2, 0); ctx.set(dut.minmax, 0)
+        for n, mmode, dl in cases:
+            ctx.set(dut.log2, 0); ctx.set(dut.minmax, 0); ctx.set(dut.dual, 0)
             for _ in range(4):
                 await ctx.tick()
-            ctx.set(dut.log2, n); ctx.set(dut.minmax, mmode)
+            ctx.set(dut.log2, n); ctx.set(dut.minmax, mmode); ctx.set(dut.dual, dl)
             for _ in range(4):
                 await ctx.tick()
             data = stream(24 * (1 << max(n, 1)) + 40, n)
@@ -158,24 +194,24 @@ def simulate():
                 await ctx.tick()
                 if ctx.get(dut.out_stb):
                     got.append((ctx.get(dut.out_a), ctx.get(dut.out_b)))
-            res[(n, mmode)] = (data, got)
+            res[(n, mmode, dl)] = (data, got)
 
     s = Simulator(dut); s.add_clock(8e-9); s.add_testbench(tb); s.run()
 
     out("═" * 70); out(" DECIMATE (2-wide, SAMPLE + MINMAX) — self-check"); out("═" * 70)
     allok = True
-    for (n, mmode), (data, got) in res.items():
-        w = (1 << n) if mmode else (1 << max(n - 1, 0))
-        period = 1 if n == 0 else (w if mmode else 2 * w)
+    for (n, mmode, dl), (data, got) in res.items():
+        w = (1 << n) if (mmode or dl) else (1 << max(n - 1, 0))
+        period = 1 if n == 0 else (w if (mmode or dl) else 2 * w)
         ok, found = False, None
         if n == 0:
             core = got[6:]
             ok = len(core) > 20 and any(model(data, 0, 0, 0)[k:k + len(core)] == core for k in range(0, 12))
             found = "pass"
         else:
-            core = got[3:-1]
+            core = got[7:-2] if (dl and mmode) else got[4:-2]
             for ph in range(period):
-                exp = model(data, n, mmode, ph)
+                exp = model(data, n, mmode, ph, bool(dl))
                 for lag in range(0, 8):
                     if len(core) > 4 and exp[lag:lag + len(core)] == core:
                         ok, found = True, f"phase {ph}"
@@ -183,7 +219,7 @@ def simulate():
                 if ok:
                     break
         allok &= ok
-        out(f"  n={n} {'MINMAX' if mmode else 'SAMPLE'}: {len(got)} outputs, {found}  {'PASS' if ok else 'FAIL'}")
+        out(f"  n={n} {'dual ' if dl else ''}{'MINMAX' if mmode else 'SAMPLE'}: {len(got)} outputs, {found}  {'PASS' if ok else 'FAIL'}")
     out(""); out(f"OVERALL: {'PASS' if allok else 'FAIL'}")
     os.makedirs(os.path.dirname(LOG), exist_ok=True)
     with open(LOG, "w") as fh: fh.write("\n".join(lines) + "\n")
