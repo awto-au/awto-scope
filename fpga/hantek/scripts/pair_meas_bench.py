@@ -46,7 +46,9 @@ def scpi(*cmds):
 def block(cmd, want):
     """Send cmd, return the IEEE 488.2 block payload (None if short)."""
     import serial
-    with serial.Serial("/dev/ttyACM1", timeout=0.2) as ser:
+    sys.path.insert(0, str(SCPI.parent))
+    import scpi_cdc   # port by USB id; ttyACM numbers reorder on a hub cycle
+    with serial.Serial(scpi_cdc.scpi_port(), timeout=0.2) as ser:
         ser.reset_input_buffer()
         ser.write(cmd.encode() + b"\n")
         buf, t0 = b"", time.monotonic()

@@ -62,7 +62,9 @@ def shell(*cmds):
 def frame_codes():
     """All 256 bytes of :WAV:DATA? (wav_dump.py prints only the first 96)."""
     import serial
-    with serial.Serial("/dev/ttyACM1", timeout=0.2) as ser:
+    sys.path.insert(0, str(SCR))
+    import scpi_cdc   # port by USB id; ttyACM numbers reorder on a hub cycle
+    with serial.Serial(scpi_cdc.scpi_port(), timeout=0.2) as ser:
         ser.reset_input_buffer()
         ser.write(b":WAV:SOUR CHAN1\n:WAV:DATA?\n")
         buf, t0 = b"", time.monotonic()

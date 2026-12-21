@@ -3,6 +3,7 @@
 
 - Target: LCMXO2-1200HC-4TG100C (the 2D82's part, IDCODE 0x012BA043).
 - Fabric clock constraint 125 MHz = ADC encode clock (#227).
+- Design: the shipped image, aw2_gateware.emit_byte() (byte frontend, RING_DEPTH, ram_pmi).
 - Flow: Amaranth -> Verilog (tmp) -> yosys synth_lattice -family xo2 -> nextpnr-machxo2.
 - I/O unconstrained (no LPF yet): numbers are fabric use + an Fmax estimate, not a board fit.
 - Tools: `yosys`, `yowasp-nextpnr-machxo2` (pip) or `nextpnr-machxo2` on PATH.
@@ -88,13 +89,17 @@ def run(name, argv, out_path, fatal=True):
 
 
 def emit_verilog() -> Path:
+    """The shipped image: aw2_gateware.emit_byte() (byte frontend, RING_DEPTH, ram_pmi), same as the Diamond build."""
     sys.path.insert(0, str(RTL))
-    from amaranth.back import verilog
-    from aw2_gateware import Aw2Gateware
-    dut = Aw2Gateware(depth=256)
-    v = verilog.convert(dut, name=TOP, ports=dut.ports())
+    from aw2_gateware import emit_byte
     path = WORK / f"{TOP}.v"
-    path.write_text(v)
+    emit_byte(str(path))
+    # yosys has no Lattice PMI: read the behavioural model the simulation uses (infers the same EBR)
+    models = (REPO / "fpga/hantek/diamond/aw2/sim/models.v").read_text()
+    m = re.search(r"module pmi_ram_dp\b.*?endmodule\n", models, re.S)
+    # the model reads its init file even for "none" (the simulator ignores that); yosys does not
+    (WORK / "pmi_ram_dp.v").write_text(m.group(0).replace(
+        "initial $readmemh(pmi_init_file, mem);", 'initial if (pmi_init_file != "none") $readmemh(pmi_init_file, mem);'))
     return path
 
 
@@ -127,7 +132,7 @@ def main():
     log(f"  emitted {vfile.relative_to(REPO)}")
 
     jfile = WORK / f"{TOP}.json"
-    ys = run("yosys", ["yosys", "-p", f"read_verilog {vfile}; synth_lattice -family xo2 "
+    ys = run("yosys", ["yosys", "-p", f"read_verilog -defer {WORK / 'pmi_ram_dp.v'}; read_verilog {vfile}; synth_lattice -family xo2 "
                        f"-top {TOP} -json {jfile}; stat"], WORK / "yosys.log")
     cells = {m.group(2): int(m.group(1))
              for m in re.finditer(r"^\s+(\d+)\s+(?:[\d.]+\s+)?(\S+)\s*$", ys.split("Printing statistics")[-1], re.M)}
