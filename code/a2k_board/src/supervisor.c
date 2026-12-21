@@ -230,7 +230,6 @@ void supervisor_run(void)
 #endif
         power_poll();
 #if defined(CONFIG_AW2_LCD)
-        a2k_lvgl_tick(10);
         a2k_lvgl_run();
         lcd_dma_recover();
         a2k_screen_render();

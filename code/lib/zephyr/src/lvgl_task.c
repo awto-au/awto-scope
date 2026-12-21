@@ -45,18 +45,10 @@ void a2k_lvgl_task_init(void)
 		LOG_ERR("lvgl: no display — check DTS chosen zephyr,display");
 		return;
 	}
+	lv_tick_set_cb(k_uptime_get_32);   /* LVGL time = wall time, not loop passes */
 	LOG_INF("lvgl: display ready, %dx%d",
 		lv_display_get_horizontal_resolution(disp),
 		lv_display_get_vertical_resolution(disp));
-#endif
-}
-
-void a2k_lvgl_tick(uint32_t ms)
-{
-#ifdef CONFIG_LVGL
-	lv_tick_inc(ms);
-#else
-	ARG_UNUSED(ms);
 #endif
 }
 
