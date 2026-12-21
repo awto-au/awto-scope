@@ -6,6 +6,12 @@
 - Numbers: Diamond Map/PAR reports and yosys `synth_lattice -family xo2 -noflatten` per module (LUT4eq = LUT4 + 2 x CCU2D carry cell). Measured 2026-12-21, par cost 1, no bitstream.
 - yosys vs Diamond totals agree within 1 % for aw2; per-block yosys numbers are estimates (flat Diamond result differs by the cross-block packing).
 
+## Design rules (standard image)
+
+- **No gain scaling and no resolution reduction in the FPGA AWG path.** The MCU computes every sample as a full 12-bit DAC code (amplitude and offset included); the FPGA only plays samples out. Decision: awto-au/awto-2000#331 (Dan, 2026-12-21).
+- Any design that scales gain or drops resolution in the FPGA is rejected: abort it and delete its branch. (The 5-bit gain branch `cal-332-amp5` was deleted for this reason.)
+- Anything the MCU can do goes in the MCU; the FPGA keeps only what needs its pins or its speed (#328).
+
 ## 1. Tool settings (what we use, what a size sweep gives)
 
 Current: LSE (`-synthesis lse`, [build.tcl:8](https://github.com/awto-au/awto-scope/blob/65c674a6eec813e88a9f6b646e2b98b9e6c1bca9/fpga/hantek/diamond/aw2/build.tcl#L8)), strategy Strategy1 = Diamond defaults (optimization goal Timing, `-frequency` 200, resource sharing on, carry chains on, remove duplicate regs on, FSM encoding Auto, RAM/mux style Auto, MAP pack 0/blank), PAR `parPathBased=On`, cost table 1 (override `--par-cost`). Constraints: LPF from [aw2_pins.py:1](https://github.com/awto-au/awto-scope/blob/65c674a6eec813e88a9f6b646e2b98b9e6c1bca9/fpga/hantek/diamond/aw2/aw2_pins.py#L1) (clkos 125 MHz, clkos2 62.5 MHz).
