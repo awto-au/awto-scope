@@ -47,15 +47,15 @@ scpi_result_t scpi_dmm_func_q(scpi_t *ctx)
 	return SCPI_RES_OK;
 }
 
-/* *OPC?: 1 once everything has settled: a DMM function switch (guard, sequence, readings agree) and
- * the scope's pending change (awto-2000#303). -200 on expiry of either. */
+/* *OPC?: "1" once the DMM switch and the scope's pending change have settled (awto-2000#303).
+ * IEEE 488.2: the reply is always "1"; a hang-guard expiry goes to the error queue as -200 (#337). */
 scpi_result_t scpi_opc_q(scpi_t *ctx)
 {
 	if (dmm_switch_wait() || scope_acq_settle_wait()) {
 		SCPI_ErrorPush(ctx, SCPI_ERROR_EXECUTION_ERROR);
-		/* libscpi omits the reply terminator when an error is set, so the host waits out its own timeout (#337) */
+		/* libscpi omits the reply terminator when an error is set (#337) */
 		ctx->first_output = FALSE;
-		SCPI_ResultInt32(ctx, 0);
+		SCPI_ResultInt32(ctx, 1);
 		return SCPI_RES_OK;
 	}
 	return SCPI_CoreOpcQ(ctx);

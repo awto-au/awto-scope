@@ -35,6 +35,7 @@ The aw2 firmware speaks SCPI text. The commands are IEEE 488.2 common commands p
 | `*RST` | Default scope setup (both channels 1 V/div DC, trigger code 128, rising, Auto sweep, 1 µs/div, position 0, Y-T), acquisition running. |
 | `*TST?` | `0` if an FPGA design answered (aw2 gateware or the stock V07 ident read), else `1` |
 | `*CLS` `*ESE[?]` `*ESR?` `*OPC[?]` `*SRE[?]` `*STB?` `*WAI` | IEEE 488.2 (library) |
+| `*OPC?` | Blocks until the DMM function switch and the scope's pending change have settled, then `1` (IEEE 488.2: always `1`). If the internal hang guard expires, it still replies `1` and pushes -200 to the error queue; check `SYSTem:ERRor?`. |
 | `SYSTem:ERRor[:NEXT]?` `SYSTem:ERRor:COUNt?` `SYSTem:VERSion?` | SCPI-99 (library) |
 | `SYSTem:DFU` | Hand over to the stock bootloader's USB DFU (0483:df11); no reply. Same as the serial shell's `dfu`. Error -200 if the bootloader image is not a known one. |
 | `STATus:QUEStionable[:EVENt]?` `:ENABle[?]` `STATus:PRESet` | SCPI-99 (library) |
