@@ -152,6 +152,62 @@ static int cmd_compact_test(const struct shell *sh, size_t argc, char **argv)
 	return rc;
 }
 
+/* Scratch tool (awto-2000#371): raw UFM erase / page program for a stock UFM image swap. Not for main. */
+static int cmd_raw_erase(const struct shell *sh, size_t argc, char **argv)
+{
+	int rc;
+
+	if (!yes(sh, argc, argv)) {
+		return -EPERM;
+	}
+	k_mutex_lock(&ufm_lock, K_FOREVER);
+	rc = ufm_begin();
+	rc = rc ?: ufm_erase_locked();
+	ufm_end();
+	k_mutex_unlock(&ufm_lock);
+	shell_print(sh, "ufm raw-erase: rc=%d", rc);
+	return rc;
+}
+
+/* raw-wr <first page dec> <hex of 1..4 pages> --yes */
+static int cmd_raw_wr(const struct shell *sh, size_t argc, char **argv)
+{
+	uint32_t p;
+	uint8_t buf[4 * UFM_PAGE_BYTES], got[UFM_PAGE_BYTES];
+	size_t hl, n;
+	int rc = 0;
+
+	if (!yes(sh, argc, argv)) {
+		return -EPERM;
+	}
+	hl = strlen(argv[2]);
+	if (argc < 4 || !a2k_parse_num(argv[1], UFM_PAGES, &p) || hl == 0 || hl % 32 || hl > 128) {
+		shell_error(sh, "raw-wr <page dec> <32..128 hex chars> --yes");
+		return -EINVAL;
+	}
+	n = hl / 32;
+	for (size_t i = 0; i < hl / 2; i++) {
+		char b[3] = { argv[2][2 * i], argv[2][2 * i + 1], 0 };
+
+		buf[i] = strtoul(b, NULL, 16);
+	}
+	k_mutex_lock(&ufm_lock, K_FOREVER);
+	rc = ufm_begin();
+	for (size_t i = 0; !rc && i < n; i++) {
+		rc = ufm_zero16(buf + i * UFM_PAGE_BYTES) ? 0 : ufm_prog_locked(p + i, buf + i * UFM_PAGE_BYTES);
+		if (!rc) {
+			rc = ufm_rd_locked(p + i, 1, got);
+			if (!rc && memcmp(got, buf + i * UFM_PAGE_BYTES, UFM_PAGE_BYTES)) {
+				rc = -EIO;
+			}
+		}
+	}
+	ufm_end();
+	k_mutex_unlock(&ufm_lock);
+	shell_print(sh, "ufm raw-wr %u +%u: rc=%d", p, (unsigned int)n, rc);
+	return rc;
+}
+
 SHELL_STATIC_SUBCMD_SET_CREATE(sub_ufm,
 	SHELL_CMD_ARG(read, NULL, "read <page hex> [n dec]: hex pages (read-only)", cmd_read, 2, 1),
 	SHELL_CMD(info, NULL, "scan the aw2 region (read-only)", cmd_info),
@@ -160,6 +216,8 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sub_ufm,
 		      cmd_save_test, 2, 0),
 	SHELL_CMD_ARG(compact-test, NULL, "compact-test --yes: ERASE whole UFM, rewrite test record",
 		      cmd_compact_test, 2, 0),
+	SHELL_CMD_ARG(raw-erase, NULL, "raw-erase --yes: erase whole UFM", cmd_raw_erase, 2, 0),
+	SHELL_CMD_ARG(raw-wr, NULL, "raw-wr <page dec> <hex> --yes", cmd_raw_wr, 4, 0),
 	SHELL_SUBCMD_SET_END);
 SHELL_CMD_REGISTER(ufm, &sub_ufm, "MachXO2 UFM storage (whole UFM)", NULL);
 
