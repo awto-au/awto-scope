@@ -1,11 +1,13 @@
 /* `td` shell: Test & Diag gateware (fpga/hantek/rtl/testdiag, docs/hantek/testdiag.md).
  * Load the image first: `fpga load` (build with -DAW2_FPGA_IMAGE_PATH=<td .bit>). Acquisition must be :STOPped.
+ * The FPGA only captures and plays samples; meter, waveform maths and checks run here.
  */
 #include <zephyr/kernel.h>
 
 #if defined(CONFIG_AW2_FPGA) && defined(CONFIG_SHELL)
 
 #include <errno.h>
+#include <math.h>
 #include <string.h>
 #include <zephyr/shell/shell.h>
 #include "a2k_board/fpga.h"
@@ -14,34 +16,36 @@
 #define TD_RD       0x1F00u   /* read window */
 #define TD_CTRL     0x1C80u
 #define TD_CAPCFG   0x1C81u
-#define TD_MGATE    0x1C84u
-#define TD_MTHR     0x1C88u
-#define TD_MSEL     0x1C8Au
-#define TD_SPI_CTRL 0x1A00u
-#define TD_SPI_CLR  0x1A01u
-#define TD_SPI_TXLN 0x1A02u
-#define TD_STREAM   0x1B00u
 #define TD_CAP_MEM  0x4000u
 #define TD_AWG_MEM  0x6000u
 #define TD_AWG_CTRL 0x1E20u
-#define TD_AWG_STRT 0x1E24u
+#define TD_AWG_DC   0x1E22u
+#define TD_AWG_LAST 0x1E24u
+#define TD_AWG_DIV  0x1E26u
 #define RD_STATUS   0x00u
 #define RD_WP       0x01u
-#define RD_IDENT    0x05u
-#define RD_SPI      0x09u
-#define RD_MGATE    0x10u
 #define CAP_WORDS   512u
-#define SYNC_BYTE   0xA5u
-#define SEED        0x5Au
+#define AWG_MAX     2048u
+#define AWG_CHUNK   128u      /* samples per write burst: the FPGA address auto-increments within a 256-byte page */
 #define ST_CAP_FULL BIT(1)
-#define ST_AWG_END  BIT(3)
-#define ST_MET_DONE BIT(5)
+#define CTRL_CAP_START BIT(0)
+#define CTRL_CAP_STOP  BIT(1)
+#define CTRL_AWG_START BIT(2)
+#define CTRL_AWG_STOP  BIT(3)
 
 static uint8_t s_buf[1024];
+static uint8_t s_awg_ctrl;    /* shadow of 0x1E20: bit0 dc_en, bit3 mute, bits5:4 pin 61 */
 
 static int wr8(uint16_t addr, uint8_t v)
 {
 	return fpga_write(addr, &v, 1);
+}
+
+static int wr16(uint16_t addr, uint16_t v)
+{
+	const uint8_t b[2] = { v & 0xFF, v >> 8 };
+
+	return fpga_write(addr, b, 2);
 }
 
 static int rd(uint16_t off, uint8_t *b, size_t n)
@@ -49,27 +53,23 @@ static int rd(uint16_t off, uint8_t *b, size_t n)
 	return fpga_read(TD_RD + off, b, n);
 }
 
-static uint8_t pat_val(unsigned int pat, uint8_t s)
+static uint32_t isqrt64(uint64_t x)
 {
-	return pat == 2 ? ((s & 1) ? 0xAA : 0x55) : s;
-}
+	uint64_t r = 0, bit = 1ULL << 62;
 
-static uint8_t pat_next(unsigned int pat, uint8_t s)
-{
-	return pat == 0 ? (uint8_t)((s << 1) | (((s >> 7) ^ (s >> 5) ^ (s >> 4) ^ (s >> 3)) & 1)) : s + 1;
-}
-
-/* frame of n bytes: n-2 pattern bytes, [seq][sync] */
-static void make_frame(uint8_t *b, unsigned int pat, size_t n, uint8_t seq)
-{
-	uint8_t s = SEED;
-
-	for (size_t i = 0; i + 2 < n; i++) {
-		b[i] = pat_val(pat, s);
-		s = pat_next(pat, s);
+	while (bit > x) {
+		bit >>= 2;
 	}
-	b[n - 2] = seq;
-	b[n - 1] = SYNC_BYTE;
+	while (bit) {
+		if (x >= r + bit) {
+			x -= r + bit;
+			r = (r >> 1) + bit;
+		} else {
+			r >>= 1;
+		}
+		bit >>= 2;
+	}
+	return (uint32_t)r;
 }
 
 static int cmd_ident(const struct shell *sh, size_t argc, char **argv)
@@ -86,96 +86,54 @@ static int cmd_ident(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
-/* td spi <wr|rd> <len> <frames> [pattern]: MCU -> FPGA checks frames in the FPGA, FPGA -> MCU checks here */
-static int cmd_spi(const struct shell *sh, size_t argc, char **argv)
+/* Per-channel statistics over raw codes: the MCU-side meter. */
+struct chan {
+	uint64_t sum, sumsq;
+	uint32_t n, cross, clip;
+	uint8_t min, max;
+	bool hi;     /* Schmitt state */
+};
+
+static void chan_init(struct chan *c)
 {
-	uint32_t len, n, pat = 0;
-	const bool write = !strcmp(argv[1], "wr");
-
-	if (!a2k_parse_num(argv[2], sizeof(s_buf), &len) || !a2k_parse_num(argv[3], 100000, &n) || len < 3 ||
-	    (argc > 4 && !a2k_parse_num(argv[4], 2, &pat))) {
-		return -EINVAL;
-	}
-	uint8_t cnt0[5], cnt1[5];
-	uint32_t bad_bytes = 0, bad_frames = 0;
-	int rc = wr8(TD_SPI_CTRL, pat);
-
-	rc = rc ?: wr8(TD_SPI_CLR, 1);
-	if (!write) {
-		const uint8_t tl[2] = { len & 0xFF, len >> 8 };
-
-		rc = rc ?: fpga_write(TD_SPI_TXLN, tl, 2);
-	}
-	rc = rc ?: rd(RD_SPI, cnt0, 5);
-	uint32_t t0 = k_cycle_get_32();
-
-	for (uint32_t f = 0; f < n && !rc; f++) {
-		if (write) {
-			make_frame(s_buf, pat, len, f);
-			rc = fpga_write(TD_STREAM, s_buf, len);
-		} else {
-			static uint8_t exp[sizeof(s_buf)];
-
-			rc = fpga_read(TD_STREAM, s_buf, len);
-			make_frame(exp, pat, len, f);
-			uint32_t bad = 0;
-
-			for (uint32_t i = 0; i < len && !rc; i++) {
-				bad += s_buf[i] != exp[i];
-			}
-			bad_bytes += bad;
-			bad_frames += bad != 0;
-		}
-	}
-	uint32_t us = k_cyc_to_us_floor32(k_cycle_get_32() - t0);
-
-	rc = rc ?: rd(RD_SPI, cnt1, 5);
-	uint64_t bytes = (uint64_t)len * n;
-
-	shell_print(sh, "td spi %s %u B x %u: %u us, %u kB/s payload (%u kbit/s), rc %d", argv[1], len, n, us,
-		    us ? (uint32_t)(bytes * 1000U / us) : 0, us ? (uint32_t)(bytes * 8000U / us) : 0, rc);
-	if (write) {
-		shell_print(sh, "  FPGA counters: frames %u err_data %u err_sync %u err_seq %u (8 bit, wrapping)",
-			    (uint8_t)(cnt1[0] - cnt0[0]), (uint8_t)(cnt1[1] - cnt0[1]),
-			    (uint8_t)(cnt1[2] - cnt0[2]), (uint8_t)(cnt1[3] - cnt0[3]));
-	} else {
-		shell_print(sh, "  MCU check: %u bad bytes in %u bad frames; FPGA tx frames %u",
-			    bad_bytes, bad_frames, (uint8_t)(cnt1[4] - cnt0[4]));
-	}
-	return rc;
+	memset(c, 0, sizeof(*c));
+	c->min = 255;
 }
 
-/* td cap [once|ring] [dump <words>]: start, wait, read all 512 words (4 x 18 bit), summarise */
-static int cmd_cap(const struct shell *sh, size_t argc, char **argv)
+static void chan_add(struct chan *c, uint8_t x, uint8_t lo, uint8_t hi)
 {
-	bool once = !(argc > 1 && !strcmp(argv[1], "ring"));
-	uint32_t dump = 0;
-	uint8_t st = 0;
-
-	if (argc > 3 && !a2k_parse_num(argv[3], CAP_WORDS, &dump)) {
-		return -EINVAL;
+	c->n++;
+	c->sum += x;
+	c->sumsq += (uint32_t)x * x;
+	c->min = MIN(c->min, x);
+	c->max = MAX(c->max, x);
+	c->clip += x == 0 || x == 255;
+	if (!c->hi && x >= hi) {
+		c->hi = true;
+		c->cross++;
+	} else if (c->hi && x <= lo) {
+		c->hi = false;
 	}
+}
+
+/* One raw capture (2048 samples, 16.4 us at 125 MHz), all 512 words read and fed to chan_add. */
+static int cap_run(const struct shell *sh, bool once, uint32_t dump, struct chan ch[2], uint32_t *ev, uint8_t *st_out,
+		   uint16_t *wp_out, uint8_t lo, uint8_t hi)
+{
+	uint8_t st = 0, wp[2];
 	int rc = wr8(TD_CAPCFG, once);
 
-	rc = rc ?: wr8(TD_CTRL, BIT(0));
-	if (rc) {
-		return rc;
-	}
+	rc = rc ?: wr8(TD_CTRL, CTRL_CAP_START);
 	/* 2048 clocks at 125 MHz = 16.4 us; the shell/SPI round trip is far longer: 5 ms is 1.25 x a slow poll */
-	for (int i = 0; i < 5 && !(st & ST_CAP_FULL); i++) {
+	for (int i = 0; i < 5 && !rc && !(st & ST_CAP_FULL); i++) {
 		k_msleep(1);
 		rc = rd(RD_STATUS, &st, 1);
 	}
-	rc = rc ?: wr8(TD_CTRL, BIT(1));
-	uint8_t wp[2];
-
+	rc = rc ?: wr8(TD_CTRL, CTRL_CAP_STOP);
 	rc = rc ?: rd(RD_WP, wp, 2);
-	if (rc) {
-		return rc;
-	}
-	uint32_t amin[2] = { 255, 255 }, amax[2] = { 0, 0 }, clip = 0, ev = 0, words = 0;
+	uint32_t words = 0;
 
-	for (unsigned int p = 0; p < CAP_WORDS * 16 / 256; p++) {
+	for (unsigned int p = 0; p < CAP_WORDS * 16 / 256 && !rc; p++) {
 		rc = fpga_read(TD_CAP_MEM + p * 256, s_buf, 256);
 		for (unsigned int w = 0; w < 16 && !rc; w++, words++) {
 			const uint8_t *b = &s_buf[w * 16];
@@ -187,165 +145,201 @@ static int cmd_cap(const struct shell *sh, size_t argc, char **argv)
 			}
 			for (unsigned int k = 0; k < 4; k++) {
 				lane[k] = k < 3 ? (v >> (18 * k)) & 0x3FFFF : (v >> 54) | ((uint32_t)b[8] << 10);
-				for (unsigned int c = 0; c < 2; c++) {
-					uint32_t x = (lane[k] >> (8 * c)) & 0xFF;
-
-					amin[c] = MIN(amin[c], x);
-					amax[c] = MAX(amax[c], x);
-				}
-				clip += (lane[k] >> 16) & 1;
-				ev += (lane[k] >> 17) & 1;
+				chan_add(&ch[0], lane[k] & 0xFF, lo, hi);
+				chan_add(&ch[1], (lane[k] >> 8) & 0xFF, lo, hi);
+				*ev += (lane[k] >> 17) & 1;
 			}
 			if (words < dump) {
 				shell_print(sh, "w%03u %05x %05x %05x %05x", words, lane[0], lane[1], lane[2], lane[3]);
 			}
 		}
 	}
-	shell_print(sh, "td cap %s: status 0x%02x wp %u words %u; A %u..%u B %u..%u clip %u ev %u rc %d",
-		    once ? "once" : "ring", st, wp[0] | (wp[1] << 8), words, amin[0], amax[0], amin[1], amax[1],
-		    clip, ev, rc);
+	*st_out = st;
+	*wp_out = wp[0] | (wp[1] << 8);
 	return rc;
 }
 
-static void put_entry(uint8_t *b, uint8_t op, uint16_t v, uint8_t n)
+/* td cap [once|ring] [dump <words>]: start, wait, read all 512 words (4 x 18 bit), summarise */
+static int cmd_cap(const struct shell *sh, size_t argc, char **argv)
 {
-	uint32_t e = (v & 0xFFF) | ((uint32_t)op << 12) | ((uint32_t)n << 14);
+	bool once = !(argc > 1 && !strcmp(argv[1], "ring"));
+	uint32_t dump = 0, ev = 0;
+	uint8_t st;
+	uint16_t wp;
+	struct chan ch[2];
 
-	b[0] = e;
-	b[1] = e >> 8;
-	b[2] = e >> 16;
-	b[3] = 0;
-}
-
-#define HOLD 0
-#define RAMP 1
-#define JUMP 2
-#define END  3
-#define FOREVER 0x800
-
-struct ent {
-	uint8_t op, n;
-	uint16_t v;
-};
-
-static const struct ent e_square[] = { { HOLD, 6, 0xC00 }, { HOLD, 6, 0x400 }, { JUMP, 0, FOREVER } };
-static const struct ent e_trap[] = { { HOLD, 5, 0x400 }, { RAMP, 6, 0xC00 }, { HOLD, 5, 0xC00 },
-				     { RAMP, 6, 0x400 }, { JUMP, 0, FOREVER } };
-/* 8 pulses of 4 + 4 ticks, a 512-tick gap, repeat */
-static const struct ent e_burst[] = { { HOLD, 2, 0xC00 }, { HOLD, 2, 0x400 }, { JUMP, 3, 0 },
-				      { HOLD, 9, 0x800 }, { JUMP, 0, FOREVER } };
-
-/* td awg <square|trap|burst|dc <hex12>|stop> */
-static int cmd_awg(const struct shell *sh, size_t argc, char **argv)
-{
-	const struct ent *e = NULL;
-	size_t n = 0;
-	uint32_t dc = 0;
-
-	if (!strcmp(argv[1], "square")) {
-		e = e_square; n = ARRAY_SIZE(e_square);
-	} else if (!strcmp(argv[1], "trap")) {
-		e = e_trap; n = ARRAY_SIZE(e_trap);
-	} else if (!strcmp(argv[1], "burst")) {
-		e = e_burst; n = ARRAY_SIZE(e_burst);
-	} else if (!strcmp(argv[1], "dc")) {
-		if (argc < 3 || !a2k_parse_hex(argv[2], 0xFFF, &dc)) {
-			return -EINVAL;
-		}
-	} else if (strcmp(argv[1], "stop")) {
+	if (argc > 3 && !a2k_parse_num(argv[3], CAP_WORDS, &dump)) {
 		return -EINVAL;
 	}
-	int rc = wr8(TD_CTRL, BIT(3));   /* awg stop */
+	chan_init(&ch[0]);
+	chan_init(&ch[1]);
+	int rc = cap_run(sh, once, dump, ch, &ev, &st, &wp, 0, 255);
 
-	if (n) {
-		uint8_t b[4];
-
-		for (size_t i = 0; i < n && !rc; i++) {
-			put_entry(b, e[i].op, e[i].v, e[i].n);
-			rc = fpga_write(TD_AWG_MEM + 4 * i, b, 4);
-		}
-		const uint8_t z[2] = { 0, 0 };
-
-		rc = rc ?: fpga_write(TD_AWG_STRT, z, 2);
-		rc = rc ?: wr8(TD_AWG_CTRL, 0);
-		rc = rc ?: wr8(TD_CTRL, BIT(2));
-	} else if (!strcmp(argv[1], "dc")) {
-		const uint8_t d[2] = { dc & 0xFF, dc >> 8 };
-
-		rc = rc ?: fpga_write(0x1E22, d, 2);
-		rc = rc ?: wr8(TD_AWG_CTRL, 1);
-	}
-	shell_print(sh, "td awg %s: %zu entries rc %d", argv[1], n, rc);
+	shell_print(sh, "td cap %s: status 0x%02x wp %u samples %u; A %u..%u B %u..%u clip %u/%u ev %u rc %d",
+		    once ? "once" : "ring", st, wp, ch[0].n, ch[0].min, ch[0].max, ch[1].min, ch[1].max,
+		    ch[0].clip, ch[1].clip, ev, rc);
 	return rc;
 }
 
-static uint32_t isqrt(uint32_t x)
+static void print_chan(const struct shell *sh, const char *name, const struct chan *c)
 {
-	uint32_t r = 0, bit = 1UL << 30;
+	if (!c->n) {
+		return;
+	}
+	const uint64_t n = c->n;
+	const uint32_t mean_m = (uint32_t)(c->sum * 1000U / n);                     /* codes x 1000 */
+	const uint32_t rms_c = isqrt64(c->sumsq * 10000U / n);                       /* codes x 100 */
+	const uint64_t var = (n * c->sumsq - c->sum * c->sum) * 10000U / (n * n);    /* codes^2 x 10000 */
+	const uint32_t ac_c = isqrt64(var);                                          /* codes x 100 */
 
-	while (bit > x) {
-		bit >>= 2;
-	}
-	while (bit) {
-		if (x >= r + bit) {
-			x -= r + bit;
-			r = (r >> 1) + bit;
-		} else {
-			r >>= 1;
-		}
-		bit >>= 2;
-	}
-	return r;
+	shell_print(sh, "  %s: mean %u.%03u rms %u.%02u ac-rms %u.%02u min %u max %u pk-pk %u cross %u clip %u", name,
+		    mean_m / 1000, mean_m % 1000, rms_c / 100, rms_c % 100, ac_c / 100, ac_c % 100, c->min, c->max,
+		    c->max - c->min, c->cross, c->clip);
 }
 
-/* td meter <a|b> <gate bus clocks, < 65536> [lo hi]: sum, sum of squares, min, max, crossings */
+/* td meter [captures 1..32] [lo hi]: raw captures, mean / RMS / min / max / rising Schmitt crossings per channel (codes) */
 static int cmd_meter(const struct shell *sh, size_t argc, char **argv)
 {
-	uint32_t gate, lo = 100, hi = 160;
+	uint32_t caps = 1, lo = 112, hi = 144;
 
-	if (!a2k_parse_num(argv[2], 65535, &gate) || (argc > 3 && !a2k_parse_num(argv[3], 255, &lo)) ||
-	    (argc > 4 && !a2k_parse_num(argv[4], 255, &hi))) {
+	if ((argc > 1 && (!a2k_parse_num(argv[1], 32, &caps) || caps < 1)) ||
+	    (argc > 2 && !a2k_parse_num(argv[2], 255, &lo)) || (argc > 3 && !a2k_parse_num(argv[3], 255, &hi))) {
 		return -EINVAL;
 	}
-	const uint8_t g[2] = { gate & 0xFF, gate >> 8 }, thr[2] = { lo, hi };
-	int rc = wr8(TD_MSEL, !strcmp(argv[1], "b"));
+	struct chan ch[2];
+	uint32_t ev = 0;
+	uint8_t st;
+	uint16_t wp;
+	int rc = 0;
 
-	rc = rc ?: fpga_write(TD_MGATE, g, 2);
-	rc = rc ?: fpga_write(TD_MTHR, thr, 2);
-	rc = rc ?: wr8(TD_CTRL, BIT(4));
-	uint8_t st = 0;
-
-	/* gate <= 65535 bus clocks = 1.05 ms; 1.25 x = 2 ms, poll every 1 ms */
-	for (int i = 0; i < 3 && !rc && !(st & ST_MET_DONE); i++) {
-		k_msleep(1);
-		rc = rd(RD_STATUS, &st, 1);
+	chan_init(&ch[0]);
+	chan_init(&ch[1]);
+	for (uint32_t i = 0; i < caps && !rc; i++) {
+		rc = cap_run(sh, true, 0, ch, &ev, &st, &wp, lo, hi);
 	}
-	uint8_t r[17];
+	shell_print(sh, "td meter: %u capture(s), %u samples per channel, Schmitt %u/%u, rc %d", caps, ch[0].n, lo, hi, rc);
+	print_chan(sh, "A", &ch[0]);
+	print_chan(sh, "B", &ch[1]);
+	return rc;
+}
 
-	rc = rc ?: rd(RD_MGATE, r, sizeof(r));
-	if (rc || !(st & ST_MET_DONE)) {
-		shell_error(sh, "td meter: not done (status 0x%02x rc %d)", st, rc);
-		return rc ? rc : -ETIMEDOUT;
-	}
-	uint32_t cnt = r[0] | (r[1] << 8), sum = r[4] | (r[5] << 8) | (r[6] << 16);
-	uint32_t sq = r[8] | (r[9] << 8) | (r[10] << 16) | ((uint32_t)r[11] << 24);
+/* Sample generators: value 0..4095 around the 0x800 midpoint, amplitude amp (codes, peak). */
+static uint16_t shape_val(char kind, uint32_t i, uint32_t n, int32_t amp)
+{
+	int32_t v;
 
-	shell_print(sh, "td meter %s: n %u sum %u sumsq %u min %u max %u cross %u", argv[1], cnt, sum, sq, r[0xD],
-		    r[0xE], r[0xF] | (r[0x10] << 8));
-	if (cnt) {
-		shell_print(sh, "  mean %u.%03u rms %u (codes)", sum / cnt, (sum % cnt) * 1000 / cnt,
-			    isqrt(sq / cnt));
+	switch (kind) {
+	case 's':
+		v = (int32_t)lroundf((float)amp * sinf(6.2831853f * (float)i / (float)n));
+		break;
+	case 'q':
+		v = i < n / 2 ? amp : -amp;
+		break;
+	case 't': {
+		const int32_t h = (int32_t)(n / 2) ? (int32_t)(n / 2) : 1;
+		const int32_t k = i < n / 2 ? (int32_t)i : (int32_t)(n - i);
+
+		v = -amp + (int32_t)((int64_t)2 * amp * k / h);
+		break;
 	}
-	return 0;
+	default:   /* ramp */
+		v = -amp + (int32_t)((int64_t)2 * amp * i / (n > 1 ? n - 1 : 1));
+		break;
+	}
+	v += 0x800;
+	return CLAMP(v, 0, 4095);
+}
+
+/* Write n samples (from gen or list) in 256-byte bursts, set length and divider, start. */
+static int awg_play(const struct shell *sh, uint32_t n, uint32_t div, char kind, int32_t amp, const uint16_t *list)
+{
+	int rc = wr8(TD_CTRL, CTRL_AWG_STOP);
+
+	for (uint32_t base = 0; base < n && !rc; base += AWG_CHUNK) {
+		const uint32_t m = MIN(AWG_CHUNK, n - base);
+
+		for (uint32_t i = 0; i < m; i++) {
+			const uint16_t v = list ? list[base + i] : shape_val(kind, base + i, n, amp);
+
+			s_buf[2 * i] = v & 0xFF;
+			s_buf[2 * i + 1] = v >> 8;
+		}
+		rc = fpga_write(TD_AWG_MEM + 2 * base, s_buf, 2 * m);
+	}
+	s_awg_ctrl &= ~BIT(0);
+	rc = rc ?: wr16(TD_AWG_LAST, n - 1);
+	rc = rc ?: wr16(TD_AWG_DIV, div - 1);   /* register = period - 1 */
+	rc = rc ?: wr8(TD_AWG_CTRL, s_awg_ctrl);
+	rc = rc ?: wr8(TD_CTRL, CTRL_AWG_START);
+	if (!rc) {
+		/* sample period = div bus clocks (62.5 MHz) */
+		shell_print(sh, "td awg: %u samples, div %u: %u S/s, loop %u Hz", n, div, 62500000U / div,
+			    62500000U / div / n);
+	}
+	return rc;
+}
+
+/* td awg <sine|square|tri|ramp> [len 2..2048] [div 2..65536] [amp 0..2047] | list <div> <v0> [v1..] | dc <hex12> | mute <0|1> | p61 <0..3> | stop */
+static int cmd_awg(const struct shell *sh, size_t argc, char **argv)
+{
+	const char *c = argv[1];
+	uint32_t len = 256, div = 62, amp = 2047, v;
+	int rc;
+
+	if (!strcmp(c, "stop")) {
+		rc = wr8(TD_CTRL, CTRL_AWG_STOP);
+	} else if (!strcmp(c, "dc")) {
+		if (argc < 3 || !a2k_parse_hex(argv[2], 0xFFF, &v)) {
+			return -EINVAL;
+		}
+		rc = wr8(TD_CTRL, CTRL_AWG_STOP);
+		rc = rc ?: wr16(TD_AWG_DC, v);
+		s_awg_ctrl |= BIT(0);
+		rc = rc ?: wr8(TD_AWG_CTRL, s_awg_ctrl);
+	} else if (!strcmp(c, "mute") || !strcmp(c, "p61")) {
+		const bool mute = c[0] == 'm';
+
+		if (argc < 3 || !a2k_parse_num(argv[2], mute ? 1 : 3, &v)) {
+			return -EINVAL;
+		}
+		s_awg_ctrl = mute ? (s_awg_ctrl & ~BIT(3)) | (v << 3) : (s_awg_ctrl & ~(3U << 4)) | (v << 4);
+		rc = wr8(TD_AWG_CTRL, s_awg_ctrl);
+	} else if (!strcmp(c, "list")) {
+		static uint16_t vals[8];
+
+		if (argc < 4 || argc - 3 > ARRAY_SIZE(vals) || !a2k_parse_num(argv[2], 65536, &div) || div < 2) {
+			return -EINVAL;
+		}
+		for (size_t i = 3; i < argc; i++) {
+			if (!a2k_parse_num(argv[i], 4095, &v)) {
+				return -EINVAL;
+			}
+			vals[i - 3] = v;
+		}
+		rc = awg_play(sh, argc - 3, div, 0, 0, vals);
+	} else {
+		const char kind = !strcmp(c, "sine") ? 's' : !strcmp(c, "square") ? 'q' : !strcmp(c, "tri") ? 't' :
+				  !strcmp(c, "ramp") ? 'r' : 0;
+
+		if (!kind || (argc > 2 && (!a2k_parse_num(argv[2], AWG_MAX, &len) || len < 2)) ||
+		    (argc > 3 && (!a2k_parse_num(argv[3], 65536, &div) || div < 2)) ||
+		    (argc > 4 && !a2k_parse_num(argv[4], 2047, &amp))) {
+			return -EINVAL;
+		}
+		rc = awg_play(sh, len, div, kind, amp, NULL);
+	}
+	shell_print(sh, "td awg %s: rc %d", c, rc);
+	return rc;
 }
 
 SHELL_STATIC_SUBCMD_SET_CREATE(sub_td,
 	SHELL_CMD_ARG(ident, NULL, "td ident: version, ident of the loaded image", cmd_ident, 1, 0),
-	SHELL_CMD_ARG(spi, NULL, "td spi <wr|rd> <len> <frames> [pattern 0..2]: link throughput + integrity",
-		      cmd_spi, 4, 1),
 	SHELL_CMD_ARG(cap, NULL, "td cap [once|ring] [dump <words>]: raw capture, read all 512 words", cmd_cap, 1, 3),
-	SHELL_CMD_ARG(awg, NULL, "td awg <square|trap|burst|dc <hex>|stop>: entry-list AWG", cmd_awg, 2, 1),
-	SHELL_CMD_ARG(meter, NULL, "td meter <a|b> <gate> [lo hi]: gated sums", cmd_meter, 3, 2),
+	SHELL_CMD_ARG(awg, NULL,
+		      "td awg <sine|square|tri|ramp> [len] [div] [amp] | list <div> <v..> | dc <hex> | mute <0|1> | p61 <0..3> | stop",
+		      cmd_awg, 2, 10),
+	SHELL_CMD_ARG(meter, NULL, "td meter [captures] [lo hi]: raw capture, mean/rms/min/max/crossings in the MCU",
+		      cmd_meter, 1, 3),
 	SHELL_SUBCMD_SET_END);
 SHELL_CMD_REGISTER(td, &sub_td, "Test & Diag gateware", NULL);
 

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Whole-top sim of td_gateware over the byte port (as the EFB front-end drives it).
 
-Checks: ident/version, AWG entries written as bytes then played (DAC pins vs td_models), capture start/stop and
-72-bit word readback through byte addresses, meter results through registers, SPI test stream both directions.
+Checks: ident/version, AWG samples written as bytes then played (DAC pins vs td_models), capture start/stop and
+72-bit word readback through byte addresses.
   python3 fpga/hantek/rtl/testdiag/td_sim_top.py        Log: tmp/logs/td_sim_top.log
 """
 import random
@@ -73,18 +73,19 @@ def main():
         ctx.set(dut.pll_lock, 1)
         await bt(ctx, 4)
         res["ident"] = await rd(ctx, G.R_RD + G.RD_VER, 2) + await rd(ctx, G.R_RD + G.RD_IDENT, 4)
-        # ---- AWG: trapezoid entries as 4-byte writes, start, END
-        prog = [M.awg_entry(M.HOLD, 0x200, 3), M.awg_entry(M.RAMP, 0xE00, 4), M.awg_entry(M.HOLD, 0xE00, 2),
-                M.awg_entry(M.JUMP, 0, 1), M.awg_entry(M.END, 0x321)]
-        for i, e in enumerate(prog):
-            await wr(ctx, G.AWG_MEM + 4 * i, e & 0xFF, e >> 8 & 0xFF, e >> 16, 0)
-        await wr(ctx, G.R_AWG_START, 0, 0)
+        # ---- AWG: 40 samples as byte pairs (one 80-byte burst), length, divider, start
+        samples = [(i * 97 + 5) & 0xFFF for i in range(40)]
+        data = [x for v in samples for x in (v & 0xFF, v >> 8)]
+        await frame(ctx, G.CMD_WRITE, G.AWG_MEM, data)
+        await wr(ctx, G.R_AWG_LAST, 39, 0)
+        await wr(ctx, G.R_AWG_DIV, 3, 0)
         mark = len(dacs)
         await wr(ctx, G.R_CTRL, 1 << 2)
-        await bt(ctx, 300)
+        await bt(ctx, 400)
         res["awg_status"] = (await rd(ctx, G.R_RD + G.RD_STATUS))[0]
         res["awg_dac"] = dacs[mark:]
-        res["awg_model"] = M.awg_model(prog)[0]
+        res["awg_model"] = M.awg_ticks(samples, 3, 120)
+        await wr(ctx, G.R_CTRL, 1 << 3)
         # ---- capture: raw, once
         await wr(ctx, G.R_CAPCFG, 1)
         flags["feed"] = True; flags["i"] = 0
@@ -97,24 +98,6 @@ def main():
         res["words"] = []
         for w in (0, 1, 7):
             res["words"].append(await rd(ctx, G.CAP_MEM + w * 16, 9))
-        # ---- meter: delay 3, gate 300
-        await wr(ctx, G.R_MTHR, 100, 160)
-        await wr(ctx, G.R_MGATE, 300 & 0xFF, 300 >> 8)
-        flags["feed"] = True; flags["i"] = 0
-        await wr(ctx, G.R_CTRL, 1 << 4)
-        await bt(ctx, 400)
-        flags["feed"] = False
-        res["met_status"] = (await rd(ctx, G.R_RD + G.RD_STATUS))[0]
-        res["met"] = await rd(ctx, G.R_RD + G.RD_MGATE, 0x11)
-        # ---- SPI test: write frame, read frame
-        await wr(ctx, G.R_SPI_CTRL, 0)
-        await wr(ctx, G.R_SPI_CLR, 1)
-        await wr(ctx, G.R_SPI_TXLEN, 20, 0)
-        await wr(ctx, G.R_SPI_CLR, 1)
-        for seq in range(3):
-            await frame(ctx, G.CMD_WRITE, G.PAGE_STREAM << 8, M.tx_frame(0, 33, seq))
-        res["spi_cnt"] = await rd(ctx, G.R_RD + G.RD_SPI, 7)
-        res["spi_tx"] = await rd(ctx, G.PAGE_STREAM << 8, 22)
         flags["done"] = True
 
     s = Simulator(dut)
@@ -132,7 +115,7 @@ def main():
     # AWG: model sequence appears in the DAC pins
     dac, mod = res["awg_dac"], res["awg_model"]
     found = any(dac[i:i + len(mod)] == mod for i in range(len(dac) - len(mod) + 1))
-    ok &= chk("awg entries via bytes", found and res["awg_status"] & 0b1000 == 0b1000 and not res["awg_status"] & 0b100,
+    ok &= chk("awg samples via bytes", found and res["awg_status"] & 0b100 == 0b100,
               f"status {res['awg_status']:#x}, {len(mod)} ticks")
     ok &= chk("capture status/wp", res["cap_status"] & 0b11 == 0b10 and res["cap_wp"] == [0, 2], f"{res['cap_status']:#x} wp {res['cap_wp']}")
     # capture words: values 0..3 of word 0 are clocks 0..3 of the capture
@@ -149,16 +132,6 @@ def main():
     w1 = res["words"][1]
     e1 = M.word_bytes([M.pack_value(xa[(off + 4 + k) % N], xb[(off + 4 + k) % N], 0) for k in range(4)]) if off is not None else None
     ok &= chk("capture word readback", off is not None and w1 == e1, f"start offset {off}")
-    # meter: input A, delay 3, gate 300 over the fed stream (the gate sits anywhere in it: structural checks)
-    mt = res["met"]
-    g = (int.from_bytes(bytes(mt[0:2]), "little"), int.from_bytes(bytes(mt[4:7]), "little"),
-         int.from_bytes(bytes(mt[8:12]), "little"), mt[0xD], mt[0xE], int.from_bytes(bytes(mt[0xF:0x11]), "little"))
-    ok &= chk("meter", res["met_status"] & 0b100000 and g[0] == 300 and g[3] <= g[4] and 300 * g[3] <= g[1] <= 300 * g[4],
-              f"count {g[0]} sum {g[1]} min {g[3]} max {g[4]} cross {g[5]}")
-    ok &= chk("spitest rx counters", res["spi_cnt"][0:4] == [3, 0, 0, 0],
-              str(res["spi_cnt"]))
-    exp_tx = M.tx_frame(0, 20, 0)
-    ok &= chk("spitest tx stream", res["spi_tx"][:18] == exp_tx[:18] and res["spi_tx"][19] == 0xA5, str(res["spi_tx"]))
     LOG.parent.mkdir(parents=True, exist_ok=True)
     LOG.write_text("\n".join(out) + "\n")
     print("OVERALL:", "PASS" if ok else "FAIL")

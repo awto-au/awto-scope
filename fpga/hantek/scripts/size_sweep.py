@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run Diamond builds of aw2 / Test & Diag under size-oriented option presets; print LUT4/slices/timing.
 
-  size_sweep.py --design aw2|testdiag [--features awg,meter] [--presets a,b,c] [--jobs 4] [--stop map|par]
+  size_sweep.py --design aw2|testdiag [--features awg] [--presets a,b,c] [--jobs 4] [--stop map|par]
   size_sweep.py --kill
 Results: tmp/size_sweep/<design>_<preset>/ ; log tmp/logs/size_sweep.log. Stall guard lives in the build drivers (60 s).
 """
@@ -83,7 +83,7 @@ def run(design, features, preset, stop):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--design", choices=["aw2", "testdiag"])
-    ap.add_argument("--features", default="awg,meter")
+    ap.add_argument("--features", default="awg")
     ap.add_argument("--presets", default=",".join(PRESETS))
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--stop", default="par", choices=["map", "par"])

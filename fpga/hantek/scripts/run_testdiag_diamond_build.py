@@ -36,7 +36,7 @@ def main() -> int:
     ap.add_argument("--out", default=str(ROOT / "tmp" / "testdiag_diamond"))
     ap.add_argument("--log", default=str(ROOT / "tmp" / "logs" / "testdiag_diamond_build.log"))
     ap.add_argument("--iomap", help="V07 iomap: check pins while generating the LPF")
-    ap.add_argument("--features", default="awg,meter,spitest", help="TdGateware features (capture is always on)")
+    ap.add_argument("--features", default="awg", help="TdGateware features (capture is always on)")
     ap.add_argument("--bus-from-pll", default="1", choices=["0", "1"])
     ap.add_argument("--par-cost", help="PAR cost table (placement seed); default: TD_PAR_COST env, else Diamond default")
     ap.add_argument("--synthesis", default="lse", choices=["lse", "synplify"], help="synthesis engine")
