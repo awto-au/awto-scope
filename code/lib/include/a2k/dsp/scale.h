@@ -17,9 +17,11 @@
 /* 1-2-5 timebase steps, ns/div: the stock step set. */
 extern const uint64_t a2k_tb_ns[];
 extern const uint8_t  a2k_tb_count;
-/* aw2 gateware decimation limit: steps below this index only. */
-#define A2K_TB_AW2_COUNT 18
-/* Steps from this index up are drawn in roll mode. */
+/* Every stock step is reachable on aw2. */
+#define A2K_TB_AW2_COUNT 34
+/* aw2 captures roll from this step: a 12 div screen is longer than the ring at decim 15 (805 ms). */
+#define A2K_TB_AW2_ROLL 22
+/* Steps from this index up are drawn in roll mode (stock). */
 #define A2K_TB_ROLL_FIRST 23
 
 /* Smallest log2 decimation whose depth-sample record spans A2K_HDIV * tb_ns; -1 if none. */

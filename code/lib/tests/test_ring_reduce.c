@@ -38,6 +38,12 @@ int main(void)
 	feed_chunks(&r, in, 256, 77);
 	a2k_reduce_end(&r, 0);
 	CHECK(!memcmp(out, in, 256), "k = 1 copy");
+	a2k_reduce_init_mean(&r, out, 4, 3);
+	feed_chunks(&r, in, 12, 5);
+	a2k_reduce_end(&r, 9);
+	for (unsigned j = 0; j < 4; j++) {
+		CHECK(out[j] == (in[3 * j] + in[3 * j + 1] + in[3 * j + 2] + 1) / 3, "mean group %u", j);
+	}
 	for (unsigned k = 2; k <= 3; k++) {
 		a2k_reduce_init(&r, out, 6, k);
 		feed_chunks(&r, in, 6 * k, 5);

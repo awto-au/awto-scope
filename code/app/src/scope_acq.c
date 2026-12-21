@@ -40,12 +40,14 @@ static uint8_t s_tb = SCOPE_ACQ_TB_DEFAULT;
 static atomic_t s_started;       /* captures begun */
 
 #define WAIT_POLL_MS SCOPE_ACQ_POLL_MS
+#define WRN_PERIOD_MS 5000   /* over-limit capture warning: once per period, the rest counted (UART backlog slows the next frame) */
 
 /* One capture per displayed frame: start() requests the first, each consumed frame
  * requests the next. Frames the screen never draws would be wasted SPI traffic. */
 static atomic_t s_running;
 static atomic_t s_trig_gen;      /* bumped by set_trigger: re-arm with the new settings */
 static atomic_t s_force;         /* forced trigger pending */
+static atomic_t s_mean;          /* meter reading: frames hold means, not (min, max) pairs (awto-2000#341) */
 static atomic_t s_state;         /* enum scope_status while running */
 static K_SEM_DEFINE(s_go, 0, 1);
 static K_MUTEX_DEFINE(s_lock);   /* guards s_trig and s_latest */
@@ -183,6 +185,13 @@ void scope_acq_get_trigger(uint8_t *level, uint8_t *edge)
 	*level = s_trig.level;
 	*edge = s_trig.edge;
 	k_mutex_unlock(&s_lock);
+}
+
+void scope_acq_set_mean_mode(bool on)
+{
+	if (atomic_set(&s_mean, on) != on) {
+		atomic_inc(&s_trig_gen);   /* re-arm: the frames in flight were captured in the other mode */
+	}
 }
 
 void scope_acq_set_timebase(uint8_t tb)
@@ -451,6 +460,7 @@ static int capture(const struct fpga_trigger *t, atomic_val_t gen, uint16_t *wp)
 	uint8_t st = 0;
 	const uint8_t off = 0, on = 1;
 	const int64_t t_force = k_uptime_get() + t->auto_ms;
+	const int64_t poll_ms = CLAMP(fpga_capture_window_ms(t) / 8, 1, WAIT_POLL_MS);   /* 1/8 of the expected fill, 1 ms .. one refresh */
 	bool forced = false;
 	int rc = fpga_write(FPGA_REG_FORCE, &off, 1);
 
@@ -472,7 +482,7 @@ static int capture(const struct fpga_trigger *t, atomic_val_t gen, uint16_t *wp)
 			rc = fpga_write(FPGA_REG_FORCE, &on, 1);   /* AUTO: fires once the ring has filled */
 			forced = true;
 		}
-		k_sleep(K_MSEC(WAIT_POLL_MS));
+		k_sleep(K_MSEC(poll_ms));
 	}
 	if (forced) {
 		(void)fpga_write(FPGA_REG_FORCE, &off, 1);
@@ -553,11 +563,11 @@ struct aw2_plan {
 static struct aw2_plan aw2_plan_for(uint8_t tb, bool dig)
 {
 	const uint64_t ns = a2k_tb_ns[tb];
-	const uint8_t d256 = (uint8_t)MAX(a2k_tb_decim(ns, FPGA_CAPTURE_DEPTH), 0);
+	const int d256 = a2k_tb_decim(ns, FPGA_CAPTURE_DEPTH);   /* -1: longer than 256 samples at decim 15 */
 	const uint16_t depth = fpga_ring_depth();
 
-	if (dig || depth == FPGA_CAPTURE_DEPTH || d256 < SCOPE_ACQ_MINMAX_DECIM) {
-		return (struct aw2_plan){ d256, 1 };
+	if (dig || depth == FPGA_CAPTURE_DEPTH || (d256 >= 0 && d256 < SCOPE_ACQ_MINMAX_DECIM)) {
+		return (struct aw2_plan){ (uint8_t)MAX(d256, 0), 1 };
 	}
 	const uint8_t d = (uint8_t)MAX(a2k_tb_decim(ns, depth), 0);
 	const uint64_t span = (uint64_t)A2K_HDIV * ns * 1000u / ((uint64_t)A2K_SAMPLE_PS << d);   /* ring bytes across the screen */
@@ -776,32 +786,154 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sub_adcab, SHELL_CMD_ARG(trim, NULL, "trim <on|of
 SHELL_CMD_REGISTER(adcab, &sub_adcab, "adcab: calibrated ADC B trim and per-capture offset per range (awto-2000#340)", cmd_adcab);
 #endif
 
+/* Trigger set-up of a plan (post, pre, decim, mode, AUTO force delay); edge and level are the caller's. */
+static void aw2_trig_plan(struct fpga_trigger *trig, struct aw2_plan pl, bool dig)
+{
+	const uint16_t depth = fpga_ring_depth();
+
+	trig->post = depth / 2 - 2;
+	trig->decim = pl.decim;
+	trig->minmax = pl.decim >= SCOPE_ACQ_MINMAX_DECIM && fpga_has_minmax();
+	if (dig) {   /* run-length words: post counts ring bytes, 2 per word, even */
+		trig->digital = true;
+		trig->post = 2 * SCOPE_ACQ_DIG_POST_WORDS;
+		trig->minmax = false;
+		/* words before the trigger: DIG_PRE_WORDS of edges, plus the 16384-clock words a flat stretch of the left half screen
+		 * is cut into (2 samples per clock) */
+		const uint32_t flat = (((uint32_t)SCOPE_ACQ_TRIG_INDEX << pl.decim) + 32767u) / 32768u;
+
+		trig->pre = fpga_has_pre() ? (uint16_t)MIN(2u * (SCOPE_ACQ_DIG_PRE_WORDS + flat), (unsigned)(depth - trig->post - 2)) : 0;
+	} else if (fpga_has_pre()) {   /* the frame reads 128 frame bytes = 128 k ring bytes before the trigger */
+		trig->pre = SCOPE_ACQ_TRIG_INDEX * pl.k;
+	}
+	/* AUTO: force after 2 records (fill + post), floor 100 ms so a 10 Hz edge still wins */
+	trig->auto_ms = MAX(100, 2 * fpga_capture_window_ms(trig));
+}
+
+static uint8_t s_chunk[FPGA_MAX_BURST];
+
+/* Per-capture time split, last frame (shell `acq_perf`). */
+static struct {
+	uint32_t arm_us, read_us, proc_us, n;
+} s_perf;
+
+/* Roll (aw2_gateware, steps >= A2K_TB_AW2_ROLL): one point per screen / 256, the mean of a forced decim-15 capture
+ * that fills the point's time (ring 805 ms at most), appended to the history in f->s. */
+#define ROLL_DECIM    15
+#define ROLL_POST     2
+#define ROLL_OVERHEAD_US 3000u   /* arm writes + one poll + page read; the capture itself is n * 131 us */
+#define ROLL_SAMPLE_US 131u      /* 4 ns << 15 */
+
+static int64_t s_roll_next;   /* uptime of the next point */
+static uint8_t s_roll_tb;     /* settings the history was taken under */
+static uint16_t s_roll_mv;
+
+struct roll_sum {
+	uint32_t sum;
+};
+
+static void roll_feed(uint8_t *c, size_t n, void *ctx)
+{
+	struct roll_sum *r = ctx;
+
+	for (size_t i = 0; i < n; i++) {
+		r->sum += c[i];
+	}
+}
+
+static float roll_point_s(uint8_t tb)
+{
+	return (float)A2K_HDIV * (float)a2k_tb_ns[tb] * 1e-9f / FPGA_CAPTURE_DEPTH;
+}
+
+/* Ring bytes one roll point averages: its time less the bus overhead, at least 8, at most what the ring holds. */
+static uint16_t roll_points(uint8_t tb)
+{
+	const uint32_t us = (uint32_t)MIN(roll_point_s(tb) * 1e6f, 1e9f);
+
+	return (uint16_t)CLAMP((us > ROLL_OVERHEAD_US ? us - ROLL_OVERHEAD_US : 0) / ROLL_SAMPLE_US, 8, fpga_ring_depth() - ROLL_POST - 2);
+}
+
+static int aw2_roll(struct scope_frame *f, atomic_val_t gen)
+{
+	const float pt = roll_point_s(f->tb);
+	struct fpga_afe afe;
+	const bool fresh = !f->roll_primed || s_roll_tb != f->tb;
+	const uint16_t n = roll_points(f->tb);
+	const uint16_t depth = fpga_ring_depth();
+	struct fpga_trigger trig = {
+		.edge = FPGA_EDGE_ANY, .level = 128, .hyst = SCOPE_ACQ_HYST, .post = ROLL_POST, .decim = ROLL_DECIM,
+		.pre = fpga_has_pre() ? n : 0, .auto_ms = 1,
+	};
+	struct roll_sum rs = { 0 };
+	uint16_t wp;
+
+	scope_acq_afe(0, &afe);
+	const bool reset = fresh || s_roll_mv != afe.mv_per_div;
+
+	while (!reset && k_uptime_get() < s_roll_next) {
+		if (scope_acq_cancelled(gen)) {
+			return -EAGAIN;
+		}
+		k_sleep(K_MSEC(MIN(s_roll_next - k_uptime_get(), WAIT_POLL_MS)));
+	}
+	const int64_t t0 = k_uptime_get();
+	const uint32_t c0 = k_cycle_get_32();
+	int rc = fpga_fast_set(FPGA_FAST_CH1, true);
+
+	rc = rc ?: capture(&trig, gen, &wp);
+	const uint32_t c1 = k_cycle_get_32();
+	const uint16_t cnt = trig.pre ? n : depth;   /* no pre register: the whole ring */
+
+	rc = rc ?: fpga_ring_stream((uint16_t)((wp + depth - (cnt - 1)) % depth), cnt, s_chunk, roll_feed, &rs);
+	if (rc) {
+		return rc;
+	}
+	uint8_t a = (uint8_t)((rs.sum + cnt / 2) / cnt);
+
+	f->gain = scope_acq_cal_gain(0, 0, afe.mv_per_div);
+	a2k_cal_apply(f->gain, &a, 1);
+	if (reset) {
+		memset(f->s, a, sizeof(f->s));
+	} else {
+		memmove(f->s, f->s + 1, sizeof(f->s) - 1);
+	}
+	f->s[sizeof(f->s) - 1] = a;
+	f->roll_primed = true;
+	s_roll_tb = f->tb;
+	s_roll_mv = afe.mv_per_div;
+	s_roll_next = MAX(t0 + (int64_t)(pt * 1000.0f), k_uptime_get());
+	f->mv_per_div = afe.mv_per_div;
+	f->mv_per_div2 = 0;
+	f->ts = pt;
+	f->ring_ts = 0;
+	f->decim = 0;
+	f->pairs = false;
+	s_perf.arm_us = k_cyc_to_us_floor32(c1 - c0);
+	s_perf.read_us = k_cyc_to_us_floor32(k_cycle_get_32() - c1);
+	s_perf.proc_us = 0;
+	s_perf.n++;
+	return 0;
+}
+
 static int aw2_capture(struct scope_frame *f, atomic_val_t gen)
 {
 	const uint16_t depth = fpga_ring_depth();
 	const bool dig = aw2_dig();
 	const struct aw2_plan pl = aw2_plan_for(f->tb, dig);
-	struct fpga_trigger trig = {
-		.edge = f->edge, .level = f->level, .hyst = SCOPE_ACQ_HYST,
-		.post = depth / 2 - 2, .decim = pl.decim,
-		.minmax = pl.decim >= SCOPE_ACQ_MINMAX_DECIM && fpga_has_minmax(),
-	};
-	static uint8_t chunk[FPGA_MAX_BURST];
+	struct fpga_trigger trig = { .edge = f->edge, .level = f->level, .hyst = SCOPE_ACQ_HYST };
+	uint8_t *const chunk = s_chunk;
 
-	if (dig) {   /* run-length words: post counts ring bytes, 2 per word, even */
-		trig.digital = true;
-		trig.post = 2 * SCOPE_ACQ_DIG_POST_WORDS;
-		trig.minmax = false;
-		/* words before the trigger: DIG_PRE_WORDS of edges, plus the 16384-clock words a flat stretch of the left half screen
-		 * is cut into (2 samples per clock) */
-		const uint32_t flat = (((uint32_t)SCOPE_ACQ_TRIG_INDEX << pl.decim) + 32767u) / 32768u;
-
-		trig.pre = fpga_has_pre() ? (uint16_t)MIN(2u * (SCOPE_ACQ_DIG_PRE_WORDS + flat), (unsigned)(depth - trig.post - 2)) : 0;
-	} else if (fpga_has_pre()) {   /* the frame reads 128 frame bytes = 128 k ring bytes before the trigger */
-		trig.pre = SCOPE_ACQ_TRIG_INDEX * pl.k;
+	if (f->roll && !dig) {
+		return aw2_roll(f, gen);
 	}
-	/* AUTO: force after 2 records (fill + post), floor 100 ms so a 10 Hz edge still wins */
-	trig.auto_ms = MAX(100, 2 * fpga_capture_window_ms(&trig));
+	f->roll_primed = false;
+	aw2_trig_plan(&trig, pl, dig);
+	const bool mean = atomic_get(&s_mean) && !dig && (pl.decim >= 1 || pl.k > 1);   /* decim 0 is already point samples */
+
+	if (mean) {
+		trig.minmax = false;   /* subsampled A: point samples, so their mean is the signal's */
+	}
 	struct fpga_afe afe;
 	uint16_t wp;
 
@@ -810,9 +942,11 @@ static int aw2_capture(struct scope_frame *f, atomic_val_t gen)
 	struct a2k_adc_b adc_cal;
 
 	scope_acq_adc_b(0, 0, afe.mv_per_div, &adc_cal);
+	const uint32_t t0 = k_cycle_get_32();
 	int rc = fpga_fast_set(FPGA_FAST_CH1, true);   /* both ADCs on CH1: aw2 pairs are one channel */
 
 	rc = rc ?: capture(&trig, gen, &wp);
+	const uint32_t t1 = k_cycle_get_32();
 
 	if (rc == 0) {
 		const uint16_t oldest = (wp + trig.post + 2) % depth;
@@ -832,12 +966,16 @@ static int aw2_capture(struct scope_frame *f, atomic_val_t gen)
 			struct aw2_stream as = { .depth = depth, .idx = first, .odd = cur,
 						 .acc_on = pl.decim == 0 && pl.k > 1 && fpga_il_enabled() };
 
-			a2k_reduce_init(&as.red, f->s, sizeof(f->s), pl.k);
+			if (mean) {
+				a2k_reduce_init_mean(&as.red, f->s, sizeof(f->s), pl.k);
+			} else {
+				a2k_reduce_init(&as.red, f->s, sizeof(f->s), pl.k);
+			}
 			as.mm_on = trig.minmax && fpga_il_enabled();   /* B's offset: the last decim 0 record of this range, else the cal */
 			as.odd_on = as.acc_on;
 			rc = fpga_ring_stream(first, (size_t)FPGA_CAPTURE_DEPTH * pl.k, chunk, aw2_chunk, &as);
 			a2k_reduce_end(&as.red, A2K_ZERO_CODE);
-			if (rc == 0 && (trig.minmax || pl.k > 1)) {
+			if (rc == 0 && !mean && (trig.minmax || pl.k > 1)) {
 				minmax_order(f->s, sizeof(f->s));
 			}
 			if (rc == 0 && as.acc_on) {
@@ -847,14 +985,20 @@ static int aw2_capture(struct scope_frame *f, atomic_val_t gen)
 			}
 		}
 	}
+	const uint32_t t2 = k_cycle_get_32();
+
 	f->decim = pl.decim;
-	f->pairs = trig.minmax || pl.k > 1 || (dig && pl.decim >= 1);
+	f->pairs = !mean && (trig.minmax || pl.k > 1 || (dig && pl.decim >= 1));
 	f->mv_per_div = afe.mv_per_div;
 	f->mv_per_div2 = 0;
 	f->gain = scope_acq_cal_gain(0, 0, afe.mv_per_div);
 	a2k_cal_apply(f->gain, f->s, sizeof(f->s));
 	f->ts = a2k_sample_s(pl.decim) * pl.k;
 	f->ring_ts = a2k_sample_s(pl.decim);
+	s_perf.arm_us = k_cyc_to_us_floor32(t1 - t0);
+	s_perf.read_us = k_cyc_to_us_floor32(t2 - t1);
+	s_perf.proc_us = k_cyc_to_us_floor32(k_cycle_get_32() - t2);
+	s_perf.n++;
 	return rc;
 }
 
@@ -868,23 +1012,31 @@ static float aw2_sample_s(uint8_t tb)
 /* One ring page read x 1.25 (`fpga ring`, docs/hantek/fpga-spi-v2.md step 4). Digital reads up to 3 passes. */
 #define AW2_PAGE_US 360u
 #define AW2_DIG_WORST_MS 1000u
+#define AW2_ARM_MS 2u   /* arm writes + status poll over SPI */
 
-/* <= 2 records (fill + one signal period within a record), the AUTO force delay, the ring read, plus one status poll. */
+/* AUTO: the force delay (>= fill), the post part after it, the frame's pages, the arm writes and one poll step.
+ * Roll: the point interval plus the point capture. */
 static uint32_t aw2_worst_ms(uint8_t tb)
 {
 	const bool dig = aw2_dig();
 	const struct aw2_plan pl = aw2_plan_for(tb, dig);
-	const uint32_t read_us = (fpga_ring_depth() / FPGA_MAX_BURST) * AW2_PAGE_US * (dig ? 3u : 1u);
 
 	if (dig) {   /* the ring fills with edges, not samples: pre + post words need ~80 periods; 1 s = signals above ~100 Hz */
-		return AW2_DIG_WORST_MS + read_us / 1000u;
+		return AW2_DIG_WORST_MS + (fpga_ring_depth() / FPGA_MAX_BURST) * AW2_PAGE_US * 3u / 1000u;
 	}
+	if (tb >= A2K_TB_AW2_ROLL) {
+		const uint32_t fill_us = roll_points(tb) * ROLL_SAMPLE_US;
 
-	/* AUTO with no edge forces after auto_ms, as in aw2_capture (awto-2000#337) */
-	const struct fpga_trigger t = { .post = fpga_ring_depth() / 2 - 2, .decim = pl.decim };
-	const uint32_t auto_ms = MAX(100, 2 * fpga_capture_window_ms(&t));
+		return (uint32_t)ceilf(roll_point_s(tb) * 1000.0f) + (fill_us + ROLL_OVERHEAD_US) / 1000u + 1u + WAIT_POLL_MS;
+	}
+	struct fpga_trigger t = { 0 };
 
-	return (uint32_t)ceilf(2.0f * fpga_ring_depth() * a2k_sample_s(pl.decim) * 1000.0f) + auto_ms + read_us / 1000u + 1u + WAIT_POLL_MS;
+	aw2_trig_plan(&t, pl, false);
+	const uint32_t post_ms = (uint32_t)ceilf((float)t.post * a2k_sample_s(pl.decim) * 1000.0f);
+	const uint32_t read_ms = ((uint32_t)pl.k + 1u) * AW2_PAGE_US / 1000u + 1u;
+	const uint32_t poll_ms = (uint32_t)CLAMP(fpga_capture_window_ms(&t) / 8, 1, WAIT_POLL_MS);
+
+	return t.auto_ms + post_ms + read_ms + AW2_ARM_MS + poll_ms;
 }
 
 static const struct acq_backend acq_aw2 = {
@@ -893,8 +1045,8 @@ static const struct acq_backend acq_aw2 = {
 };
 int scope_acq_ring(scope_ring_fn fn, void *ctx)
 {
-	if (!s_be || s_be != &acq_aw2 || fpga_ring_depth() <= FPGA_CAPTURE_DEPTH) {
-		return -ENOTSUP;
+	if (!s_be || s_be != &acq_aw2 || fpga_ring_depth() <= FPGA_CAPTURE_DEPTH || scope_acq_get_timebase() >= A2K_TB_AW2_ROLL) {
+		return -ENOTSUP;   /* roll points never fill the ring */
 	}
 	k_sem_reset(&s_ring.ready);
 	k_sem_reset(&s_ring.done);
@@ -1058,15 +1210,14 @@ static void acq_thread(void *a, void *b, void *c)
 		s_work.vpos[1] = cfg.ch[1].vpos;
 		s_work.force = atomic_get(&s_force) != 0;
 		s_work.triggered = s_work.sweep != SCOPE_SWEEP_AUTO;
-		s_work.roll = false;
+		s_work.roll = s_work.tb >= A2K_TB_AW2_ROLL && !aw2_dig();
 		s_work.trig_idx = SCOPE_ACQ_TRIG_INDEX;   /* aw2 gateware stays centred */
-		s_work.decim = (uint8_t)MAX(a2k_tb_decim(a2k_tb_ns[s_work.tb], FPGA_CAPTURE_DEPTH), 0);
+		s_work.decim = 0;   /* aw2_capture sets the ring decimation */
 		s_work.start = (uint32_t)atomic_inc(&s_started) + 1u;
 		atomic_set(&s_state, s_work.roll ? SCOPE_ST_ROLL :
 			   s_work.sweep == SCOPE_SWEEP_AUTO ? SCOPE_ST_AUTO : SCOPE_ST_WAIT);
 
 		uint32_t awg_g = awg_gen();
-		int64_t c0 = k_uptime_get();
 
 		atomic_set(&s_arm_cfg, (atomic_val_t)s_afe_applied);
 		atomic_set(&s_arm_awg, (atomic_val_t)awg_g);
@@ -1077,9 +1228,19 @@ static void acq_thread(void *a, void *b, void *c)
 
 		rc = rc ?: be->capture(&s_work, gen);
 		k_mutex_unlock(&s_hw);
-		if (k_uptime_get() - c1 > be->worst_ms(s_work.tb) || c1 - c0 > be->worst_ms(s_work.tb)) {
-			LOG_WRN("scope_acq: capture %lld ms, discard %lld ms (worst %u ms) rc=%d",
-				k_uptime_get() - c1, c1 - c0, be->worst_ms(s_work.tb), rc);
+		const uint32_t worst = be->worst_ms(s_work.tb);
+		static int64_t s_wrn_at;
+		static uint32_t s_wrn_skipped;
+
+		if (k_uptime_get() - c1 > worst) {
+			if (k_uptime_get() - s_wrn_at >= WRN_PERIOD_MS || !s_wrn_at) {
+				LOG_WRN("scope_acq: capture %lld ms (worst %u ms) rc=%d, %u more since the last warning",
+					k_uptime_get() - c1, worst, rc, s_wrn_skipped);
+				s_wrn_at = k_uptime_get();
+				s_wrn_skipped = 0;
+			} else {
+				s_wrn_skipped++;
+			}
 		}
 		if (rc) {
 			if (rc != -EAGAIN) {
@@ -1121,3 +1282,14 @@ static void acq_thread(void *a, void *b, void *c)
 }
 
 K_THREAD_DEFINE(scope_acq, ACQ_STACK_SIZE, acq_thread, NULL, NULL, NULL, ACQ_PRIORITY, 0, 0);
+
+#include <zephyr/shell/shell.h>
+
+static int cmd_acq_perf(const struct shell *sh, size_t argc, char **argv)
+{
+	ARG_UNUSED(argc); ARG_UNUSED(argv);
+	shell_print(sh, "frames %u: arm+wait %u us, read %u us, process %u us", s_perf.n, s_perf.arm_us, s_perf.read_us, s_perf.proc_us);
+	return 0;
+}
+
+SHELL_CMD_REGISTER(acq_perf, NULL, "acq_perf: time split of the last capture", cmd_acq_perf);

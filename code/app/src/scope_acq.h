@@ -57,6 +57,8 @@ void scope_acq_get_trigger(uint8_t *level, uint8_t *edge);
 /* Timebase step (a2k_tb_ns index); applies from the next capture, clamped to the table. */
 void scope_acq_set_timebase(uint8_t tb);
 uint8_t scope_acq_get_timebase(void);
+/* Frames carry means instead of (min, max) pairs while on (the meter's DC and RMS readings): re-arms on change. */
+void scope_acq_set_mean_mode(bool on);
 /* Q15 gain (stock volt-cal) for CH1 at the current V/div; A2K_CAL_UNITY if none.
  * Frame samples are already corrected; trigger codes are raw: a2k_cal_fwd/inv with this. */
 uint16_t scope_acq_gain(void);

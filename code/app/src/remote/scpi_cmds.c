@@ -179,7 +179,7 @@ static scpi_result_t tim_scale(scpi_t *ctx)
 	}
 	int tb = a2k_tb_ceil(v.content.value * 1e9f);
 
-	if (tb < 0 || tb >= A2K_TB_AW2_COUNT) {   /* slower than the gateware decimator reaches */
+	if (tb < 0 || tb >= A2K_TB_AW2_COUNT) {   /* above 500 s/div */
 		SCPI_ErrorPush(ctx, SCPI_ERROR_DATA_OUT_OF_RANGE);
 		return SCPI_RES_ERR;
 	}

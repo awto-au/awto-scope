@@ -5,11 +5,25 @@ void a2k_reduce_init(struct a2k_reduce *r, uint8_t *out, size_t ncols, unsigned 
 	*r = (struct a2k_reduce){ .out = out, .ncols = ncols, .k = k ? k : 1 };
 }
 
+void a2k_reduce_init_mean(struct a2k_reduce *r, uint8_t *out, size_t ncols, unsigned k)
+{
+	a2k_reduce_init(r, out, ncols, k);
+	r->mean = true;
+}
+
 void a2k_reduce_feed(struct a2k_reduce *r, const uint8_t *b, size_t n)
 {
 	for (size_t i = 0; i < n && r->o < r->ncols; i++) {
 		if (r->k == 1) {
 			r->out[r->o++] = b[i];
+			continue;
+		}
+		if (r->mean) {
+			r->sum += b[i];
+			if (++r->cnt == r->k) {
+				r->out[r->o++] = (uint8_t)((r->sum + r->k / 2) / r->k);
+				r->sum = r->cnt = 0;
+			}
 			continue;
 		}
 		if (r->cnt == 0) {

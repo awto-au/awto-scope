@@ -43,10 +43,11 @@ static void test_tb(void)
 	CHECK(a2k_tb_decim(1000, 256) == 4, "1 us/div decim %d", a2k_tb_decim(1000, 256));
 	CHECK(a2k_tb_decim(2000000, 256) == 15, "2 ms/div decim %d", a2k_tb_decim(2000000, 256));
 	CHECK(a2k_tb_decim(5000000, 256) == -1, "5 ms/div out of range");
-	for (int i = 0; i < A2K_TB_AW2_COUNT; i++) {
-		CHECK(a2k_tb_decim(a2k_tb_ns[i], 256) >= 0, "step %d (%u ns) reachable", i,
+	for (int i = 0; i < A2K_TB_AW2_ROLL; i++) {   /* the 6144 B ring reaches every step below the roll steps */
+		CHECK(a2k_tb_decim(a2k_tb_ns[i], 6144) >= 0, "step %d (%u ns) reachable", i,
 		      (unsigned)a2k_tb_ns[i]);
 	}
+	CHECK(a2k_tb_decim(a2k_tb_ns[A2K_TB_AW2_ROLL], 6144) == -1 && a2k_tb_ns[A2K_TB_AW2_ROLL] == 100000000ull, "100 ms/div rolls");
 	CHECK(a2k_tb_count == 34 && a2k_tb_ns[0] == 5 && a2k_tb_ns[33] == 500000000000ull, "34 steps");
 	CHECK(a2k_tb_ns[A2K_TB_ROLL_FIRST] == 200000000ull, "roll starts at 200 ms/div");
 	CHECK(a2k_tb_ceil(3e9) == 27, "ceil 3 s");

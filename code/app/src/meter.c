@@ -91,6 +91,7 @@ int meter_read(unsigned ch, unsigned frames, struct meter_reading *out)
 	k_mutex_lock(&s_lock, K_FOREVER);
 	uint32_t seen = 0;
 
+	scope_acq_set_mean_mode(true);   /* (min, max) frames bias the mean with the noise skew (#341) */
 	for (unsigned i = 0; i < frames; i++) {
 		/* first frame begins after the call; the rest are consecutive (a fresh one each would take two captures) */
 		if (i == 0 ? !scope_acq_fresh(&s_f) : !scope_acq_next(&s_f, &seen)) {
@@ -109,6 +110,7 @@ int meter_read(unsigned ch, unsigned frames, struct meter_reading *out)
 			break;
 		}
 	}
+	scope_acq_set_mean_mode(false);
 	k_mutex_unlock(&s_lock);
 	*out = st.last;
 	out->mv = st.mv;

@@ -2,6 +2,7 @@
 #ifndef A2K_DSP_RING_REDUCE_H
 #define A2K_DSP_RING_REDUCE_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -11,8 +12,12 @@ struct a2k_reduce {
 	size_t ncols, o;
 	unsigned k, cnt;
 	uint8_t mn, mx;
+	bool mean;
+	uint32_t sum;
 };
 void a2k_reduce_init(struct a2k_reduce *r, uint8_t *out, size_t ncols, unsigned k);
+/* Each group of k bytes becomes their mean in one output byte (unbiased: DC and RMS readings, no envelope). */
+void a2k_reduce_init_mean(struct a2k_reduce *r, uint8_t *out, size_t ncols, unsigned k);
 void a2k_reduce_feed(struct a2k_reduce *r, const uint8_t *b, size_t n);
 /* Output bytes not reached (short input) are set to fill. */
 void a2k_reduce_end(struct a2k_reduce *r, uint8_t fill);
