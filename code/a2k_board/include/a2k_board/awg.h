@@ -46,11 +46,10 @@ uint32_t awg_freq_get(void);
 /* Logical sample 0..511 of the current shape (+ = positive; arb: stored slot, 0 if empty), for previews. */
 int16_t  awg_sample(unsigned idx);
 
-/* Arb slots 0..3, 512 logical int16 each, held in RAM; saved slots load from flash at boot.
+/* Arb slots 0..3, 512 logical int16 each, held in RAM only, lost at power-off.
  * Store = RAM only (reloads the table if live). Save = erase + write that slot's flash page,
  * only on explicit request (awto-2000#307). */
 int  awg_arb_store(unsigned slot, const int16_t samples[A2K_AWG_PTS]);
-int  awg_arb_save(unsigned slot);
 bool awg_arb_valid(unsigned slot);
 int  awg_arb_read(unsigned slot, int16_t samples[A2K_AWG_PTS]);
 

@@ -8,8 +8,6 @@
 
 /delete-node/ &boot_partition;
 /delete-node/ &slot0_partition;
-/delete-node/ &arb_partition;
-/delete-node/ &nvs_partition;
 
 &flash0 {
 	partitions {
@@ -24,15 +22,7 @@
 		};
 		slot0_partition: partition@e000 {
 			label = "image-0";
-			reg = <0x0000E000 0x0006F000>;     /* 444 KB */
-		};
-		arb_partition: partition@7d000 {
-			label = "arb";
-			reg = <0x0007D000 0x00002000>;
-		};
-		nvs_partition: partition@7f000 {
-			label = "nvs";
-			reg = <0x0007F000 0x00001000>;
+			reg = <0x0000E000 0x00072000>;     /* 456 KB: to the end of flash */
 		};
 	};
 };

@@ -7,9 +7,6 @@
 #include <string.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/shell/shell.h>
-#include <zephyr/drivers/flash.h>
-#include <zephyr/storage/flash_map.h>
-#include <zephyr/sys/crc.h>
 #include "a2k/util/hexarg.h"
 #include "a2k_board/drv.h"
 #include "a2k_board/awg.h"
@@ -31,34 +28,11 @@ static struct awg_cfg s_cfg = {
 };
 static bool s_table_ok;   /* the FPGA holds the table for the current shape */
 
-/* Arb slot = one 2 KB flash page: crc32, magic, then 512 int16 LE (written last-header-first-invalid). */
-#define ARB_MAGIC   0x42524141u   /* "AARB" */
-#define ARB_PAGE    0x800u
-#define ARB_HDR     8u
 #define ARB_BYTES   (A2K_AWG_PTS * 2u)
-#define ARB_CHUNK   32u           /* samples per flash read while building a table */
-#define ARB_NODE    DT_NODELABEL(arb_partition)
-#define ARB_DEV     DEVICE_DT_GET(DT_MTD_FROM_FIXED_PARTITION(ARB_NODE))
-#define ARB_BASE    DT_REG_ADDR(ARB_NODE)
-BUILD_ASSERT(ARB_HDR + ARB_BYTES <= ARB_PAGE);
 
-static int arb_read(unsigned slot, unsigned off, void *buf, size_t n)
-{
-	return flash_read(ARB_DEV, ARB_BASE + slot * ARB_PAGE + off, buf, n);
-}
-
-/* Uploads live in RAM and play from there; flash is written only by awg_arb_save() (awto-2000#307). */
+/* Arb slots live in RAM only and are lost at power-off (awto-2000#310). */
 static int16_t s_arb_ram[A2K_AWG_SLOTS][A2K_AWG_PTS];
 static bool s_arb_ok[A2K_AWG_SLOTS];
-
-/* Saved slot in flash: header {crc32, magic} then the samples. Read-only except awg_arb_save(). */
-static bool flash_slot_load(unsigned slot, int16_t out[A2K_AWG_PTS])
-{
-	uint32_t h[2];
-
-	return !arb_read(slot, 0, h, sizeof(h)) && h[1] == ARB_MAGIC &&
-	       !arb_read(slot, ARB_HDR, out, ARB_BYTES) && crc32_ieee((const uint8_t *)out, ARB_BYTES) == h[0];
-}
 
 bool awg_arb_valid(unsigned slot)
 {
@@ -97,36 +71,6 @@ int awg_arb_store(unsigned slot, const int16_t samples[A2K_AWG_PTS])
 	}
 	atomic_inc(&s_gen);   /* after the hardware write: frames before it show the old output */
 	k_mutex_unlock(&s_lock);
-	return rc;
-}
-
-int awg_arb_save(unsigned slot)
-{
-	static int16_t buf[A2K_AWG_PTS];   /* off the caller's stack; s_save_lock serialises */
-	static K_MUTEX_DEFINE(s_save_lock);
-	int rc;
-
-	if (slot >= A2K_AWG_SLOTS) {
-		return -EINVAL;
-	}
-	k_mutex_lock(&s_save_lock, K_FOREVER);
-	rc = awg_arb_read(slot, buf);
-	if (rc) {
-		k_mutex_unlock(&s_save_lock);
-		return rc;
-	}
-	uint32_t h[2] = { crc32_ieee((const uint8_t *)buf, ARB_BYTES), ARB_MAGIC };
-	const off_t base = ARB_BASE + slot * ARB_PAGE;
-
-	rc = flash_erase(ARB_DEV, base, ARB_PAGE);
-	rc = rc ?: flash_write(ARB_DEV, base + ARB_HDR, buf, ARB_BYTES);
-	rc = rc ?: flash_write(ARB_DEV, base, h, sizeof(h));   /* header last: a torn save reads as empty */
-	k_mutex_unlock(&s_save_lock);
-	if (rc) {
-		LOG_ERR("awg: arb%u save rc=%d", slot + 1, rc);
-	} else {
-		LOG_INF("awg: arb%u saved to flash", slot + 1);
-	}
 	return rc;
 }
 
@@ -364,15 +308,9 @@ const a2k_drv_t *awg_status(void) { return &s_status; }
 
 int awg_init(void)
 {
-	unsigned saved = 0;
-
-	for (unsigned i = 0; i < A2K_AWG_SLOTS; i++) {   /* saved slots -> RAM; flash is only read here */
-		s_arb_ok[i] = flash_slot_load(i, s_arb_ram[i]);
-		saved += s_arb_ok[i];
-	}
 	s_status.enabled = true;
 	s_status.ok = true;
-	LOG_INF("awg: V07 + aw2 backends, %u arb slots (%u saved)", A2K_AWG_SLOTS, saved);
+	LOG_INF("awg: V07 + aw2 backends, %u RAM arb slots", A2K_AWG_SLOTS);
 	return 0;
 }
 

@@ -47,7 +47,7 @@ Code: `code/a2k_board/src/usb_scope.c` (transport), `code/app/src/remote/hantek_
 | bank > 3, flag > 1 | ignored |
 
 **Where aw2 differs from stock**
-- Arb upload (bank 2 cmd 7): 512 samples stored to the RAM slot only; stock also writes flash. `:SOURce:ARB<n>:SAVE` persists (#307).
+- Arb upload (bank 2 cmd 7): 512 samples stored to the RAM slot only; stock also writes flash; ours never does (arb slots are RAM only, #310).
 - Hpos maps to scope_cfg as `(150 - value) * 2` in 1/50 div, clamped to +-250.
 - Unhandled reads re-send the previous reply; with none sent yet, nothing.
 - `0x16` data: both channels interleaved (CH1 first) when both enabled; total = `[5:7] + [7:9]` bytes, at most 6144, 64 per request. Capture depth is 256 samples per channel: windows up to 256 samples per channel are the centre slice, larger ones repeat samples across the record. A window that is not larger than the cursor restarts at 0 (stock underflows). First call stops the scope, the last restarts it.

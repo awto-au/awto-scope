@@ -31,7 +31,7 @@
 | `awg --duty-ramp` | 2 set `0x05` | `:SOURce:FUNCtion:RAMP:SYMMetry` | existing |
 | `awg --duty-trap-rise/high/low` | 2 set `0x06` | `:SOURce:FUNCtion:TRAPezoid:RISE\|HIGH\|FALL` | existing |
 | `awg --start` / `--stop` | 2 set `0x07`... output flag | `:OUTPut ON\|OFF` | existing |
-| arb upload (Scope.exe) | 2 set `7` | `:SOURce:ARB<n>:DATA`, `:SOURce:ARB<n>:SAVE` | existing |
+| arb upload (Scope.exe) | 2 set `7` | `:SOURce:ARB<n>:DATA` (RAM only) | existing |
 | `print` (model, serial, version) | 3 read `9`, `0x0a`, `0x0c` | `*IDN?`, `:SYSTem:SERial?`, `:SYSTem:INFO?` | existing |
 | `print` UID | 3 read `1` | `:SYSTem:UID?` | added |
 | settings reads (all `0 read`) | 0 read `0x00`-`0x15` | the matching `?` of each set above | existing |

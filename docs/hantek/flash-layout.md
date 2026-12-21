@@ -289,13 +289,12 @@ Writing the bootloader region needs Dan's explicit OK each time.
 | Region | Start | Size | Notes |
 |---|---|---|---|
 | mcuboot | `0x08000000` | 56 KB (`0xE000`) | 14 WRP sectors of 4 KB; image is 56152 B (97.9 %) |
-| slot0 (app, signed) | `0x0800E000` | 444 KB (`0x6F000`) | image header 0x400, vector table at `0x0800E400`; see the build summary |
-| arb | `0x0807D000` | 8 KB | unchanged (`awg_arb_save()`) |
-| nvs | `0x0807F000` | 4 KB | unchanged (`calibration_kv_set()`, `bk_save()`) |
+| slot0 (app, signed) | `0x0800E000` | 456 KB (`0x72000`), to the end of flash | image header 0x400, vector table at `0x0800E400`; see the build summary |
 | RetainedMem | `0x2001FFF0` | 16 B SRAM | boot-mode flag app -> MCUboot; carved off the top of sram0 in both images |
 
 - Source of truth: `code/app/snippets/mcuboot-hantek_2d82/boards/hantek_2d82.overlay` (applied to both images by the snippet).
-- The slot is 36 KB smaller than the stock layout (480 KB). The flash-size work (#277) keeps the app inside it.
+- AWG arb slots are RAM only (#310) and NVS is gone (#375), so the arb (8 KB) and nvs (4 KB) partitions were removed and slot0 takes the end of flash. The app writes no flash.
+- check.py's size gate reads slot0 from the devicetree; the app link limit and MCUboot's slot follow from it.
 
 ### Why these choices
 
@@ -325,8 +324,7 @@ MCUboot size, built 2026-12-21 (mcuboot `bfbc2eff`, awto-zephyr, Zephyr 4.4):
 
 - An IRQ vector fetch while the flash is programming returns 0 on this APM32 (observed with gdb; the manual's flash chapter, section 3.4, does not say what a read returns, and suggests running programming code from SRAM).
 - `boards/hantek_2d82/flash_irqmask.c` wraps `flash_stm32_write_range` (one half-word per `irq_lock`) and `flash_stm32_block_erase_loop` (one page per `irq_lock`); built into both MCUboot and the app, `--wrap` plus `-fno-lto` on `flash_stm32.c` (LTO bypasses the wrap).
-- Covers `awg_arb_save()`, MCUboot recovery uploads and any other `flash_write`/`flash_erase`.
-- Bench: `scripts/flash_irq_bench.py` in awto-2000 (50 x `SOURce:ARB1:SAVE` with pipelined SCPI and capture running).
+- Covers MCUboot recovery uploads and any `flash_write`/`flash_erase`; the app has none left (arb save removed). Results: `bench/results/flash_irq_bench/` in awto-2000 (taken while arb save existed).
 
 ### Recovery entry (any one)
 
