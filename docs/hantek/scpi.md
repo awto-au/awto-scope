@@ -92,6 +92,7 @@ The aw2 firmware speaks SCPI text. The commands are IEEE 488.2 common commands p
 | `:SYSTem:SERial?` | The serial `*IDN?` reports (the UID hex when none is stored). |
 | `:SYSTem:INFO?` | `"<model>","aw2 <git> <date>","n/a","<FPGA>"`; no PCB revision is readable. FPGA is `Hantek Vnn` or `aw2_gateware`. |
 | `:SYSTem:UID?` | MCU 96-bit UID, 24 hex digits (stock bank 3 read 1). |
+| `:SYSTem:USBMode SCPI\|HANTek` / `?` | USB personality (2FE3:0100 SCPI + shell, or 0483:2D42 Hantek); saved, applied by a cold reboot 100 ms after the reply. |
 | `:SYSTem:BATTery?` | `<level 0..4>,<charging 0\|1>`; the 5-bar gauge's top two bars both report 4. |
 | `:CURSor:MODE OFF\|MANual` `[?]` | Cursors on the scope screen. |
 | `:CURSor:MANual:SOURce CHAN1\|CHAN2` `[?]`, `:TYPE VOLTage\|TIME` `[?]` | Cursor channel and axis shown. |

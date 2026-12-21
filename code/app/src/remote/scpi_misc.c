@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <zephyr/kernel.h>
+#include <zephyr/sys/reboot.h>
 #include "a2k_board/persist.h"
 #include "a2k_board/backlight.h"
 #include "a2k_board/power.h"
@@ -387,6 +388,40 @@ scpi_result_t scpi_sys_uid_q(scpi_t *ctx)
 		snprintf(hex + 2 * i, 3, "%02X", u[i]);
 	}
 	SCPI_ResultText(ctx, hex);
+	return SCPI_RES_OK;
+}
+
+/* :SYSTem:USBMode SCPI|HANTek: saved (UFM), applied by a cold reboot; the Hantek personality has no shell for `usbmode`. */
+static const scpi_choice_def_t s_usbmode[] = { { "SCPI", 0 }, { "HANTek", 1 }, SCPI_CHOICE_LIST_END };
+
+static void usbmode_reboot(struct k_work *w)
+{
+	ARG_UNUSED(w);
+	sys_reboot(SYS_REBOOT_COLD);
+}
+
+scpi_result_t scpi_sys_usbmode(scpi_t *ctx)
+{
+	static K_WORK_DELAYABLE_DEFINE(s_reboot, usbmode_reboot);
+	int32_t m;
+
+	if (!SCPI_ParamChoice(ctx, s_usbmode, &m, TRUE)) {
+		return SCPI_RES_ERR;
+	}
+	if (persist_usb_mode_set((uint8_t)m)) {
+		SCPI_ErrorPush(ctx, SCPI_ERROR_HARDWARE_ERROR);
+		return SCPI_RES_ERR;
+	}
+	k_work_schedule(&s_reboot, K_MSEC(100));   /* lets the reply leave the CDC port: 12 B at FS is under 1 ms */
+	return SCPI_RES_OK;
+}
+
+scpi_result_t scpi_sys_usbmode_q(scpi_t *ctx)
+{
+	const char *name;
+
+	SCPI_ChoiceToName(s_usbmode, persist_usb_mode_get(), &name);
+	SCPI_ResultMnemonic(ctx, name);
 	return SCPI_RES_OK;
 }
 
