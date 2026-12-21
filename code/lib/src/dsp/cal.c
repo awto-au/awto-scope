@@ -22,6 +22,13 @@ void a2k_cal_set_gain(struct a2k_cal *c, unsigned int idx, float g)
 		(uint16_t)(g * (float)A2K_CAL_UNITY + 0.5f) : A2K_CAL_UNITY;
 }
 
+static const float s_wpc[A2K_CAL_STEPS] = { 5.2f, 10.5f, 26.5f, 52.6f, 106.0f, 5.3f, 10.6f, 21.1f, 52.6f, 105.6f };
+
+float a2k_cal_words_per_code(int step)
+{
+	return step >= 0 && step < A2K_CAL_STEPS ? s_wpc[step] : 0.0f;
+}
+
 int a2k_cal_step(uint16_t mv_per_div)
 {
 	for (int i = 0; i < A2K_CAL_STEPS; i++) {

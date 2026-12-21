@@ -20,6 +20,8 @@ void a2k_cal_unity(struct a2k_cal *c);
 void a2k_cal_set_gain(struct a2k_cal *c, unsigned int idx, float g);
 /* OEM V/div step index for mv per div, -1 if not an OEM step. */
 int  a2k_cal_step(uint16_t mv_per_div);
+/* Offset DAC words per ADC code at the OEM step (stock typical; the cal measures only the zero word). */
+float a2k_cal_words_per_code(int step);
 /* Gain for the setting; unity for a bad mode/ch/step. */
 uint16_t a2k_cal_gain(const struct a2k_cal *c, unsigned int mode, unsigned int ch, int step);
 /* code -> corrected code about A2K_ZERO_CODE (128), unclamped; _inv undoes it. */

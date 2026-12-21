@@ -350,7 +350,7 @@ static void update_trig_ui(const struct scope_cfg *c)
     }
     int cal = a2k_cal_fwd(gain, level);
 
-    a2k_fmt_si(v, sizeof(v), (cal - A2K_ZERO_CODE) * vpc(c, src), "V");
+    a2k_fmt_si(v, sizeof(v), (cal - A2K_ZERO_CODE - scope_acq_vpos_dac(src)) * vpc(c, src), "V");
     snprintf(buf, sizeof(buf), "T%u %s %s", src + 1, edge_sym[MIN(edge, FPGA_EDGE_ANY)], v);
     set_text(s_tinfo, buf);
     put_marker(s_trig, code_to_y(CLAMP(cal, 0, 255), scope_acq_vpos_view(c->ch[src].vpos)));
@@ -382,7 +382,7 @@ static void update_scale_ui(const struct scope_cfg *c)
         set_bg_color(s_chtag[ch], h->on ? ch_col(ch) : COL_DIM);
         lv_obj_set_hidden(s_zero[ch], !h->on);
         if (h->on) {
-            put_marker(s_zero[ch], code_to_y(A2K_ZERO_CODE, scope_acq_vpos_view(h->vpos)));
+            put_marker(s_zero[ch], code_to_y(A2K_ZERO_CODE, h->vpos));
         }
     }
 }

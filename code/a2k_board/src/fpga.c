@@ -249,11 +249,19 @@ int fpga_fast_set(uint8_t mask, bool on)
 	return rc ?: want == fast ? 0 : fpga_write(FPGA_REG_FAST, &want, 1);
 }
 
+static atomic_t s_offset_gen[2];
+
+uint32_t fpga_offset_gen(unsigned int ch)
+{
+	return ch > 1 ? 0 : (uint32_t)atomic_get(&s_offset_gen[ch]);
+}
+
 int fpga_offset_set(unsigned int ch, uint16_t word)
 {
 	if (ch > 1) {
 		return -EINVAL;
 	}
+	atomic_inc(&s_offset_gen[ch]);
 	const uint8_t w[2] = { word, word >> 8 };
 	int rc = fpga_write(FPGA_REG_PWM1 + 2 * ch, w, sizeof(w));
 

@@ -132,6 +132,15 @@ static uint16_t trig_gain(void)
 	return scope_acq_gain_ch(c.trig_src);
 }
 
+/* Position codes the offset DAC adds to the trigger source's data: the level is in those codes. */
+static int trig_pos(void)
+{
+	struct scope_cfg c;
+
+	scope_cfg_get(&c);
+	return scope_acq_vpos_dac(c.trig_src);
+}
+
 /* :TRIGger:EDGe:LEVel <V>: stored as an ADC code, so it rescales if V/div changes. */
 static scpi_result_t trig_level(scpi_t *ctx)
 {
@@ -141,7 +150,7 @@ static scpi_result_t trig_level(scpi_t *ctx)
 	if (!SCPI_ParamFloat(ctx, &v, TRUE)) {
 		return SCPI_RES_ERR;
 	}
-	float code = roundf(A2K_ZERO_CODE + v / trig_v_per_code());   /* corrected code */
+	float code = roundf(A2K_ZERO_CODE + trig_pos() + v / trig_v_per_code());   /* corrected code */
 
 	if (code >= 0 && code <= 255) {
 		code = a2k_cal_inv(trig_gain(), (int)code);
@@ -161,7 +170,7 @@ static scpi_result_t trig_level_q(scpi_t *ctx)
 	uint8_t level, edge;
 
 	scope_acq_get_trigger(&level, &edge);
-	SCPI_ResultFloat(ctx, (a2k_cal_fwd(trig_gain(), level) - A2K_ZERO_CODE) * trig_v_per_code());
+	SCPI_ResultFloat(ctx, (a2k_cal_fwd(trig_gain(), level) - A2K_ZERO_CODE - trig_pos()) * trig_v_per_code());
 	return SCPI_RES_OK;
 }
 
@@ -351,7 +360,7 @@ static scpi_result_t wav_preamble_q(scpi_t *ctx)
 	SCPI_ResultFloat(ctx, -(float)(points / 2) * xinc);
 	SCPI_ResultInt32(ctx, 0);
 	SCPI_ResultFloat(ctx, a2k_volts_per_code(mv));
-	SCPI_ResultInt32(ctx, 0);
+	SCPI_ResultInt32(ctx, raw ? 0 : f->vpos[port(ctx)->src]);
 	SCPI_ResultInt32(ctx, A2K_ZERO_CODE);
 	return SCPI_RES_OK;
 }

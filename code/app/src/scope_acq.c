@@ -95,9 +95,45 @@ void scope_acq_force(void)
 	atomic_inc(&s_trig_gen);
 }
 
+/* Position moves the trace in the offset DAC where the channel has a cal zero word; without one it shifts the view. */
+/* A higher word raises the code (bench, awto-2000#319). */
+#define VPOS_WORD_SIGN 1.0f
+static int s_pos_applied[SCOPE_CHANNELS];
+
 int scope_acq_vpos_view(int vpos)
 {
-	return vpos;   /* the offset DAC is not driven yet (no cal): position shifts the view */
+#ifdef CONFIG_AW2_UFM
+	return persist_cal_scope()->valid ? 0 : vpos;
+#else
+	return vpos;
+#endif
+}
+
+int scope_acq_vpos_dac(unsigned int ch)
+{
+	return ch < SCOPE_CHANNELS ? s_pos_applied[ch] : 0;
+}
+
+/* word = zero word + sign * (codes / gain) * words per code; dividing by the gain makes N codes move N corrected codes. */
+bool scope_acq_vpos_word(unsigned int ch, int vpos, uint16_t mv_per_div, bool invert, uint16_t *word)
+{
+#ifdef CONFIG_AW2_UFM
+	const struct persist_cal_scope *c = persist_cal_scope();
+	const int step = a2k_cal_step(mv_per_div);
+
+	if (!c->valid || ch >= 2 || step < 0 || !c->dac[ch][step]) {
+		return false;
+	}
+	const uint16_t g = c->gain_q15[ch][step] ? c->gain_q15[ch][step] : A2K_CAL_UNITY;
+	const float raw = (float)(invert ? -vpos : vpos) * (float)A2K_CAL_UNITY / (float)g;
+
+	*word = (uint16_t)CLAMP(lroundf((float)c->dac[ch][step] + VPOS_WORD_SIGN * raw * a2k_cal_words_per_code(step)),
+				0, 0xFFFF);
+	return true;
+#else
+	ARG_UNUSED(ch); ARG_UNUSED(vpos); ARG_UNUSED(mv_per_div); ARG_UNUSED(invert); ARG_UNUSED(word);
+	return false;
+#endif
 }
 
 enum scope_status scope_acq_status(void)
@@ -138,6 +174,17 @@ void scope_frame_meas(const struct scope_frame *f, unsigned int ch, unsigned int
 		a2k_meas_all_env(s + i0, (uint16_t)n, out);
 	} else {
 		a2k_meas_all(s + i0, (uint16_t)n, out);
+	}
+	const float p = (float)f->vpos[ch];
+
+	if (p != 0.0f) {   /* levels are about 128 + position: refer them to 0 V (rms is about 128, mean is a level) */
+		static const uint8_t lvl[] = { A2K_M_MEAN, A2K_M_MAX, A2K_M_MIN, A2K_M_VTOP, A2K_M_VMID, A2K_M_VBASE };
+		const float d = out->v[A2K_M_MEAN] - (float)A2K_ZERO_CODE;
+
+		out->v[A2K_M_RMS] = sqrtf(MAX(out->v[A2K_M_RMS] * out->v[A2K_M_RMS] - 2.0f * p * d + p * p, 0.0f));
+		for (unsigned int k = 0; k < sizeof(lvl); k++) {
+			out->v[lvl[k]] -= p;
+		}
 	}
 }
 
@@ -1089,20 +1136,53 @@ static const struct acq_backend *pick(void)
 	return fpga_status()->ok ? &acq_aw2 : NULL;
 }
 
+/* Offset DAC for the channel's position. applied: fpga_afe_apply() just wrote the zero word. */
+static void pos_sync(unsigned int ch, const struct scope_cfg *cfg, bool applied)
+{
+	static int32_t s_word[SCOPE_CHANNELS] = { -1, -1 };
+	static uint32_t s_gen[SCOPE_CHANNELS];
+	struct fpga_afe have;
+	uint16_t w;
+	const int vpos = cfg->ch[ch].vpos;
+
+	s_pos_applied[ch] = 0;
+	if (fpga_afe_get(ch, &have) || !scope_acq_vpos_word(ch, vpos, have.mv_per_div, cfg->ch[ch].invert, &w)) {
+		return;
+	}
+	if (!(applied && vpos == 0) && (w != s_word[ch] || fpga_offset_gen(ch) != s_gen[ch])) {
+		if (fpga_offset_set(ch, w)) {
+			LOG_WRN("scope_acq: CH%u position not applied", ch + 1);
+			return;
+		}
+		k_msleep(FPGA_OFFSET_SETTLE_MS);
+	}
+	s_word[ch] = w;
+	s_gen[ch] = fpga_offset_gen(ch);
+	s_pos_applied[ch] = vpos;
+}
+
 /* Push the scope_cfg front end to the relays when the configuration changed; CH1 only (aw2 pairs are one channel). */
 static void afe_sync(void)
 {
 	uint32_t g = scope_cfg_gen();
 	struct fpga_afe want, have;
+	struct scope_cfg cfg;
+	bool applied = false;
 
 	if (g == s_afe_applied) {
 		return;
 	}
+	scope_cfg_get(&cfg);
 	scope_cfg_afe(0, &want);
-	if ((fpga_afe_get(0, &have) || have.mv_per_div != want.mv_per_div || have.dc != want.dc ||
-	     have.bw_limit != want.bw_limit || have.gnd != want.gnd || have.off != want.off) &&
-	    fpga_afe_apply(0, &want)) {
-		LOG_WRN("scope_acq: CH1 front end not applied");
+	if (fpga_afe_get(0, &have) || have.mv_per_div != want.mv_per_div || have.dc != want.dc ||
+	    have.bw_limit != want.bw_limit || have.gnd != want.gnd || have.off != want.off) {
+		applied = true;
+		if (fpga_afe_apply(0, &want)) {
+			LOG_WRN("scope_acq: CH1 front end not applied");
+		}
+	}
+	for (unsigned int ch = 0; ch < SCOPE_CHANNELS; ch++) {
+		pos_sync(ch, &cfg, applied && ch == 0);
 	}
 	s_afe_applied = g;
 }
@@ -1210,8 +1290,8 @@ static void acq_thread(void *a, void *b, void *c)
 		s_work.sweep = SCOPE_SWEEP_AUTO;
 		s_work.src = cfg.trig_src;
 		s_work.src_off = !cfg.ch[cfg.trig_src ? 1 : 0].on;
-		s_work.vpos[0] = cfg.ch[0].vpos;
-		s_work.vpos[1] = cfg.ch[1].vpos;
+		s_work.vpos[0] = (int16_t)s_pos_applied[0];
+		s_work.vpos[1] = (int16_t)s_pos_applied[1];
 		s_work.force = atomic_get(&s_force) != 0;
 		s_work.triggered = s_work.sweep != SCOPE_SWEEP_AUTO;
 		s_work.roll = s_work.tb >= A2K_TB_AW2_ROLL && !aw2_dig();
@@ -1264,7 +1344,7 @@ static void acq_thread(void *a, void *b, void *c)
 			uint8_t *d = ch ? s_latest.s2 : s_latest.s;
 
 			if (cfg.ch[ch].coupling == SCOPE_CPL_GND) {   /* the zero line: RANGE 111 offset is uncalibrated (#293) */
-				memset(d, A2K_ZERO_CODE, FPGA_CAPTURE_DEPTH);
+				memset(d, CLAMP(A2K_ZERO_CODE + s_work.vpos[ch], 0, 255), FPGA_CAPTURE_DEPTH);
 			} else if (cfg.ch[ch].invert) {
 				invert(d, FPGA_CAPTURE_DEPTH);
 			}

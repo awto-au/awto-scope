@@ -51,7 +51,7 @@ The aw2 firmware speaks SCPI text. The commands are IEEE 488.2 common commands p
 | `:CHANnel<n>:DISPlay ON\|OFF` `[?]` | Trace shown / hidden (capture is always dual on V07). |
 | `:CHANnel<n>:INVert ON\|OFF` `[?]` | Inverts the captured samples about code 128; measurements follow. |
 | `:CHANnel<n>:PROBe 1\|10\|100\|1000` `[?]` | Display scaling only (volts, V/div label). |
-| `:CHANnel<n>:OFFSet <V>` `[?]` | Trace position at the current scale, +-4 div; display shift only. |
+| `:CHANnel<n>:OFFSet <V>` `[?]` | Trace position at the current scale, +-4 div; moves the trace in the offset DAC (display shift on a unit without a scope cal). |
 | `:TRIGger:SWEep AUTO\|NORMal\|SINGle` `[?]` | Auto = REG17 bit0 set (completes without a trigger). Normal waits. Single waits once, then stops. |
 | `:TRIGger:EDGe:SOURce CHAN1\|CHAN2` `[?]` | Selects the channel the level refers to; the V07 source select is not decoded (trigger.md). |
 | `:TRIGger:STATus?` | `AUTO`, `WAIT`, `TD`, `RUN` (roll), `STOP` |

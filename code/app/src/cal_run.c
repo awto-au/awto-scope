@@ -35,8 +35,7 @@ LOG_MODULE_REGISTER(a2k_cal, LOG_LEVEL_INF);
 #define DMM_SKIP_FRAMES   1       /* frames dropped after an AWG change; the next one is read */
 /* Frame 1 skipped, frame 2 read, a few autorange / OL frames may follow: 5 frames x 1.25. Expiry: the step fails. */
 #define DMM_READ_MAX_MS   (5 * DMM_FRAME_MS * 5 / 4)
-/* Offset PWM word step: measured at 1 V/div, 97 code step, 1 ms frames (#246 comment): inside 0.5 code from 22 ms. x1.25. */
-#define PWM_SETTLE_MS     28
+#define PWM_SETTLE_MS     FPGA_OFFSET_SETTLE_MS
 /* AWG DC step: the first 1 ms frame after awg_set_offset_mv() returns is already inside the 50 Hz hum (+-1 code). */
 #define AWG_SETTLE_MS     2
 /* Capture: forced, 250 MSa/s, newest 512 ring bytes (256 even) per frame ~0.9 ms. 20 frames 2 ms apart span two
@@ -67,7 +66,6 @@ LOG_MODULE_REGISTER(a2k_cal, LOG_LEVEL_INF);
 /* Offset words that centre 0 V on CH1 and DAC words per ADC code, per range: typical values of the stock calibration
  * (docs/hantek/calibration-process.md). Only the starting point and the slope: the zero is measured. */
 static const uint16_t NOM_WORD[NSTEP] = { 0x823f, 0x843f, 0x8aff, 0x95ff, 0xac7f, 0x822f, 0x845f, 0x88bf, 0x963f, 0xac7f };
-static const float WORDS_PER_CODE[NSTEP] = { 5.2f, 10.5f, 26.5f, 52.6f, 106.0f, 5.3f, 10.6f, 21.1f, 52.6f, 105.6f };
 
 static struct k_thread s_thread;
 static K_THREAD_STACK_DEFINE(s_stack, 4096);
@@ -352,7 +350,7 @@ static int level_mv(unsigned int step)
 static int zero_range(unsigned int ch, unsigned int step, float v0_uv, uint16_t *word, float *m_final, float *mo_final)
 {
 	const float want = (float)A2K_ZERO_CODE + v0_uv / uv_per_code(step);
-	float cpw = 1.0f / WORDS_PER_CODE[step], m = 0, mprev = 0, err = 0;
+	float cpw = 1.0f / a2k_cal_words_per_code((int)step), m = 0, mprev = 0, err = 0;
 	uint16_t w = NOM_WORD[step], wprev = w;
 	bool clip = false;
 
@@ -831,7 +829,7 @@ static int diff_item(unsigned int k, char *buf, size_t n)
 		vdiv_txt(v, sizeof(v), s);
 		if (k % 2 == 0) {
 			const int dw = (int)c->dac[ch][s] - (int)base_word(ch, s);
-			const int dc = (int)lroundf((float)dw * 10.0f / WORDS_PER_CODE[s]);
+			const int dc = (int)lroundf((float)dw * 10.0f / a2k_cal_words_per_code((int)s));
 
 			if (abs(dc) < DIFF_CODE_X10) {
 				return 1;

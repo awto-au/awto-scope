@@ -204,7 +204,7 @@ static void update_trig_ui(void)
 	char v[12], t[24];
 
 	scope_acq_get_trigger(&level, &edge);
-	a2k_fmt_si(v, sizeof(v), ((int)level - A2K_ZERO_CODE) * a2k_volts_per_code(ch1_mv()), "V");
+	a2k_fmt_si(v, sizeof(v), ((int)level - A2K_ZERO_CODE - scope_acq_vpos_dac(0)) * a2k_volts_per_code(ch1_mv()), "V");
 	snprintf(t, sizeof(t), "T%s%s", edge_sym[edge], v);
 	set_text(s_tinfo, t);
 	lv_obj_set_y(s_trig, (int32_t)code_to_y(level) - 6);
@@ -574,7 +574,7 @@ static void show_ch2(const struct scope_cfg *c, int i0, int n)
 	}
 	lv_line_set_points(s_trace2, s_pts2, n);
 	lv_obj_set_hidden(s_trace2, false);
-	place_marker(s_mk2, code_to_y_pos(A2K_ZERO_CODE, scope_acq_vpos_view(c->ch[1].vpos)));
+	place_marker(s_mk2, code_to_y_pos(A2K_ZERO_CODE, c->ch[1].vpos));
 }
 
 /* "CHn pp <V>\nf <Hz>" for one channel of the frame; n samples from i0 are on screen */
@@ -625,7 +625,7 @@ void screen_combined_render(void *ctx)
 	}
 	lv_line_set_points(s_trace1, s_pts, n);   /* re-set to invalidate */
 	lv_obj_set_hidden(s_trace1, !c.ch[0].on);
-	place_marker(s_mk1, code_to_y_pos(A2K_ZERO_CODE, scope_acq_vpos_view(c.ch[0].vpos)));
+	place_marker(s_mk1, code_to_y_pos(A2K_ZERO_CODE, c.ch[0].vpos));
 	lv_obj_set_hidden(s_mk1, !c.ch[0].on);
 	show_ch2(&c, i0, n);
 	show_meas_ch(0, &c, i0, n);
