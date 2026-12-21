@@ -281,11 +281,33 @@ void fpga_awg_volts(int32_t peak_mv, int32_t off_mv, uint16_t *amp, uint16_t *of
 	*off = o < 0 ? 0 : o > 65535.0f ? 65535 : (uint16_t)o;
 }
 
+/* Output stage nonlinearity at the negative end: codes to subtract to stay on the line, 0 outside the table.
+ * Raw curve and derivation: awto-2000#343. */
+static const struct { uint16_t code; uint16_t sub; } s_neg_fix[] = {
+	{ 3808, 0 }, { 3856, 1 }, { 3880, 5 }, { 3904, 12 }, { 3920, 15 }, { 3936, 8 }, { 3952, 0 },
+};
+
+static int32_t awg_neg_fix(int32_t c)
+{
+	for (size_t i = 1; i < ARRAY_SIZE(s_neg_fix); i++) {
+		if (c <= s_neg_fix[i].code) {
+			if (c < s_neg_fix[i - 1].code) {
+				return c;
+			}
+			const int32_t x0 = s_neg_fix[i - 1].code, x1 = s_neg_fix[i].code;
+			const int32_t y0 = s_neg_fix[i - 1].sub, y1 = s_neg_fix[i].sub;
+
+			return c - (y0 + (y1 - y0) * (c - x0) / (x1 - x0));
+		}
+	}
+	return c;
+}
+
 static uint16_t awg_code(int16_t smp, uint16_t amp, uint16_t off)
 {
 	const int32_t d = (int32_t)smp * amp;   /* |d| < 2^30 */
 	const int32_t w = (int32_t)off - (d + (d < 0 ? -16383 : 16383)) / 32767;
-	const int32_t c = (w + 8) >> 4;
+	const int32_t c = awg_neg_fix((w + 8) >> 4);
 
 	return c < 0 ? 0 : c > 4095 ? 4095 : (uint16_t)c;
 }
