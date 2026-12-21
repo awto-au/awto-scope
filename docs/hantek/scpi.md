@@ -42,7 +42,7 @@ The aw2 firmware speaks SCPI text. The commands are IEEE 488.2 common commands p
 | `:RUN` / `:STOP` | Start or stop acquisition. |
 | `:TRIGger:EDGe:SLOPe POSitive\|NEGative\|RFALl` `[?]` | FPGA trigger edge |
 | `:TRIGger:EDGe:LEVel <V>` `[?]` | CH1 volts. Stored as an ADC code, so it moves with V/div. Outside codes 8..247 gives -222. |
-| `:TIMebase[:MAIN]:SCALe <s>` `[?]` | Rounded up to the next 1-2-5 step, 5 ns..500 s/div (34 steps). 200 ms/div and slower roll. Above 500 s gives -222. The aw2 gateware stops at 2 ms/div. |
+| `:TIMebase[:MAIN]:SCALe <s>` `[?]` | Rounded up to the next 1-2-5 step, 5 ns..500 s/div (34 steps). 200 ms/div and slower roll. Above 500 s gives -222. aw2: the 6144 B ring covers up to 50 ms/div (decim 15, 805 ms); from 100 ms/div the MCU rolls one point per screen / 256 (mean of a forced capture), the history advances by the points that fell due. |
 | `:TIMebase[:MAIN]:OFFSet <s>` `[?]` | Trigger point delay, +-5 div; positive moves the trigger left. V07 only. |
 | `:TIMebase:MODE MAIN\|XY` `[?]` | Y-T or X-Y (CH1 across, CH2 up); the query reports `ROLL` at 200 ms/div and slower. |
 | `:CHANnel<1\|2>:SCALe <V>` `[?]` | Rounded up to the next OEM step (10 mV..10 V, 1-2-5). Above 10 V gives -222. |

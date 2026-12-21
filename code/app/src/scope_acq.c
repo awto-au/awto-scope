@@ -40,6 +40,7 @@ static uint8_t s_tb = SCOPE_ACQ_TB_DEFAULT;
 static atomic_t s_started;       /* captures begun */
 
 #define WAIT_POLL_MS SCOPE_ACQ_POLL_MS
+#define AUTO_MIN_MS 50   /* AUTO force delay floor: a 20 Hz edge still wins; the frame rate of an untriggered DC input */
 #define WRN_PERIOD_MS 5000   /* over-limit capture warning: once per period, the rest counted (UART backlog slows the next frame) */
 
 /* One capture per displayed frame: start() requests the first, each consumed frame
@@ -806,8 +807,11 @@ static void aw2_trig_plan(struct fpga_trigger *trig, struct aw2_plan pl, bool di
 	} else if (fpga_has_pre()) {   /* the frame reads 128 frame bytes = 128 k ring bytes before the trigger */
 		trig->pre = SCOPE_ACQ_TRIG_INDEX * pl.k;
 	}
-	/* AUTO: force after 2 records (fill + post), floor 100 ms so a 10 Hz edge still wins */
-	trig->auto_ms = MAX(100, 2 * fpga_capture_window_ms(trig));
+	/* AUTO: force once the pre-trigger fill is done (digital: 2 records), floor AUTO_MIN_MS */
+	struct fpga_trigger fill = *trig;
+
+	fill.post = 0;
+	trig->auto_ms = MAX(AUTO_MIN_MS, dig ? 2 * fpga_capture_window_ms(trig) : fpga_capture_window_ms(&fill));
 }
 
 static uint8_t s_chunk[FPGA_MAX_BURST];
@@ -893,16 +897,16 @@ static int aw2_roll(struct scope_frame *f, atomic_val_t gen)
 
 	f->gain = scope_acq_cal_gain(0, 0, afe.mv_per_div);
 	a2k_cal_apply(f->gain, &a, 1);
-	if (reset) {
-		memset(f->s, a, sizeof(f->s));
-	} else {
-		memmove(f->s, f->s + 1, sizeof(f->s) - 1);
-	}
-	f->s[sizeof(f->s) - 1] = a;
+	/* frames are consumed slower than points are due: the history advances by the points that fell due, holding the new value */
+	const int64_t pt_ms = MAX((int64_t)(pt * 1000.0f), 1);
+	const size_t shifts = reset ? sizeof(f->s) : (size_t)CLAMP(1 + (t0 - s_roll_next) / pt_ms, 1, (int64_t)sizeof(f->s));
+
+	memmove(f->s, f->s + shifts, sizeof(f->s) - shifts);
+	memset(f->s + sizeof(f->s) - shifts, a, shifts);
 	f->roll_primed = true;
 	s_roll_tb = f->tb;
 	s_roll_mv = afe.mv_per_div;
-	s_roll_next = MAX(t0 + (int64_t)(pt * 1000.0f), k_uptime_get());
+	s_roll_next = reset ? t0 + pt_ms : s_roll_next + (int64_t)shifts * pt_ms;
 	f->mv_per_div = afe.mv_per_div;
 	f->mv_per_div2 = 0;
 	f->ts = pt;
