@@ -377,6 +377,19 @@ scpi_result_t scpi_sys_serial_q(scpi_t *ctx)
 	return SCPI_RES_OK;
 }
 
+/* :SYSTem:UID? -> the 96-bit MCU UID as 24 hex digits (stock bank 3 read 1) */
+scpi_result_t scpi_sys_uid_q(scpi_t *ctx)
+{
+	const uint8_t *u = unit_id_uid();
+	char hex[2 * UNIT_UID_LEN + 1];
+
+	for (size_t i = 0; i < UNIT_UID_LEN; i++) {
+		snprintf(hex + 2 * i, 3, "%02X", u[i]);
+	}
+	SCPI_ResultText(ctx, hex);
+	return SCPI_RES_OK;
+}
+
 /* :SYSTem:BATTery? -> level 0..4, charging 0|1. The gauge has 0..POWER_LEVELS bars; the top two share 4. */
 scpi_result_t scpi_sys_batt_q(scpi_t *ctx)
 {

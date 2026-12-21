@@ -122,3 +122,10 @@ void ui_overlay_init(void)
 	lv_obj_add_event_cb(s_gauge, gauge_draw, LV_EVENT_DRAW_MAIN, NULL);
 	power_set_hook(overlay_tick);
 }
+
+void ui_overlay_gauge_show(bool show)
+{
+	if (s_gauge) {
+		lv_obj_set_hidden(s_gauge, !show);
+	}
+}

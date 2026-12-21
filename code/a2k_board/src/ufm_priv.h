@@ -10,6 +10,7 @@
 #include <zephyr/logging/log.h>
 #include <string.h>
 #include "a2k_board/ufm.h"
+#include "a2k_board/machxo2_sspi.h"
 
 #define SSPI_NODE DT_NODELABEL(machxo2_sspi)
 #if DT_NODE_HAS_STATUS(SSPI_NODE, okay) && defined(CONFIG_AW2_UFM)
@@ -20,7 +21,7 @@ struct ufm_idx {
 	uint16_t len;
 };
 
-extern struct k_mutex ufm_lock;
+#define ufm_lock mx2_sspi_lock   /* UFM sessions share the SSPI owner lock */
 extern struct ufm_idx ufm_idx[UFM_ID_COUNT];
 
 /* Session helpers: call with ufm_lock held. */

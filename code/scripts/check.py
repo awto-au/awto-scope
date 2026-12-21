@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """One-command build checks for the aw2 firmware: sanitizers, warnings, static analysis, gateware.
 
-- Stages (skip with --skip, or run only with --only): host, tidy, cppcheck, fw, zcheck, gateware.
+- Stages (skip with --skip, or run only with --only): host, tidy, cppcheck, fw, size, zcheck, gateware.
+- size: MCUboot sysbuild of the product config; fails (never baselined) when the signed app exceeds slot0; prints size, limit, margin every run.
 - Findings are keyed without line numbers and diffed against code/scripts/check_baseline.json;
   exit 1 only on NEW findings. --update-baseline rewrites the baseline from this run.
 - Each child tool: STALL s of no output = hung, killed. Each stage has an overall limit.
@@ -46,11 +47,11 @@ SELF_PID = REPO / "tmp" / "check.pid"
 BASELINE = CODE / "scripts" / "check_baseline.json"
 ZEPHYR_WS = Path(os.environ.get("AWTO_ZEPHYR", "/mnt/2tb/git/awto-zephyr"))
 OURS = ("code/app/", "code/a2k_board/", "code/lib/")
-STAGES = ["host", "fw", "zcheck", "tidy", "cppcheck", "gateware"]
+STAGES = ["host", "fw", "size", "zcheck", "tidy", "cppcheck", "gateware"]
 
 STALL_S = 60   # no output line for this long = hung (shared dev box rule)
 # Overall limits: 3x measured cold worst case on a loaded host (load ~8), per stage.
-LIMIT_S = {"host": 60, "tidy": 900, "cppcheck": 300, "fw": 300, "zcheck": 300, "gateware": 120}
+LIMIT_S = {"host": 60, "tidy": 900, "cppcheck": 300, "fw": 300, "size": 600, "zcheck": 300, "gateware": 120}
 
 WARN_RE = re.compile(r"^(?P<file>/?[^\s:]+):(?P<line>\d+):(?:\d+:)? (?P<sev>warning|error): (?P<msg>.*)$")
 _log = None
@@ -202,6 +203,38 @@ def west_build(name, confs, limit, extra_cmake=()):
 
 def stage_fw(F: Findings):
     build_one(F, "fw", "hw", ("hw.conf",))
+
+
+GATE_FAILS = []   # hard failures, never baselined
+
+
+def stage_size(F: Findings):
+    """Size gate: product image, MCUboot sysbuild, signed app vs slot0 (limits read from the build, none hardcoded)."""
+    bd = Path(os.environ.get("AWTO_CHECK_BUILD_ROOT", REPO / "tmp")) / "check-size"
+    env = dict(os.environ, ZEPHYR_BASE=str(ZEPHYR_WS / "zephyr"))
+    env["PATH"] = f"{ZEPHYR_WS / 'zephyr' / 'scripts'}:{env['PATH']}"
+    app = CODE / "app"
+    argv = ["west", "build", "-p", "always", "-b", "hantek_2d82", "-d", str(bd), str(app), "--sysbuild",
+            "-S", "mcuboot-hantek_2d82", "--", f"-DBOARD_ROOT={app}", f"-DDTS_ROOT={app}", f"-DSNIPPET_ROOT={app}",
+            "-DEXTRA_CONF_FILE=hw.conf;lcd_dma.conf", f"-DDTC_OVERLAY_FILE={app / 'boards' / 'hantek_2d82_hw.overlay'}"]
+    rc, lines = run(argv, "west build size (sysbuild)", LIMIT_S["size"], cwd=str(ZEPHYR_WS), env=env)
+    region = next((int(m.group(2)) for ln in lines if (m := re.match(r"^\s*FLASH:\s+(\d+) B\s+(\d+) B\s", ln))), None)
+    signed = bd / "app" / "zephyr" / "zephyr.signed.bin"
+    dts = bd / "app" / "zephyr" / "zephyr.dts"
+    slot = None
+    if dts.exists():
+        m = re.search(r"slot0_partition: partition@\w+ \{.*?reg = < 0x\w+ (0x\w+) >", dts.read_text(), re.S)
+        slot = int(m.group(1), 16) if m else None
+    if rc != 0 or not signed.exists() or region is None:
+        why = "overflowed" if any("overflowed by" in x for x in lines) else "build failed or no signed image"
+        GATE_FAILS.append(f"size gate: {why}")
+        out(f"[size] FAIL: {why}")
+        return
+    size = signed.stat().st_size
+    margin = region - size
+    out(f"[size] signed app {size} B, limit {region} B (slot0 {slot} B from the devicetree), margin {margin} B ({100 * size / region:.2f} %)")
+    if margin < 0:
+        GATE_FAILS.append(f"size gate: signed app {size} B exceeds slot0 limit {region} B by {-margin} B")
 
 
 def build_one(F: Findings, stage, name, confs):
@@ -367,7 +400,9 @@ def main() -> int:
     out(f"  total {len(F.items)}, baselined {len(F.items) - len(new)}, NEW {len(new)}")
     for k in new:
         out(f"NEW {k.split('|')[0]}: {F.items[k]}")
-    return 1 if new else 0
+    for g in GATE_FAILS:
+        out(f"GATE {g}")
+    return 1 if (new or GATE_FAILS) else 0
 
 
 if __name__ == "__main__":

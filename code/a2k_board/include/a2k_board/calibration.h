@@ -113,20 +113,4 @@ BUILD_ASSERT(sizeof(cali_table_t) == 0x1e0,
  * 4. Volt-cal byte +0 != 1: gains default to 1.0.
  */
 
-/* ── API ────────────────────────────────────────────────────────────────── */
-
-int              calibration_init(void);
-const a2k_drv_t *calibration_status(void);
-
-/* Small settings in the same NVS (ids below 0x20).
- * 0x10: USB personality, 1 byte, see usbd_dev.h. */
-#define CALIBRATION_KV_USB_MODE 0x10
-#if defined(CONFIG_AW2_CALIBRATION)
-int calibration_kv_get(uint16_t id, void *buf, size_t len);   /* 0, -ENOENT or -ENODEV */
-int calibration_kv_set(uint16_t id, const void *buf, size_t len);
-#else
-static inline int calibration_kv_get(uint16_t id, void *buf, size_t len) { (void)id; (void)buf; (void)len; return -ENODEV; }
-static inline int calibration_kv_set(uint16_t id, const void *buf, size_t len) { (void)id; (void)buf; (void)len; return -ENODEV; }
-#endif
-
 #endif /* A2K_BOARD_CALIBRATION_H */

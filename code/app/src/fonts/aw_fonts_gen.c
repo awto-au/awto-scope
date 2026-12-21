@@ -12,9 +12,9 @@ extern const lv_font_t aw_b16_565;
 const aw_font_info_t aw_fonts[] = {
     {"font_dmm_pos", &font_dmm_pos, 150, 2, 16482, ""},
     {"font_dmm_neg", &font_dmm_neg, 128, 2, 12277, ""},
-    {"aw_s12", &aw_s12, 12, 8, 7220, "CH1 500mV 1.0ms 10kΩ 25°C"},
-    {"aw_b16", &aw_b16, 16, 8, 12654, "DC AC Ω µA 1.5 °C ±"},
-    {"aw_u28", &aw_u28, 28, 8, 7191, "mV kΩ µA Hz °C"},
+    {"aw_s12", &aw_s12, 12, 1, 2243, "CH1 500mV 1.0ms 10kΩ 25°C"},
+    {"aw_b16", &aw_b16, 16, 1, 2891, "DC AC Ω µA 1.5 °C ±"},
+    {"aw_u28", &aw_u28, 28, 1, 1237, "mV kΩ µA Hz °C"},
     {"aw_u28_565", &aw_u28_565, 28, 16, 14482, "mV kΩ µA Hz °C"},
     {"aw_b16_565", &aw_b16_565, 16, 16, 8794, "DC 1.50 mV 10 kΩ µA °C"},
 };

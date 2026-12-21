@@ -92,6 +92,7 @@ The aw2 firmware speaks SCPI text. The commands are IEEE 488.2 common commands p
 | `:SYSTem:SERial "<text>"` | Store the Hantek serial as a UFM log record (appends one record, no erase); 3..31 printable chars, no spaces, must contain `-`. Errors: -104 data type (not a string), -240 rejected or write failed. Kept across `persist_compact`. |
 | `:SYSTem:SERial?` | The serial `*IDN?` reports (the UID hex when none is stored). |
 | `:SYSTem:INFO?` | `"<model>","aw2 <git> <date>","n/a","<FPGA>"`; no PCB revision is readable. FPGA is `Hantek Vnn` or `aw2_gateware`. |
+| `:SYSTem:UID?` | MCU 96-bit UID, 24 hex digits (stock bank 3 read 1). |
 | `:SYSTem:BATTery?` | `<level 0..4>,<charging 0\|1>`; the 5-bar gauge's top two bars both report 4. |
 | `:CURSor:MODE OFF\|MANual` `[?]` | Cursors on the scope screen. |
 | `:CURSor:MANual:SOURce CHAN1\|CHAN2` `[?]`, `:TYPE VOLTage\|TIME` `[?]` | Cursor channel and axis shown. |

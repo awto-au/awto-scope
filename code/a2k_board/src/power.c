@@ -191,6 +191,9 @@ static struct persist_scope_settings s_scope;
 
 const struct persist_sys *persist_sys_get(void) { return &s_sys; }
 void persist_sys_set(const struct persist_sys *s) { s_sys = *s; }
+static uint8_t s_usb_mode;
+uint8_t persist_usb_mode_get(void) { return s_usb_mode; }
+int persist_usb_mode_set(uint8_t m) { s_usb_mode = m; return 0; }
 bool persist_scope_get(struct persist_scope_settings *out) { *out = s_scope; return s_scope.valid == 1; }
 void persist_scope_set(const struct persist_scope_settings *in) { s_scope = *in; s_scope.valid = 1; }
 #endif

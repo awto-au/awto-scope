@@ -1,5 +1,4 @@
 [
- "fw|code/a2k_board/src/calibration.c|warning|Macro is deprecated",
  "fw|code/a2k_board/src/console_usb.c|-Wdeprecated-declarations|'usb_enable' is deprecated",
  "fw|code/a2k_board/src/machxo2_load.c|-Wunused-function|'burst_probe_report' defined but not used",
  "fw|code/a2k_board/src/machxo2_load.c|-Wunused-function|'burst_probe_start' defined but not used",
@@ -36,7 +35,6 @@
  "tidy|code/lib/src/dsp/cal.c|bugprone-incorrect-roundings|casting (double + 0.5) to integer leads to incorrect rounding; consider using lround (#include <cmath>) instead",
  "tidy|code/lib/src/dsp/measure.c|bugprone-implicit-widening-of-multiplication-result|performing an implicit widening conversion to type 'uint64_t' (aka 'unsigned long long') of a multiplication performed in type 'uint32_t' (aka 'unsigned int')",
  "tidy|code/lib/zephyr/src/lvgl_task.c|bugprone-implicit-widening-of-multiplication-result|performing an implicit widening conversion to type 'int64_t' (aka 'long long') of a multiplication performed in type 'uint32_t' (aka 'unsigned int')",
- "zcheck|code/a2k_board/src/calibration.c|warning|Macro is deprecated",
  "zcheck|code/a2k_board/src/console_usb.c|-Wdeprecated-declarations|'usb_enable' is deprecated",
  "zcheck|code/a2k_board/src/machxo2_load.c|-Wunused-function|'burst_probe_report' defined but not used",
  "zcheck|code/a2k_board/src/machxo2_load.c|-Wunused-function|'burst_probe_start' defined but not used",

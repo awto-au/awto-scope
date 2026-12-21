@@ -3,7 +3,7 @@
 # /usr/share/fonts/google-noto; never copied into the repo. The stock Hantek glyph sheets
 # (awto-2000 vendors/hantek/2d82/docs/fonts) only say WHICH symbols are needed; none of their
 # bitmaps are used. `syms` are drawn by the generator.
-# format: a8 = static mask blended from flash (no decode); a2 = decoded per glyph (small flash);
+# format: a1 = hinted 1 bpp mono, decoded per glyph (text fonts, like stock); a8 = static mask blended from flash (no decode); a2 = decoded per glyph (small flash);
 #         rgb565 = pre-composited on one fg/bg pair (bench comparison on the diag Fonts page).
 
 # ---- big digits, shipped (screen_dmm.c); strip fonts: one label per digit ----
@@ -54,7 +54,7 @@ licence = "OFL-1.1"
 ttf = "NotoSans-CondensedBold.ttf"
 out = "src/fonts/aw_s12.c"
 size = 12
-format = "a8"
+format = "a1"
 ascii = true
 extra = "Ωµ°±"
 syms = ["dc", "ac", "diode", "cont"]
@@ -73,7 +73,7 @@ licence = "OFL-1.1"
 ttf = "NotoSans-Bold.ttf"
 out = "src/fonts/aw_b16.c"
 size = 16
-format = "a8"
+format = "a1"
 ascii = true
 extra = "Ωµ°±"
 syms = ["dc", "ac", "diode", "cont"]
@@ -98,7 +98,7 @@ licence = "OFL-1.1"
 ttf = "NotoSans-CondensedBold.ttf"
 out = "src/fonts/aw_u28.c"
 size = 28
-format = "a8"
+format = "a1"
 chars = " %AFHVhkmMnuzCDΩµ°~"
 syms = ["dc", "ac", "diode", "cont"]
 sample = "mV kΩ µA Hz °C"

@@ -6,7 +6,7 @@ Manifest:                code/app/fonts/fonts.toml (font, size, glyph set, forma
 Single font (legacy):    font_to_lvgl.py <ttf> <out.c> --size 108 --name font_x --chars " 0123" [--bpp 2]
 
 Formats (manifest `format`):
-- a8 / a4 / a2 / a1: LVGL fmt_txt mask fonts. a8 is static (no per-glyph decode, blended
+- a8 / a4 / a2 / a1: LVGL fmt_txt mask fonts (a1 is rendered with FreeType monochrome hinting). a8 is static (no per-glyph decode, blended
   straight from flash); a4/a2/a1 are decoded to A8 per glyph per render band.
 - rgb565: glyph ink boxes pre-composited fg over bg, drawn as image glyphs (aw_rfont.c).
   Only valid on a flat `bg` of that exact colour.
@@ -159,10 +159,13 @@ def render(spec: Spec, base: Path):
         f = font if use == ttf else fonts.setdefault(use, ImageFont.truetype(str(use), spec.size))
         adv = round(f.getlength(chr(src_cp)))
         img = Image.new("L", (adv + spec.size, line_h), 0)
+        dr = ImageDraw.Draw(img)
+        if spec.bpp == 1:
+            dr.fontmode = "1"   # FreeType monochrome target: hinted outlines snapped to the pixel grid, no AA threshold
         if use == ttf:
-            ImageDraw.Draw(img).text((0, 0), chr(src_cp), font=f, fill=255)
+            dr.text((0, 0), chr(src_cp), font=f, fill=255)
         else:
-            ImageDraw.Draw(img).text((0, ascent), chr(src_cp), font=f, fill=255, anchor="ls")
+            dr.text((0, ascent), chr(src_cp), font=f, fill=255, anchor="ls")
         return img, adv
 
     drawn = {cp: draw(cp) for cp in cps}
