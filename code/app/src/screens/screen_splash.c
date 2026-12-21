@@ -12,7 +12,7 @@
 #include <zephyr/kernel.h>
 #include <lvgl.h>
 
-extern const lv_image_dsc_t awto_wordmark;   /* "awto-2000", Poppins SemiBold, white on red */
+extern const lv_image_dsc_t awto_wordmark;   /* "awto-2000", Poppins SemiBold, A8 mask */
 
 /* Mark geometry from awto_logo_primary.svg (1024 canvas), scaled by K_NUM/K_DEN, cropped to its ink bbox */
 #define K_NUM 23
@@ -110,6 +110,8 @@ static void splash_enter(void *ctx)
 	lv_obj_t *img = lv_image_create(s_scr);
 
 	lv_image_set_src(img, &awto_wordmark);
+	lv_obj_set_style_image_recolor(img, lv_color_white(), 0);   /* A8 mask: white over the red screen */
+	lv_obj_set_style_image_recolor_opa(img, LV_OPA_COVER, 0);
 	lv_obj_align(img, LV_ALIGN_TOP_MID, 0, top + MARK_H + GAP);
 	lv_screen_load(s_scr);
 	s_t0 = k_uptime_get();
