@@ -38,3 +38,5 @@
 - meter + spitest: fits, 1042 LUT4 (81 %), 537 slices, 1 setup error (IOLOGIC min pulse width).
 - Capture is in every image. Ship two images: awg+spitest and meter+spitest.
 - Results and timing per variant: awto-au/awto-2000#328 comments.
+
+- Size review 2026-12-21: awg + meter builds at 1242 LUT4 (fits); per-feature costs and settings sweep in `docs/hantek/fpga-features.md`.
