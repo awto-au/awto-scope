@@ -79,4 +79,8 @@ void scope_setup_get(struct scope_setup *out);
 void scope_setup_apply(const struct scope_setup *in);
 void scope_setup_default(struct scope_setup *out);
 
+/* Timebase and trigger across power cycles: touch after any change (saved ~5 s later), restore once at boot. */
+void scope_persist_touch(void);
+void scope_persist_restore(void);
+
 #endif /* SCOPE_CFG_H */

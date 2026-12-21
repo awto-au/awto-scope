@@ -18,6 +18,7 @@
 #include "screens/screen_awg.h"
 #include "screens/screen_combined.h"
 #include "a2k_board/persist.h"
+#include "scope_cfg.h"
 #include "screens/screen_menu.h"
 #include "screens/screen_cal.h"
 #include "cal_run.h"
@@ -123,6 +124,7 @@ int main(void)
 {
 	LOG_INF("aw2 — booting (Hantek 2D82)");
 	supervisor_init();
+	scope_persist_restore();
 	unit_id_init();
 	scpi_usb_init();
 #if defined(CONFIG_AW2_CONSOLE_USB)

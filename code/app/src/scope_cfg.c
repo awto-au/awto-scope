@@ -5,6 +5,7 @@
 #include <zephyr/sys/atomic.h>
 #include <zephyr/sys/util.h>
 #include "scope_acq.h"
+#include "a2k_board/persist.h"
 
 static const uint16_t vdiv_mv[SCOPE_VDIV_STEPS] = { 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000 };
 static const uint16_t probe_x[SCOPE_PROBE_COUNT] = { 1, 10, 100, 1000 };
@@ -62,6 +63,42 @@ void scope_cfg_get(struct scope_cfg *out)
 	k_mutex_unlock(&s_lock);
 }
 
+static bool s_restoring;
+
+void scope_persist_touch(void)
+{
+	struct scope_setup s;
+
+	if (s_restoring) {
+		return;
+	}
+	scope_setup_get(&s);
+	persist_scope_set(&(struct persist_scope_settings){
+		.tb = s.tb, .trig_level = s.level, .trig_edge = s.edge, .trig_mode = s.cfg.sweep,
+		.trig_src = s.cfg.trig_src, .hpos = s.cfg.hpos,
+	});
+}
+
+void scope_persist_restore(void)
+{
+	struct persist_scope_settings p;
+	struct scope_setup s;
+
+	if (!persist_scope_get(&p)) {
+		return;
+	}
+	scope_setup_get(&s);
+	s.tb = p.tb;
+	s.level = p.trig_level;
+	s.edge = p.trig_edge <= FPGA_EDGE_ANY ? p.trig_edge : s.edge;
+	s.cfg.sweep = p.trig_mode;
+	s.cfg.trig_src = p.trig_src;
+	s.cfg.hpos = p.hpos;
+	s_restoring = true;
+	scope_setup_apply(&s);   /* each setter clamps its own field */
+	s_restoring = false;
+}
+
 static void clamp_cfg(struct scope_cfg *c)
 {
 	for (unsigned int i = 0; i < SCOPE_CHANNELS; i++) {
@@ -87,6 +124,7 @@ static void commit(const struct scope_cfg *c)
 	k_mutex_unlock(&s_lock);
 	atomic_inc(&s_gen);
 	scope_acq_kick();
+	scope_persist_touch();
 }
 
 void scope_cfg_touch(void)

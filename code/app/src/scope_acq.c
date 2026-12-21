@@ -226,6 +226,7 @@ void scope_acq_set_trigger(uint8_t level, uint8_t edge)
 	s_trig.edge = edge;
 	k_mutex_unlock(&s_lock);
 	atomic_inc(&s_trig_gen);
+	scope_persist_touch();
 }
 
 void scope_acq_get_trigger(uint8_t *level, uint8_t *edge)
@@ -249,6 +250,7 @@ void scope_acq_set_timebase(uint8_t tb)
 	s_tb = MIN(tb, A2K_TB_AW2_COUNT - 1);   /* what the capture runs: a larger s_tb never settles (awto-2000#337) */
 	k_mutex_unlock(&s_lock);
 	atomic_inc(&s_trig_gen);
+	scope_persist_touch();
 }
 
 uint8_t scope_acq_get_timebase(void)
