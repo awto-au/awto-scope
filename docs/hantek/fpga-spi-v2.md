@@ -269,6 +269,8 @@ chip-ID, pin-status and the JTAG hooks; none of it is in `aw2_gateware` yet.
 - Ring layout: bytes alternate half a / half b (one pair per clock); each channel owns one ring byte parity, `depth / 2` bytes. No extra EBR: the existing ring is split by parity.
 - SAMPLE: one pair per `2^(n+1)` x 4 ns (125 MSa/s per channel at n = 0). MINMAX: (min, min) then (max, max) pair entries; the window starts on a multiple of 4 ring bytes.
 - Each channel has its own Schmitt state; the trigger edge comes from the selected channel only. `wp_trig` is in ring bytes as in single mode.
-- Parity to channel: set by `AW2_DUAL_CH1_PAR` (scope_acq.c); `fpga par 1|2|d` measures it (route test 2026-12-21, r7: CH1 live moves odd parity, CH2 live moves even).
+- Parity to channel: CH1 = odd, CH2 = even (`AW2_DUAL_CH1_PAR` = 1, `fpga par 1|2|d` route test on r8, awto-2000#338). Single CH2 routes CH2 to both halves (FAST_CH2).
+- Calibration: dual CH1 sits on ADC B, so its bytes take the CH1 B-onto-A trim; CH2 sits on ADC A, the reference of the single-channel cal. No separate dual cal table (dual VDC within 2.8 codes of the DMM after cal, awto-2000#338).
+- CH2 offset pin (pad 2) is high-Z until a word is written: `pos_sync` writes the range's nominal word when there is no cal.
 - Digital + dual: gateware models it (`rtl/scope_capture.py dig_dual_check`); firmware does not use it yet (digital is single-channel only).
 - Resources, Diamond r8: 1076 LUT4, 611 / 640 slices, 7 / 7 EBR; clkos setup +0.256 ns; one ODDR TRACE min-pulse-width error, as r7.
