@@ -85,7 +85,7 @@ void fpga_cfg_reset(void)
 
 int fpga_read(uint16_t addr, uint8_t *buf, size_t n)
 {
-	const bool hw = addr < 0x1C08u + n && addr + n > 0x1C00u;   /* STATUS / WPTRIG neighbourhood */
+	const bool hw = addr < 0x1C08u && addr + n > 0x1C00u;   /* overlaps STATUS / WPTRIG */
 
 	if (!hw && cfg_range(addr, n)) {
 		k_mutex_lock(&fpga_lock, K_FOREVER);
