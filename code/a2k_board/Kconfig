@@ -151,7 +151,7 @@ config AW2_USB
 
 config AW2_USB_HANTEK
     bool "Stock Hantek PC protocol on a vendor bulk interface (runtime USB personality)"
-    depends on AW2_USB
+    depends on AW2_USB && AW2_AWG && AW2_CALIBRATION
     default y
     help
       Both USB personalities are in the image; `usbmode hantek|default` picks one at the next boot.

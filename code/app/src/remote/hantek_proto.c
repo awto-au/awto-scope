@@ -8,11 +8,14 @@
 #include <zephyr/shell/shell.h>
 #include <zephyr/sys/util.h>
 #include "a2k/dsp/scale.h"
+#include "a2k_board/awg.h"
 #include "a2k_board/dmm.h"
 #include "a2k_board/fpga.h"
 #include "a2k_board/unit_id.h"
 #include "a2k_board/usb_scope.h"
 #include "scope_acq.h"
+#include "scope_autoset.h"
+#include "scope_cfg.h"
 
 LOG_MODULE_REGISTER(hantek, LOG_LEVEL_INF);
 
@@ -21,7 +24,8 @@ LOG_MODULE_REGISTER(hantek, LOG_LEVEL_INF);
 #define VERSION_LEN 20
 #define WAVE_MAX    6144u     /* stock capture buffer; a longer window overruns it there */
 #define KEY_Q       8
-#define AWG_MAX_MV  10000     /* the cal formula saturates its 16-bit word beyond this */
+#define ARB_BYTES   (2u * A2K_AWG_PTS)   /* stock: slot complete at 0x400 bytes */
+#define HPOS_MID    150       /* stock trigger position, 25 per div from the left edge */
 #define LEVEL_BIAS  28        /* stock level + 100 -> ADC code: 128 + level = value + 28 */
 
 static struct ht_scope s_sc;
@@ -38,22 +42,6 @@ static struct scope_frame s_frame;
 static struct {
 	uint16_t cmds, ignored, refused, waves;
 } s_st;
-
-__weak void hantek_hook_scope(uint8_t cmd, const struct ht_scope *s)
-{
-	ARG_UNUSED(cmd);
-	ARG_UNUSED(s);
-}
-
-__weak void hantek_hook_function(uint8_t fn)
-{
-	ARG_UNUSED(fn);
-}
-
-__weak void hantek_hook_awg(const struct ht_awg *a)
-{
-	ARG_UNUSED(a);
-}
 
 bool hantek_proto_key(uint8_t code)
 {
@@ -121,6 +109,32 @@ static void wave_done(void)
 	}
 }
 
+static void ch_apply(unsigned int ch, unsigned int idx)
+{
+	const uint8_t v = s_sc.ch[ch][idx];
+
+	switch (idx) {
+	case HT_CH_ON:
+		scope_ch_set_on(ch, v);
+		break;
+	case HT_CH_COUPLE:
+		scope_ch_set_coupling(ch, v);   /* 0 AC, 1 DC, 2 GND in both */
+		break;
+	case HT_CH_PROBE:
+		scope_ch_set_probe(ch, v);
+		break;
+	case HT_CH_BW:
+		scope_ch_set_bw_limit(ch, v);
+		break;
+	case HT_CH_VDIV:
+		scope_ch_set_vdiv(ch, v);
+		break;
+	default:
+		scope_ch_set_vpos(ch, (int)v - 100);
+		break;
+	}
+}
+
 static void scope_set(const struct ht_req *r)
 {
 	const bool action = r->cmd == HT_SC_RESET || r->cmd == HT_SC_AUTO;
@@ -149,8 +163,24 @@ static void scope_set(const struct ht_req *r)
 	case HT_SC_LEVEL_H:
 		trigger_apply();
 		break;
+	case HT_SC_HPOS:
+		scope_set_hpos(CLAMP((HPOS_MID - s_sc.hpos) * 2, -SCOPE_HPOS_MAX, SCOPE_HPOS_MAX));
+		break;
+	case HT_SC_SRC:
+		if (s_sc.src < SCOPE_CHANNELS) {
+			scope_set_trig_src(s_sc.src);
+		}
+		break;
+	case HT_SC_SWEEP:
+		scope_set_sweep(s_sc.sweep);
+		break;
+	case HT_SC_AUTO:
+		scope_autoset_start();
+		break;
 	default:
-		hantek_hook_scope(r->cmd, &s_sc);   /* channel params, hpos, source, sweep, autoset */
+		if (r->cmd < 12) {
+			ch_apply(r->cmd / 6u, r->cmd % 6u);
+		}
 		break;
 	}
 }
@@ -329,35 +359,37 @@ static void dmm_read(void)
 
 /* ── AWG ─────────────────────────────────────────────────────────────── */
 
-static int16_t awg_sine(void *ctx, unsigned int i)
-{
-	return a2k_awg_sample(ctx, i);
-}
+static uint16_t s_arb_n;   /* bytes of the slot being uploaded */
 
-static int awg_apply(void)
+/* Stock: samples are int16 big endian, packet byte 1 is the total length, data from byte 6. */
+static void arb_upload(const struct ht_req *r)
 {
-	const uint32_t hz = (s_awg.out && s_awg.type == HT_AWG_SINE) ? s_awg.freq : 0;
-	const int32_t amp_mv = MIN((int32_t)s_awg.amp_mv, AWG_MAX_MV);
-	const int32_t off_mv = MIN((int32_t)s_awg.off_mv, AWG_MAX_MV) * (s_awg.off_neg ? -1 : 1);
-	uint16_t amp, off;
+	static int16_t s_arb[A2K_AWG_PTS];
+	const unsigned int slot = ht_d8(r, 0);
+	const size_t n = (r->nd > 1 && r->len > 6) ? MIN((size_t)r->len - 6, r->nd - 1) : 0;
 
-	if (unit_id_awg_present() == 0) {
-		return -ENODEV;
+	if (slot < 1 || slot > A2K_AWG_SLOTS) {
+		s_arb_n = 0;
+		return;
 	}
-	fpga_awg_volts(amp_mv, off_mv, &amp, &off);
-	static const struct a2k_awg_shape sine = { .type = A2K_AWG_SINE };
-	int rc = hz ? fpga_awg_table(awg_sine, (void *)&sine, amp, off, false) : 0;
-
-	return rc ?: fpga_awg_set(hz, true, 0);
+	for (size_t i = 0; i + 1 < n && s_arb_n < ARB_BYTES; i += 2, s_arb_n += 2) {
+		s_arb[s_arb_n / 2] = (int16_t)((r->d[1 + i] << 8) | r->d[2 + i]);
+	}
+	if (s_arb_n >= ARB_BYTES) {
+		s_arb_n = 0;
+		if (awg_arb_store(slot - 1, s_arb) == 0 && slot == 1) {
+			awg_set_type(A2K_AWG_ARB1);
+			s_awg.type = HT_AWG_ARB_FIRST;
+		}
+	}
 }
 
 static void awg_set(const struct ht_req *r)
 {
-	int err;
+	int err = 0;
 
 	if (r->cmd == 7) {
-		s_st.refused++;
-		LOG_WRN("awg arb upload slot %u not supported", ht_d8(r, 0));
+		arb_upload(r);
 		return;
 	}
 	if (!ht_awg_set(&s_awg, r)) {
@@ -365,16 +397,34 @@ static void awg_set(const struct ht_req *r)
 		LOG_WRN("awg set %02x = %02x ignored", r->cmd, ht_d8(r, 0));
 		return;
 	}
-	if (r->cmd >= 4 && r->cmd <= 6) {
-		hantek_hook_awg(&s_awg);   /* duty / trapezoid: no backend, stored for readback */
-		return;
+	switch (r->cmd) {
+	case 0:
+		err = awg_set_type(s_awg.type);
+		break;
+	case 1:
+		err = awg_set_freq(s_awg.freq);
+		break;
+	case 2:
+		err = awg_set_peak_mv(s_awg.amp_mv);
+		break;
+	case 3:
+		err = awg_set_offset_mv(s_awg.off_neg ? -(int32_t)s_awg.off_mv : (int32_t)s_awg.off_mv);
+		break;
+	case 4:
+		err = awg_set_square_duty(s_awg.square);
+		break;
+	case 5:
+		err = awg_set_ramp_sym(s_awg.ramp);
+		break;
+	case 6:
+		err = awg_set_trap(s_awg.rise, s_awg.flat, s_awg.fall);
+		break;
+	default:
+		err = awg_enable(s_awg.out);
+		break;
 	}
-	if (r->cmd == 0 && s_awg.type != HT_AWG_SINE) {
-		hantek_hook_awg(&s_awg);
-	}
-	err = awg_apply();
 	if (err) {
-		LOG_WRN("awg apply failed (%d)", err);
+		LOG_WRN("awg %02x rejected (%d)", r->cmd, err);
 	}
 }
 
@@ -386,7 +436,6 @@ static void sys_set(const struct ht_req *r)
 	case 0:
 		if (ht_d8(r, 0) <= 2) {
 			s_fn = ht_d8(r, 0);
-			hantek_hook_function(s_fn);
 		}
 		break;
 	case 5:
@@ -429,7 +478,7 @@ static void sys_read(const struct ht_req *r)
 		len = HT_PKT;
 		break;
 	case 7:
-		len = ht_sys_pack_byte(3, unit_id_awg_present() > 0, s_tx);
+		len = ht_sys_pack_byte(3, awg_status()->ok, s_tx);
 		break;
 	case 9:
 		len = ht_sys_pack_text(9, unit_id_hantek_serial(), SERIAL_LEN, s_tx);

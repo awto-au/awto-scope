@@ -33,14 +33,13 @@ Code: `code/a2k_board/src/usb_scope.c` (transport), `code/app/src/remote/hantek_
 | Bank / cmd | State |
 |---|---|
 | 0 set: run/stop `0x0c`, cursor reset `0x0d`, timebase `0x0e`, trigger level `0x14`/`0x18`, slope `0x11` | applied (`0x18` band bytes ignored) |
-| 0 set: channel on/coupling/probe/BW/V/div/position, hpos `0x0f`, source `0x10`, sweep `0x12`, autoset `0x13` | stored; weak hook `hantek_hook_scope` |
+| 0 set: channel on/coupling/probe/BW/V/div/position, hpos `0x0f` (150 = centre, 25 per div), source `0x10`, sweep `0x12`, autoset `0x13` | applied via scope_cfg / scope_autoset |
 | 0 read `0x00`-`0x14`, `0x15`, `0x16`, `0x17` | served; run, timebase and trigger are read live |
 | 1 set mode 0-10, 1 read status | applied / served |
-| 2 set type/freq/amp/offset/output | applied for sine; other types stored, output stays off |
-| 2 set duty `4`/`5`, trapezoid `6` | stored (no backend) |
-| 2 set arb upload `7` | refused |
+| 2 set type/freq/amp/offset/duty/trapezoid/output | applied via the awg API (all 8 types) |
+| 2 set arb upload `7` | applied to RAM slot (not flash) |
 | 2 read tags 0-6 | served from the stored set; tag 6 returns the fall fraction (stock returns low) |
-| 3 set `0` function, `5` remote | stored; `hantek_hook_function` |
+| 3 set `0` function, `5` remote | stored (no UI switch) |
 | 3 set `1`, `0x0d` | ignored, as stock |
 | 3 set `2`-`4` FPGA reprogram, `6`-`0x0c`, `0x0e`/`0x0f` cal, serial, name table, factory setup | refused |
 | 3 read `0` function, `1` UID, `6` keys, `7` AWG present, `9` serial, `0x0a` version, `0x0c` FPGA ident | served |
@@ -48,6 +47,8 @@ Code: `code/a2k_board/src/usb_scope.c` (transport), `code/app/src/remote/hantek_
 | bank > 3, flag > 1 | ignored |
 
 **Where aw2 differs from stock**
+- Arb upload (bank 2 cmd 7): 512 samples stored to the RAM slot only; stock also writes flash. `:SOURce:ARB<n>:SAVE` persists (#307).
+- Hpos maps to scope_cfg as `(150 - value) * 2` in 1/50 div, clamped to +-250.
 - Unhandled reads re-send the previous reply; with none sent yet, nothing.
 - `0x16` data: both channels interleaved (CH1 first) when both enabled; total = `[5:7] + [7:9]` bytes, at most 6144, 64 per request. Capture depth is 256 samples per channel: windows up to 256 samples per channel are the centre slice, larger ones repeat samples across the record. A window that is not larger than the cursor restarts at 0 (stock underflows). First call stops the scope, the last restarts it.
 - `0x17`: one request streams CH1 then CH2 (enabled channels, 256 B each) in 64 B packets, then a zero length packet when the total is a multiple of 64.
