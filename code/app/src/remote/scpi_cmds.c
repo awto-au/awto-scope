@@ -140,25 +140,20 @@ static float trig_v_per_code(void)
 	struct scope_cfg c;
 
 	scope_cfg_get(&c);
-	return a2k_volts_per_code(scope_vdiv_mv(c.ch[c.trig_src].vdiv)) *
-	       (float)scope_probe_x(c.ch[c.trig_src].probe);
+	const unsigned int src = scope_acq_trig_src();
+
+	return a2k_volts_per_code(scope_vdiv_mv(c.ch[src].vdiv)) * (float)scope_probe_x(c.ch[src].probe);
 }
 
 static uint16_t trig_gain(void)
 {
-	struct scope_cfg c;
-
-	scope_cfg_get(&c);
-	return scope_acq_gain_ch(c.trig_src);
+	return scope_acq_gain_ch(scope_acq_trig_src());
 }
 
 /* Position codes the offset DAC adds to the trigger source's data: the level is in those codes. */
 static int trig_pos(void)
 {
-	struct scope_cfg c;
-
-	scope_cfg_get(&c);
-	return scope_acq_vpos_dac(c.trig_src);
+	return scope_acq_vpos_dac(scope_acq_trig_src());
 }
 
 /* :TRIGger:EDGe:LEVel <V>: stored as an ADC code, so it rescales if V/div changes. */
@@ -284,12 +279,12 @@ static scpi_result_t wav_source_q(scpi_t *ctx)
 	return SCPI_RES_OK;
 }
 
-/* Samples and V/div of channel ch in the port's frame; false (-240) if CH2 was not captured. */
+/* Samples and V/div of channel ch in the port's frame; false (-240) if that channel was not captured. */
 bool scpi_chan_data(scpi_t *ctx, uint8_t ch, const uint8_t **s, uint16_t *mv)
 {
 	const struct scope_frame *f = &port(ctx)->frame;
 
-	if (ch && !f->mv_per_div2) {
+	if (!scope_frame_has(f, ch)) {
 		SCPI_ErrorPush(ctx, SCPI_ERROR_HARDWARE_ERROR);
 		return false;
 	}
@@ -342,13 +337,10 @@ static bool wav_raw(scpi_t *ctx)
 static scpi_result_t wav_points_q(scpi_t *ctx)
 {
 	uint32_t n = FPGA_CAPTURE_DEPTH;
+	uint32_t seen = 0;
 
-	if (port(ctx)->raw) {
-		uint32_t seen = 0;
-
-		if (scope_acq_latest(&port(ctx)->frame, &seen) && wav_raw(ctx)) {
-			n = fpga_ring_depth();
-		}
+	if (scope_acq_latest(&port(ctx)->frame, &seen)) {
+		n = wav_raw(ctx) ? fpga_ring_depth() : FPGA_CAPTURE_DEPTH - port(ctx)->frame.valid_from;   /* roll: real points only */
 	}
 	SCPI_ResultUInt32(ctx, n);
 	return SCPI_RES_OK;
@@ -366,7 +358,7 @@ static scpi_result_t wav_preamble_q(scpi_t *ctx)
 	uint16_t mv;
 	const bool raw = wav_raw(ctx);
 	const float xinc = raw ? f->ring_ts : f->ts;
-	const uint32_t points = raw ? fpga_ring_depth() : FPGA_CAPTURE_DEPTH;
+	const uint32_t points = raw ? fpga_ring_depth() : FPGA_CAPTURE_DEPTH - f->valid_from;
 
 	if (!scpi_chan_data(ctx, port(ctx)->src, &s, &mv)) {
 		return scpi_qfail(ctx);
@@ -377,7 +369,7 @@ static scpi_result_t wav_preamble_q(scpi_t *ctx)
 	SCPI_ResultInt32(ctx, (int32_t)points);
 	SCPI_ResultInt32(ctx, 1);
 	SCPI_ResultFloat(ctx, xinc);
-	SCPI_ResultFloat(ctx, -(float)(points / 2) * xinc);
+	SCPI_ResultFloat(ctx, -(float)(raw ? points / 2 : f->trig_idx - f->valid_from) * xinc);   /* time of point 0 from the trigger */
 	SCPI_ResultInt32(ctx, 0);
 	SCPI_ResultFloat(ctx, a2k_volts_per_code(mv));
 	SCPI_ResultInt32(ctx, raw ? 0 : f->vpos[port(ctx)->src]);
@@ -436,7 +428,7 @@ static scpi_result_t wav_data_q(scpi_t *ctx)
 	if (wav_raw(ctx)) {
 		return wav_data_ring(ctx);
 	}
-	SCPI_ResultArbitraryBlock(ctx, s, FPGA_CAPTURE_DEPTH);
+	SCPI_ResultArbitraryBlock(ctx, s + port(ctx)->frame.valid_from, FPGA_CAPTURE_DEPTH - port(ctx)->frame.valid_from);
 	return SCPI_RES_OK;
 }
 

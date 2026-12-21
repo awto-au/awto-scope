@@ -297,10 +297,7 @@ scpi_result_t scpi_trig_source(scpi_t *ctx)
 
 scpi_result_t scpi_trig_source_q(scpi_t *ctx)
 {
-	struct scope_cfg c;
-
-	scope_cfg_get(&c);
-	SCPI_ResultMnemonic(ctx, c.trig_src ? "CHAN2" : "CHAN1");
+	SCPI_ResultMnemonic(ctx, scope_acq_trig_src() ? "CHAN2" : "CHAN1");   /* what the trigger acts on */
 	return SCPI_RES_OK;
 }
 
@@ -362,7 +359,10 @@ scpi_result_t scpi_tim_offset(scpi_t *ctx)
 	float tb = (float)a2k_tb_ns[scope_acq_get_timebase()] * 1e-9f;
 	float h = roundf(t / tb * SCOPE_HPOS_UNIT);
 
-	if (fabsf(h) > SCOPE_HPOS_MAX) {
+	int lo, hi;
+
+	scope_acq_hpos_range(&lo, &hi);   /* what the ring can place at this timebase and channel mode */
+	if (!(h >= (float)lo && h <= (float)hi)) {
 		SCPI_ErrorPush(ctx, SCPI_ERROR_DATA_OUT_OF_RANGE);
 		return SCPI_RES_ERR;
 	}
@@ -372,10 +372,7 @@ scpi_result_t scpi_tim_offset(scpi_t *ctx)
 
 scpi_result_t scpi_tim_offset_q(scpi_t *ctx)
 {
-	struct scope_cfg c;
-
-	scope_cfg_get(&c);
-	SCPI_ResultFloat(ctx, (float)c.hpos / SCOPE_HPOS_UNIT * (float)a2k_tb_ns[scope_acq_get_timebase()] * 1e-9f);
+	SCPI_ResultFloat(ctx, (float)scope_acq_hpos_effective() / SCOPE_HPOS_UNIT * (float)a2k_tb_ns[scope_acq_get_timebase()] * 1e-9f);
 	return SCPI_RES_OK;
 }
 
@@ -479,7 +476,11 @@ scpi_result_t scpi_meas_item_q(scpi_t *ctx)
 	float v = RIGOL_INVALID;
 	const char *unit;
 
-	scope_frame_meas(f, ch, 0, FPGA_CAPTURE_DEPTH, &m);
+	if (FPGA_CAPTURE_DEPTH - f->valid_from < 2) {   /* roll history just started */
+		SCPI_ErrorPush(ctx, SCPI_ERROR_DATA_CORRUPT);
+		return scpi_qfail(ctx);
+	}
+	scope_frame_meas(f, ch, f->valid_from, FPGA_CAPTURE_DEPTH - f->valid_from, &m);
 	if (m.ok[item]) {
 		v = a2k_meas_scaled((unsigned int)item, m.v[item], vpc, f->ts, &unit);
 		if (unit[0] == '%') {

@@ -585,7 +585,7 @@ static void show_meas_ch(unsigned int ch, const struct scope_cfg *c, int i0, int
 	const char *unit;
 	uint16_t mv = ch ? s_frame->mv_per_div2 : s_frame->mv_per_div;
 
-	if (!mv) {
+	if (!mv || !scope_frame_has(s_frame, ch)) {
 		set_text(s_meas[ch], ch ? "CH2 --" : "CH1 --");
 		return;
 	}
@@ -615,7 +615,7 @@ void screen_combined_render(void *ctx)
 	scope_cfg_get(&c);
 	float w = (float)A2K_HDIV * (float)a2k_tb_ns[s_frame->tb] * 1e-9f / s_frame->ts;
 	float first = SCOPE_ACQ_TRIG_INDEX - w / 2.0f;
-	int i0 = MAX(0, (int)ceilf(first));
+	int i0 = MAX(MAX(0, (int)ceilf(first)), s_frame->valid_from);
 	int i1 = MIN(FPGA_CAPTURE_DEPTH - 1, (int)floorf(first + w));
 	int n = 0;
 
@@ -624,7 +624,7 @@ void screen_combined_render(void *ctx)
 		s_pts[n].y = code_to_y_pos(s_frame->s[i], scope_acq_vpos_view(c.ch[0].vpos));
 	}
 	lv_line_set_points(s_trace1, s_pts, n);   /* re-set to invalidate */
-	lv_obj_set_hidden(s_trace1, !c.ch[0].on);
+	lv_obj_set_hidden(s_trace1, !c.ch[0].on || !scope_frame_has(s_frame, 0));
 	place_marker(s_mk1, code_to_y_pos(A2K_ZERO_CODE, c.ch[0].vpos));
 	lv_obj_set_hidden(s_mk1, !c.ch[0].on);
 	show_ch2(&c, i0, n);

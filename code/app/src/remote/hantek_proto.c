@@ -213,7 +213,7 @@ static const uint8_t NOT_READY[12] = { 0, 0, 0xff, 0xff, 0, 0, 0xff, 0xff, 0, 0,
 static bool wave_src(const uint8_t *src[2], unsigned int *nch)
 {
 	const bool en[2] = { s_sc.ch[0][HT_CH_ON], s_sc.ch[1][HT_CH_ON] };
-	const uint8_t *const data[2] = { s_frame.s, s_frame.mv_per_div2 ? s_frame.s2 : NULL };
+	const uint8_t *const data[2] = { scope_frame_has(&s_frame, 0) ? s_frame.s : NULL, scope_frame_has(&s_frame, 1) ? s_frame.s2 : NULL };
 	bool ok = true;
 
 	*nch = 0;
@@ -297,7 +297,7 @@ static void raw_read(void)
 	uint32_t seen = 0;
 	size_t total = 0;
 
-	if ((!en[0] && !en[1]) || !scope_acq_latest(&s_frame, &seen) || (en[1] && !s_frame.mv_per_div2)) {
+	if ((!en[0] && !en[1]) || !scope_acq_latest(&s_frame, &seen) || (en[0] && !scope_frame_has(&s_frame, 0)) || (en[1] && !scope_frame_has(&s_frame, 1))) {
 		s_tx[0] = HT_MARK;
 		send(1);
 		return;

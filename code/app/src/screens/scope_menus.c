@@ -99,7 +99,7 @@ static void v_tbpos(char *b, size_t n)
 {
 	char t[12];
 
-	a2k_fmt_si(t, sizeof(t), (float)cfg().hpos / SCOPE_HPOS_UNIT * (float)a2k_tb_ns[scope_acq_get_timebase()] * 1e-9f, "s");
+	a2k_fmt_si(t, sizeof(t), (float)scope_acq_hpos_effective() / SCOPE_HPOS_UNIT * (float)a2k_tb_ns[scope_acq_get_timebase()] * 1e-9f, "s");
 	snprintf(b, n, "%s", t);
 }
 
@@ -107,19 +107,21 @@ static void v_tbpos(char *b, size_t n)
 static bool arrow_time(uint8_t key)
 {
 	uint8_t tb = scope_acq_get_timebase();
-	int h = cfg().hpos;
+	int h = scope_acq_hpos_effective();
+	int lo, hi;
 
+	scope_acq_hpos_range(&lo, &hi);
 	switch (key) {
 	case KEY_UP:    scope_acq_set_timebase(tb > 0 ? tb - 1 : 0); return true;
 	case KEY_DOWN:  scope_acq_set_timebase(MIN(tb + 1, a2k_tb_count - 1)); return true;
-	case KEY_LEFT:  scope_set_hpos(h + 10); return true;   /* trigger moves left: later part shown */
-	case KEY_RIGHT: scope_set_hpos(h - 10); return true;
+	case KEY_LEFT:  scope_set_hpos(CLAMP(h + 10, lo, hi)); return true;   /* trigger moves left: later part shown */
+	case KEY_RIGHT: scope_set_hpos(CLAMP(h - 10, lo, hi)); return true;
 	default:        return false;
 	}
 }
 
 /* ---- TRIG ---- */
-static void v_src(char *b, size_t n) { snprintf(b, n, "CH%u", cfg().trig_src + 1); }
+static void v_src(char *b, size_t n) { snprintf(b, n, "CH%u", scope_acq_trig_src() + 1); }
 static void a_src(void) { scope_set_trig_src(cfg().trig_src ^ 1); }
 static void v_slope(char *b, size_t n)
 {

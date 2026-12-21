@@ -7,7 +7,7 @@
 #include "a2k_board/fpga.h"
 
 /* Trigger sits at this index of a frame at horizontal position 0: the screen centre. */
-#define SCOPE_ACQ_TRIG_INDEX (FPGA_CAPTURE_DEPTH / 2)
+#define SCOPE_ACQ_TRIG_INDEX ((int)(FPGA_CAPTURE_DEPTH / 2))
 #define SCOPE_ACQ_TRIG_MIN   8     /* trigger index range under horizontal position */
 #define SCOPE_ACQ_TRIG_MAX   248
 
@@ -26,7 +26,9 @@ struct scope_frame {
 	uint8_t  edge;                         /* FPGA_EDGE_* used */
 	uint8_t  tb;                           /* timebase step used (a2k_tb_ns index) */
 	uint8_t  decim;                        /* log2 decimation used (aw2 gateware; 0 on V07) */
-	uint8_t  trig_idx;                     /* index of the trigger sample (moves with horizontal position) */
+	uint8_t  trig_idx;                     /* index of the trigger sample, as placed by the capture (horizontal position, clamped to the ring) */
+	uint8_t  have;                         /* bit n: channel n's samples were captured (the others are not data) */
+	uint8_t  valid_from;                   /* roll: s[] / s2[] hold real points from this index on (history still filling) */
 	uint8_t  sweep;                        /* enum scope_sweep used */
 	uint8_t  src;                          /* trigger source channel used */
 	bool     roll;                         /* roll mode: s[] is a scrolling history, newest last */
@@ -45,6 +47,22 @@ struct scope_frame {
 	uint8_t  s[FPGA_CAPTURE_DEPTH];        /* CH1, oldest first, trigger at SCOPE_ACQ_TRIG_INDEX */
 	uint8_t  s2[FPGA_CAPTURE_DEPTH];       /* CH2, same time base; valid if mv_per_div2 */
 };
+
+/* The channel the trigger acts on: the trigger source setting with both channels on; the one channel on otherwise (stock). */
+unsigned int scope_acq_trig_src(void);
+
+static inline bool scope_frame_has(const struct scope_frame *f, unsigned int ch)
+{
+	return ch < 2 && (f->have >> ch & 1u) != 0;
+}
+
+/* Horizontal position the newest capture applied, in 1/SCOPE_HPOS_UNIT div (+ = trigger left of centre); the
+ * requested position where it can't be (ring too short at this timebase) differs. 0 before the first capture. */
+int scope_acq_hpos_applied(void);
+/* Positions the ring can place at the current timebase and channel mode, 1/SCOPE_HPOS_UNIT div (0..0: none: roll, digital). */
+void scope_acq_hpos_range(int *lo, int *hi);
+/* The set horizontal position limited to that range: what the next capture places. */
+int scope_acq_hpos_effective(void);
 
 /* Run captures, one per consumed frame, until stopped (the scope screen owns this). */
 void scope_acq_start(void);

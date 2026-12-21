@@ -342,7 +342,7 @@ static void update_trig_ui(const struct scope_cfg *c)
     char v[12], buf[24];
 
     scope_acq_get_trigger(&level, &edge);
-    unsigned int src = c->trig_src;
+    unsigned int src = scope_acq_trig_src();
     uint16_t gain = src ? s_frame->gain2 : s_frame->gain;   /* sample codes are gain-corrected */
 
     if (!gain) {
@@ -602,6 +602,7 @@ static void show_meter(void)
     char dc[12], ac[12], rms[12], buf[48];
 
     if (!meter_stream_feed(&s_meter, s_frame, 0, METER_FRAMES_DEFAULT) || !s_meter.last.valid) {
+        set_text(s_meter_val, "DC ---  AC ---  RMS ---");   /* CH1 off, or no reading yet */
         return;
     }
     a2k_fmt_si(dc, sizeof(dc), (float)s_meter.last.dc_uv * 1e-6f, "V");
@@ -622,10 +623,7 @@ static void show_slots(const struct scope_cfg *c, int i0, int n)
         char val[16] = "---", txt[40];
         const char *unit;
 
-        if (ch && !s_frame->mv_per_div2) {
-            ch = 0;
-        }
-        if (!have[ch] && c->ch[ch].on && n >= 2) {
+        if (!have[ch] && c->ch[ch].on && scope_frame_has(s_frame, ch) && n >= 2) {
             scope_frame_meas(s_frame, ch, i0, n, &m[ch]);
             have[ch] = true;
         }
@@ -699,7 +697,7 @@ static void show_ch2(const struct scope_cfg *c, int i0, int i1, float first, flo
 {
     struct trace *t = &s_tr[1];
 
-    if (!s_frame->mv_per_div2 || !c->ch[1].on) {
+    if (!scope_frame_has(s_frame, 1) || !c->ch[1].on) {
         if (t->obj) {
             lv_obj_set_hidden(t->obj, true);
         }
@@ -720,6 +718,10 @@ static void show_ch2(const struct scope_cfg *c, int i0, int i1, float first, flo
 /* X-Y: CH1 across, CH2 up, both on the vertical scale (square). */
 static void show_xy(const struct scope_cfg *c)
 {
+    if (!scope_frame_has(s_frame, 0) || !scope_frame_has(s_frame, 1)) {   /* needs both axes captured */
+        lv_obj_set_hidden(s_tr[0].obj, true);
+        return;
+    }
     for (int i = 0; i < FPGA_CAPTURE_DEPTH; i++) {
         int x = GRAT_W / 2 + (s_frame->s[i] - A2K_ZERO_CODE + scope_acq_vpos_view(c->ch[0].vpos)) * GRAT_H / CODES_FULL;
 
@@ -753,12 +755,12 @@ static void draw(const struct scope_cfg *c)
         float first = SCOPE_ACQ_TRIG_INDEX - w / 2.0f;
         int i1 = MIN(FPGA_CAPTURE_DEPTH - 1, (int)floorf(first + w));
 
-        i0 = MAX(0, (int)ceilf(first));
+        i0 = MAX(MAX(0, (int)ceilf(first)), s_frame->valid_from);   /* roll: points before valid_from don't exist yet */
         span_begin();
         for (int i = i0; i <= i1; i++, n++) {
             span_pt(col_x(i, first, w), code_to_y(s_frame->s[i], scope_acq_vpos_view(c->ch[0].vpos)));
         }
-        lv_obj_set_hidden(s_tr[0].obj, !c->ch[0].on);
+        lv_obj_set_hidden(s_tr[0].obj, !c->ch[0].on || !scope_frame_has(s_frame, 0));
         trace_commit(&s_tr[0]);
         show_ch2(c, i0, i1, first, w);
     }

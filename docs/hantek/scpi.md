@@ -43,7 +43,7 @@ The aw2 firmware speaks SCPI text. The commands are IEEE 488.2 common commands p
 | `:TRIGger:EDGe:SLOPe POSitive\|NEGative\|RFALl` `[?]` | FPGA trigger edge |
 | `:TRIGger:EDGe:LEVel <V>` `[?]` | CH1 volts. Stored as an ADC code, so it moves with V/div. Outside codes 8..247 gives -222. |
 | `:TIMebase[:MAIN]:SCALe <s>` `[?]` | Rounded up to the next 1-2-5 step, 5 ns..500 s/div (34 steps). 200 ms/div and slower roll. Above 500 s gives -222. aw2: the 6144 B ring covers up to 50 ms/div (decim 15, 805 ms); from 100 ms/div the MCU rolls one point per screen / 256 (mean of a forced capture), the history advances by the points that fell due. |
-| `:TIMebase[:MAIN]:OFFSet <s>` `[?]` | Trigger point delay, +-5 div; positive moves the trigger left. V07 only. |
+| `:TIMebase[:MAIN]:OFFSet <s>` `[?]` | Trigger point delay, +-5 div; positive moves the trigger left. The capture places the trigger at that frame sample (decimation goes coarser until the ring holds the position); -222 beyond +-5 div, and in roll and digital mode (no placement; `?` reads 0). |
 | `:TIMebase:MODE MAIN\|XY` `[?]` | Y-T or X-Y (CH1 across, CH2 up); the query reports `ROLL` at 200 ms/div and slower. |
 | `:CHANnel<1\|2>:SCALe <V>` `[?]` | Rounded up to the next OEM step (10 mV..10 V, 1-2-5). Above 10 V gives -222. |
 | `:CHANnel<n>:COUPling AC\|DC\|GND` `[?]` | GND grounds the input (RANGE[7:5]=111) and captures it for real, no synthetic line; the AC/DC relay is set to DC (stock leaves it where it was) |
@@ -52,11 +52,11 @@ The aw2 firmware speaks SCPI text. The commands are IEEE 488.2 common commands p
 | `:CHANnel<n>:INVert ON\|OFF` `[?]` | Inverts the captured samples about code 128; measurements follow. |
 | `:CHANnel<n>:PROBe 1\|10\|100\|1000` `[?]` | Display scaling only (volts, V/div label). |
 | `:CHANnel<n>:OFFSet <V>` `[?]` | Trace position at the current scale, +-4 div; moves the trace in the offset DAC (display shift on a unit without a scope cal). |
-| `:TRIGger:SWEep AUTO\|NORMal\|SINGle` `[?]` | Auto = REG17 bit0 set (completes without a trigger). Normal waits. Single waits once, then stops. |
-| `:TRIGger:EDGe:SOURce CHAN1\|CHAN2` `[?]` | Selects the channel the level refers to; the V07 source select is not decoded (trigger.md). |
+| `:TRIGger:SWEep AUTO\|NORMal\|SINGle` `[?]` | Auto force-triggers after the pre-trigger fill, `AUTO` until an edge ends a capture (`TD`). Normal waits for an edge (`WAIT`, the last frame stays; `:TFORce` gives one frame). Single waits once, then stops (`STOP`); `:RUN` re-arms. The meter always reads in Auto. |
+| `:TRIGger:EDGe:SOURce CHAN1\|CHAN2` `[?]` | Selects the channel the level refers to. With one channel on the trigger follows it (as stock); `?` reads the channel the trigger acts on. |
 | `:TRIGger:STATus?` | `AUTO`, `WAIT`, `TD`, `RUN` (roll), `STOP` |
 | `:TFORce` / `:TRIGger:HALF` / `:SINGle` / `:AUToscale` | Force one capture, level to the middle of the source trace, single capture, autoset |
-| `:WAVeform:SOURce CHAN1\|CHAN2` `[?]` | CH2 only with the stock V07 design (stock-capture.md); else -240 |
+| `:WAVeform:SOURce CHAN1\|CHAN2` `[?]` | A channel that was not captured (off) answers -240 to `:WAV:DATA?`, `:WAV:PRE?`, `:MEAS:ITEM?` (empty block / 9.9E37); roll returns only the real points so far (`:WAV:POINts?`, preamble count). |
 | `:WAVeform:FORMat BYTE` `[?]` | BYTE only |
 | `:WAVeform:MODE NORMal\|RAW` `[?]` | RAW = full depth of the aw2 ring: `:WAV:DATA?` streams the 6,144 B ring of the next capture (below); NORMal (default) = the 256-byte frame. Per port. The V07 backend, a stopped scope and image versions < 5 stay on the frame (stopped: `:WAV:DATA?` in RAW is an error, -200, with a zero block) |
 | `:WAVeform:POINts?` | `256`; `6144` in RAW on the aw2 ring |

@@ -50,14 +50,15 @@ static void reading(const a2k_meter_acc_t *a, unsigned ch, uint16_t mv, float ts
 
 static bool add_frame(a2k_meter_acc_t *a, const struct scope_frame *f, unsigned ch)
 {
-	const uint8_t *s = ch ? f->s2 : f->s;
+	const uint8_t *s = (ch ? f->s2 : f->s) + f->valid_from;   /* roll: only the real points */
+	const unsigned int n = FPGA_CAPTURE_DEPTH - f->valid_from;
 	a2k_measure_t m;
 
-	if (ch && !f->mv_per_div2) {
+	if (!scope_frame_has(f, ch)) {
 		return false;
 	}
-	a2k_measure(s, FPGA_CAPTURE_DEPTH, &m);
-	a2k_meter_add(a, s, FPGA_CAPTURE_DEPTH,
+	a2k_measure(s, n, &m);
+	a2k_meter_add(a, s, n,
 		      m.period_valid ? (uint32_t)(m.period_samples * 256.0f + 0.5f) : 0);
 	return true;
 }
