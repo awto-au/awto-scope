@@ -358,6 +358,30 @@ bool scope_acq_fresh(struct scope_frame *out)
 	return any;
 }
 
+bool scope_acq_next(struct scope_frame *out, uint32_t *seen)
+{
+	const struct acq_backend *be = s_be;
+	int64_t t0 = k_uptime_get();
+
+	if (!be) {
+		return false;
+	}
+	const int64_t limit_ms = fresh_limit_ms(be);
+
+	while (scope_acq_running()) {
+		if (scope_acq_latest(out, seen)) {   /* hands the capture thread its next go */
+			return true;
+		}
+		if (k_uptime_get() - t0 > limit_ms) {
+			LOG_WRN("scope_acq: no next frame in %lld ms (limit %lld ms)", k_uptime_get() - t0, limit_ms);
+			return false;
+		}
+		k_sem_give(&s_go);
+		k_sleep(K_MSEC(1));
+	}
+	return false;
+}
+
 bool scope_acq_settling(void)
 {
 	bool busy = s_be && scope_acq_running() && change_pending() && !armed_waiting();
@@ -1057,12 +1081,6 @@ static void acq_thread(void *a, void *b, void *c)
 			LOG_WRN("scope_acq: capture %lld ms, discard %lld ms (worst %u ms) rc=%d",
 				k_uptime_get() - c1, c1 - c0, be->worst_ms(s_work.tb), rc);
 		}
-		if (rc == 0) {
-			s_cap_gen = s_afe_applied;
-			s_cap_tb = s_work.tb;
-			s_cap_awg = awg_g;
-			s_cap_trig = gen;
-		}
 		if (rc) {
 			if (rc != -EAGAIN) {
 				LOG_WRN("scope_acq: capture failed rc=%d", rc);
@@ -1087,6 +1105,11 @@ static void acq_thread(void *a, void *b, void *c)
 			}
 		}
 		k_mutex_unlock(&s_lock);
+		/* settled only once the frame is readable: a poller woken by this must not see the previous frame (#345) */
+		s_cap_gen = s_afe_applied;
+		s_cap_tb = s_work.tb;
+		s_cap_awg = awg_g;
+		s_cap_trig = gen;
 		if (!s_work.roll && s_work.triggered) {
 			atomic_set(&s_state, SCOPE_ST_TRIGD);
 		}

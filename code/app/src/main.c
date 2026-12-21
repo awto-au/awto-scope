@@ -1,4 +1,6 @@
+#include <string.h>
 #include <zephyr/kernel.h>
+#include <zephyr/shell/shell.h>
 #include <zephyr/logging/log.h>
 #include "a2k_board/supervisor.h"
 #include "a2k/ui/screen_mgr.h"
@@ -39,6 +41,14 @@ static void go(const a2k_screen_ops_t *ops)
  * key and return by themselves; bench commands post DIAG_KEY_SHOW for the log. */
 static bool app_key(uint8_t key)
 {
+	switch (key) {   /* bench shell `screen`: map to the panel key, so the screen logic stays in one place */
+	case UI_SCREEN_SCOPE: key = KEY_SCOPE; break;
+	case UI_SCREEN_DMM:   key = KEY_DMM; break;
+	case UI_SCREEN_COMB:  key = KEY_HEAD; break;
+	case UI_SCREEN_AWG:   key = KEY_AWG; break;
+	case UI_SCREEN_MENU:  key = KEY_MENU; break;
+	default: break;
+	}
 	if (key == UI_CAL_OPEN) {   /* bench shell `ui cal`: same entry as Menu > Calibrate */
 		screen_cal_open();
 		return true;
@@ -79,6 +89,26 @@ static bool app_key(uint8_t key)
 	default:        return false;
 	}
 }
+
+#if defined(CONFIG_SHELL)
+/* `screen <scope|dmm|combined|awg|menu>`: bench path to the panel's mode keys, no keypad scan. */
+static int cmd_screen(const struct shell *sh, size_t argc, char **argv)
+{
+	static const struct { const char *n; uint8_t key; } t[] = {
+		{ "scope", UI_SCREEN_SCOPE }, { "dmm", UI_SCREEN_DMM }, { "combined", UI_SCREEN_COMB },
+		{ "awg", UI_SCREEN_AWG }, { "menu", UI_SCREEN_MENU },
+	};
+
+	for (size_t i = 0; argc > 1 && i < ARRAY_SIZE(t); i++) {
+		if (strcmp(argv[1], t[i].n) == 0) {
+			return supervisor_post(MSG_KEYPAD, t[i].key);
+		}
+	}
+	shell_error(sh, "screen scope|dmm|combined|awg|menu");
+	return -EINVAL;
+}
+SHELL_CMD_ARG_REGISTER(screen, NULL, "screen <scope|dmm|combined|awg|menu>: switch mode screen", cmd_screen, 2, 0);
+#endif
 
 int main(void)
 {

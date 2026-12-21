@@ -77,6 +77,9 @@ void scope_frame_meas(const struct scope_frame *f, unsigned int ch, unsigned int
 /* A frame whose capture started after this call (current settings); stopped: the newest.
  * Falls back to the newest on timeout. Returns false if there has been no capture. */
 bool scope_acq_fresh(struct scope_frame *out);
+/* The next frame after *seen (a consumer reading consecutive frames: one capture each, not two as scope_acq_fresh);
+ * false after the scope_acq_fresh bound or when stopped. */
+bool scope_acq_next(struct scope_frame *out, uint32_t *seen);
 /* Until no change (front end, timebase, AWG) is waiting to be captured and settled (awto-2000#303);
  * 0 at once if the scope is stopped. -ETIMEDOUT after the same bound as scope_acq_fresh. */
 int scope_acq_settle_wait(void);

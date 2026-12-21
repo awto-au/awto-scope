@@ -89,11 +89,15 @@ int meter_read(unsigned ch, unsigned frames, struct meter_reading *out)
 
 	frames = CLAMP(frames, 1u, A2K_METER_MAX_FRAMES);
 	k_mutex_lock(&s_lock, K_FOREVER);
+	uint32_t seen = 0;
+
 	for (unsigned i = 0; i < frames; i++) {
-		if (!scope_acq_fresh(&s_f)) {
+		/* first frame begins after the call; the rest are consecutive (a fresh one each would take two captures) */
+		if (i == 0 ? !scope_acq_fresh(&s_f) : !scope_acq_next(&s_f, &seen)) {
 			rc = -ENODATA;
 			break;
 		}
+		seen = s_f.seq;
 		if (st.acc.frames && (s_f.seq == st.seq || st.mv != (ch ? s_f.mv_per_div2 : s_f.mv_per_div))) {
 			break;     /* stopped (same frame again), or the range changed mid-read */
 		}

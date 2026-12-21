@@ -34,4 +34,11 @@
 #define UI_CAL_ABORT   0xC6
 #define UI_CAL_BACK    0xC7
 
+/* Virtual keys for the bench shell `screen <scope|dmm|combined|awg|menu>`: same screen switch as the panel key, no beep. */
+#define UI_SCREEN_SCOPE  0xD0
+#define UI_SCREEN_DMM    0xD1
+#define UI_SCREEN_COMB   0xD2
+#define UI_SCREEN_AWG    0xD3
+#define UI_SCREEN_MENU   0xD4
+
 #endif /* AW2_SCREENS_KEYS_H */
