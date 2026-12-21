@@ -89,6 +89,12 @@ static void commit(const struct scope_cfg *c)
 	scope_acq_kick();
 }
 
+void scope_cfg_touch(void)
+{
+	atomic_inc(&s_gen);
+	scope_acq_kick();
+}
+
 void scope_cfg_set(const struct scope_cfg *in)
 {
 	commit(in);

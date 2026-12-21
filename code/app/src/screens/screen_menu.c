@@ -9,6 +9,9 @@
 #endif
 #include "screens/keys.h"
 #include "screens/screen_cal.h"
+#ifdef CONFIG_AW2_DIAG_MODE
+#include "screens/screen_diag.h"
+#endif
 #include "a2k/ui/screen_mgr.h"
 #include "a2k_board/backlight.h"
 #include "a2k_board/persist.h"
@@ -17,7 +20,11 @@
 #include <zephyr/sys/util.h>
 #include <lvgl.h>
 
-enum { R_BACKLIGHT, R_DIM, R_OFF, R_SOUND, R_BOOT, R_USB, R_LANG, R_CAL, R_INFO, N_ROWS };
+enum { R_BACKLIGHT, R_DIM, R_OFF, R_SOUND, R_BOOT, R_USB, R_LANG, R_CAL,
+#ifdef CONFIG_AW2_DIAG_MODE
+       R_DIAG,
+#endif
+       R_INFO, N_ROWS };
 
 #ifdef HAVE_AUTO
 #define HINT "UP/DN L/R change  F1 Vehicle diag"   /* the long form is wider than the 320 px screen */
@@ -29,7 +36,11 @@ enum { R_BACKLIGHT, R_DIM, R_OFF, R_SOUND, R_BOOT, R_USB, R_LANG, R_CAL, R_INFO,
 #define VAL_W  150
 
 static const char *const s_name[N_ROWS] = {
-	"Backlight", "Dim after", "Auto power off", "Key sound", "Boot to", "USB mode", "Language", "Calibrate", "System info",
+	"Backlight", "Dim after", "Auto power off", "Key sound", "Boot to", "USB mode", "Language", "Calibrate",
+#ifdef CONFIG_AW2_DIAG_MODE
+	"Diag",
+#endif
+	"System info",
 };
 static const char *const s_dim_txt[] = { "Never", "30 s", "60 s", "90 s", "120 s" };
 static const char *const s_off_txt[] = { "Never", "5 min", "10 min", "20 min", "30 min" };
@@ -170,6 +181,12 @@ void screen_menu_key(void *ctx, uint8_t key)
 			screen_cal_open();
 			return;
 		}
+#ifdef CONFIG_AW2_DIAG_MODE
+		if (s_cur == R_DIAG) {
+			screen_diag_open();
+			return;
+		}
+#endif
 		if (s_cur == R_INFO) {
 			a2k_screen_set_root(&screen_home_ops, NULL);
 			return;

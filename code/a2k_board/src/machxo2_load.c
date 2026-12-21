@@ -28,6 +28,10 @@
 #define UNPARK_ACQ()
 #endif
 
+/* sh == NULL: the Diag screen loads the image, messages go to the log. */
+#define SH_PRINT(sh, ...) do { if (sh) { shell_print(sh, __VA_ARGS__); } else { LOG_INF(__VA_ARGS__); } } while (0)
+#define SH_ERR(sh, ...)   do { if (sh) { shell_error(sh, __VA_ARGS__); } else { LOG_ERR(__VA_ARGS__); } } while (0)
+
 #define SSPI_NODE  DT_NODELABEL(machxo2_sspi)
 #define PROBE_NODE DT_NODELABEL(fpga_spi)
 #if DT_NODE_HAS_STATUS(SSPI_NODE, okay) && DT_NODE_HAS_STATUS(PROBE_NODE, okay) && \
@@ -135,6 +139,9 @@ __maybe_unused static void burst_probe_report(const struct shell *sh, const stru
 			       uint32_t bytes, uint32_t burst_us)
 {
 	static const struct stm32_pclken pclk = STM32_CLOCK_INFO(0, DT_NODELABEL(spi1));
+	if (!sh) {
+		return;
+	}
 	SPI_TypeDef *spi = (SPI_TypeDef *)DT_REG_ADDR(DT_NODELABEL(spi1));
 	uint32_t apb = 0, div = 2U << ((spi->CR1 & SPI_CR1_BR_Msk) >> SPI_CR1_BR_Pos);
 	uint32_t wire_us;
@@ -219,16 +226,16 @@ static void report_ids(const struct shell *sh)
 	read32(F_IDCODE, &id);
 	read32(F_USERCODE, &uc);
 	read32(F_STATUS, &st);
-	shell_print(sh, "IDCODE 0x%08x (LCMXO2-1200 = 0x%08x)  USERCODE 0x%08x  status 0x%08x",
+	SH_PRINT(sh, "IDCODE 0x%08x (LCMXO2-1200 = 0x%08x)  USERCODE 0x%08x  status 0x%08x",
 		    id, IDCODE_1200, uc, st);
 }
 
 /* Failure path: REFRESH back to the CF image, then show who answers. */
 __maybe_unused static void recover(const struct shell *sh)
 {
-	shell_error(sh, "fpga: load failed, sending REFRESH");
+	SH_ERR(sh, "fpga: load failed, sending REFRESH");
 	if (refresh_locked(sh)) {
-		shell_error(sh, "fpga: refresh did not reach DONE");
+		SH_ERR(sh, "fpga: refresh did not reach DONE");
 	}
 	report_ids(sh);
 }
@@ -252,7 +259,7 @@ static void afe_resend(const struct shell *sh)
 			a = FPGA_AFE_DEFAULT;
 		}
 		rc = fpga_afe_apply(ch, &a);
-		shell_print(sh, "fpga: AFE CH%u resend rc=%d", ch + 1, rc);
+		SH_PRINT(sh, "fpga: AFE CH%u resend rc=%d", ch + 1, rc);
 	}
 }
 
@@ -297,29 +304,31 @@ static int cmd_refresh(const struct shell *sh, size_t argc, char **argv)
 	return rc;
 }
 
+#define INCBIN_IMAGE(sym, file) \
+	__asm__(".section .rodata." #sym ",\"a\"\n.balign 4\n.global " #sym "\n" #sym ":\n.incbin \"" file "\"\n.previous\n")
+
 #ifdef AW2_FPGA_IMAGE_FILE
-__asm__(".section .rodata.aw2_fpga_image,\"a\"\n.balign 4\n.global aw2_fpga_image\n"
-	"aw2_fpga_image:\n.incbin \"" AW2_FPGA_IMAGE_FILE "\"\n.previous\n");
+INCBIN_IMAGE(aw2_fpga_image, AW2_FPGA_IMAGE_FILE);
 extern const uint8_t aw2_fpga_image[];
-static const struct { uint32_t len, crc; } s_img_hdr = { AW2_FPGA_IMAGE_LEN, AW2_FPGA_IMAGE_CRC };
+#endif
+#ifdef AW2_DIAG_IMAGE_FILE
+INCBIN_IMAGE(aw2_diag_image, AW2_DIAG_IMAGE_FILE);
+extern const uint8_t aw2_diag_image[];
 #endif
 
-static int load_sram(const struct shell *sh)
+/* Whole Diamond .bit (header included: a stripped stream aborts, awto-2000#257) -> SRAM; caller holds s_lock and parks acquisition. */
+__maybe_unused static int load_image(const struct shell *sh, const uint8_t *img, uint32_t img_len, uint32_t img_crc)
 {
-#ifndef AW2_FPGA_IMAGE_FILE
-	shell_error(sh, "fpga: no image linked; build with -DAW2_FPGA_IMAGE_PATH=<Diamond .bit>");
-	return -ENOENT;
-#else
 	const uint32_t t_all = k_cycle_get_32();
 	uint32_t id = 0, uc, st = 0, t0;
 	int rc;
 
-	if (crc32_ieee(aw2_fpga_image, s_img_hdr.len) != s_img_hdr.crc) {
-		shell_error(sh, "fpga: image CRC mismatch, nothing sent");
+	if (crc32_ieee(img, img_len) != img_crc) {
+		SH_ERR(sh, "fpga: image CRC mismatch, nothing sent");
 		return -EBADMSG;
 	}
 	if (read32(F_IDCODE, &id) || id != IDCODE_1200) {
-		shell_error(sh, "fpga: IDCODE 0x%08x, want 0x%08x, nothing sent", id, IDCODE_1200);
+		SH_ERR(sh, "fpga: IDCODE 0x%08x, want 0x%08x, nothing sent", id, IDCODE_1200);
 		return -ENODEV;
 	}
 	rc = xfer(F_ENABLE_OFFLINE, NULL, 0);
@@ -351,7 +360,7 @@ static int load_sram(const struct shell *sh)
 	/* LSC_BITSTREAM_BURST + whole Diamond .bit (header included: stripped stream aborts, awto-2000#257) */
 	const struct spi_buf tb[2] = {
 		{ .buf = (void *)s_frames[F_BURST].b, .len = s_frames[F_BURST].len },
-		{ .buf = (void *)aw2_fpga_image, .len = s_img_hdr.len },
+		{ .buf = (void *)img, .len = img_len },
 	};
 	const struct spi_buf_set txs = { .buffers = tb, .count = 2 };
 
@@ -385,16 +394,71 @@ static int load_sram(const struct shell *sh)
 #ifdef CONFIG_AW2_FPGA
 	fpga_set_efb_framing(uc == AW2G_USERCODE);
 #endif
-	shell_print(sh, "fpga: loaded %u B, burst %u us at SCK cfg %u Hz, total %u us, USERCODE 0x%08x status 0x%08x",
-		    s_img_hdr.len, burst_us, (unsigned int)mx2_sspi_spec()->config.frequency, us_since(t_all), uc, st);
-	burst_probe_report(sh, &bp, s_img_hdr.len + s_frames[F_BURST].len, burst_us);
+	SH_PRINT(sh, "fpga: loaded %u B, burst %u us at SCK cfg %u Hz, total %u us, USERCODE 0x%08x status 0x%08x",
+		    img_len, burst_us, (unsigned int)mx2_sspi_spec()->config.frequency, us_since(t_all), uc, st);
+	burst_probe_report(sh, &bp, img_len + s_frames[F_BURST].len, burst_us);
 	afe_resend(sh);
 	return 0;
 fail:
 	recover(sh);
 	return rc;
+}
+
+static int load_sram(const struct shell *sh)
+{
+#ifndef AW2_FPGA_IMAGE_FILE
+	shell_error(sh, "fpga: no image linked; build with -DAW2_FPGA_IMAGE_PATH=<Diamond .bit>");
+	return -ENOENT;
+#else
+	return load_image(sh, aw2_fpga_image, AW2_FPGA_IMAGE_LEN, AW2_FPGA_IMAGE_CRC);
 #endif
 }
+
+#ifdef AW2_DIAG_IMAGE_FILE
+static bool s_diag;
+
+bool fpga_diag_active(void)
+{
+	return s_diag;
+}
+
+int fpga_diag_enter(uint32_t *load_us)
+{
+	const uint32_t t0 = k_cycle_get_32();
+
+	k_mutex_lock(&s_lock, K_FOREVER);
+	PARK_ACQ();
+	int rc = load_image(NULL, aw2_diag_image, AW2_DIAG_IMAGE_LEN, AW2_DIAG_IMAGE_CRC);
+
+	s_diag = rc == 0;
+	UNPARK_ACQ();
+	k_mutex_unlock(&s_lock);
+	if (load_us) {
+		*load_us = us_since(t0);
+	}
+	return rc;
+}
+
+int fpga_diag_exit(uint32_t *back_us)
+{
+	const uint32_t t0 = k_cycle_get_32();
+
+	k_mutex_lock(&s_lock, K_FOREVER);
+	PARK_ACQ();
+	int rc = refresh_locked(NULL);
+
+	if (!rc) {
+		afe_resend(NULL);
+		s_diag = false;
+	}
+	UNPARK_ACQ();
+	k_mutex_unlock(&s_lock);
+	if (back_us) {
+		*back_us = us_since(t0);
+	}
+	return rc;
+}
+#endif
 
 static int cmd_load_sram(const struct shell *sh, size_t argc, char **argv)
 {

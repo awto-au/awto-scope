@@ -56,6 +56,8 @@ void scope_cfg_set(const struct scope_cfg *in);
 void scope_cfg_defaults(struct scope_cfg *out);
 /* Bumped by every change; lets a screen redraw while stopped. */
 uint32_t scope_cfg_gen(void);
+/* Re-apply the front end and positions at the next capture (after an FPGA reload). */
+void scope_cfg_touch(void);
 
 void scope_ch_set_on(unsigned int ch, bool on);
 void scope_ch_set_vdiv(unsigned int ch, unsigned int step);

@@ -1,6 +1,6 @@
 # Test & Diag FPGA personality (TDG1)
 
-- Purpose: bring-up / calibration image, loaded to SRAM over the stock V07 (never flashed to config flash).
+- Purpose: bring-up / calibration image, loaded to FPGA SRAM (never flashed to config flash). Menu > Diag does it from the image stored in MCU flash (below).
 - Principle: anything the MCU can do is in the MCU. The FPGA does only what needs FPGA speed or pin access. Decision: awto-au/awto-2000#328 (2026-12-21).
 - Source: `fpga/hantek/rtl/testdiag/` (Amaranth), models in `td_models.py`, sims `td_sim_blocks.py` / `td_sim_top.py`.
 - Build: `fpga/hantek/scripts/run_testdiag_diamond_build.py --par-cost 1 --out <abs> --log <abs>` (features default `awg`; capture is always on).
@@ -8,6 +8,14 @@
 - Reuses aw2: PLL / ODDR top, EFB SPI front end (24 MHz), AFE 595 shifter, offset PWM, byte protocol. USERCODE `AW2G`. Image version 2.
 - Clocks: capture write in `sync` (125 MHz); sample playback and the protocol in `bus` (62.5 MHz). Reason: EBR clock-to-out ~5.2 ns + logic does not close at 125 MHz.
 - Removed (git history, commit `65c674a`): SPI link test (frame sync plus real transfers test the link), FPGA meter, entry-list AWG (HOLD / RAMP / JUMP / END).
+
+## Diag mode (Menu > Diag, CONFIG_AW2_DIAG_MODE)
+- Image: built from source at configure time by `fpga/hantek/scripts/td_image.py` (Diamond flow above), linked into the app with `.incbin`. Cache `~/.cache/awto-scope/td_image/td_<hash>.bit`, key = sha256 of the RTL, Diamond / Amaranth versions. No bitstream is committed.
+- Reproducible: the `.bit` header date is set to a fixed string; two independent builds are byte-identical.
+- Enter (`screen_diag.c`): `scope_acq_cal_begin()` parks acquisition, `fpga_diag_enter()` loads the image (same loader as `fpga load sram`), the screen shows the live `td_measure()` stats and an AWG player.
+- Exit (any key that leaves the screen): AWG stop, `fpga_diag_exit()` = REFRESH from config flash + front-end resend, `awg_resync()`, `scope_cfg_touch()`, acquisition resumes if it ran.
+- While open, `fpga_awg_set()` returns -EBUSY (the T&D image owns 0x1E20..). The `td` shell works; shell and screen share one lock.
+- Bench: `ui diag open|close|wave|rate|status`, then `td ...`; awto-2000 `scripts/diag_mode_bench.py`.
 
 ## Capture memory
 - Memory word = 72 bit = 4 x 18 bit (4 x EBR 512 x 18). Read as 16-byte slots: `CAP_MEM 0x4000 + word*16`, bytes 0..8 = word, little endian.

@@ -99,6 +99,13 @@ config AW2_FPGA_LOAD
       from FPGA config flash (awto-2000#336). Image for `fpga load sram --yes` is build-time input only:
       -DAW2_FPGA_IMAGE_PATH=<Diamond .bit> (never committed, not part of the default build).
 
+config AW2_DIAG_MODE
+    bool "Diag mode: Menu > Diag loads the Test & Diag FPGA image (built from source into MCU flash); awto-2000#328"
+    depends on AW2_FPGA_LOAD && SHELL
+    help
+      Build runs the Diamond flow (fpga/hantek/scripts/td_image.py, cached by source hash).
+      Exit refreshes the FPGA back to the scope image in config flash.
+
 config AW2_FPGA_CFG_WRITE
     bool "MachXO2 config-flash (CFG sector only) programmer shell: fpga cfg erase|wr|crc|done; awto-2000#336"
     depends on AW2_UFM && SPI && SHELL

@@ -8,6 +8,9 @@
 #include "screens/keys.h"
 #include "screens/screen_boot.h"
 #include "screens/screen_diagpage.h"
+#ifdef CONFIG_AW2_DIAG_MODE
+#include "screens/screen_diag.h"
+#endif
 #include "screens/screen_home.h"
 #include "screens/screen_splash.h"
 #include "screens/screen_waveform.h"
@@ -49,6 +52,12 @@ static bool app_key(uint8_t key)
 	case UI_SCREEN_MENU:  key = KEY_MENU; break;
 	default: break;
 	}
+#ifdef CONFIG_AW2_DIAG_MODE
+	if (key == UI_DIAG_OPEN) {
+		screen_diag_open();
+		return true;
+	}
+#endif
 	if (key == UI_CAL_OPEN) {   /* bench shell `ui cal`: same entry as Menu > Calibrate */
 		screen_cal_open();
 		return true;

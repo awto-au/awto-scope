@@ -34,6 +34,12 @@
 #define UI_CAL_ABORT   0xC6
 #define UI_CAL_BACK    0xC7
 
+/* Bench shell `ui diag <cmd>`; same handlers as the Diag screen keys. */
+#define UI_DIAG_OPEN   0xC8
+#define UI_DIAG_CLOSE  0xC9
+#define UI_DIAG_WAVE   0xCA
+#define UI_DIAG_RATE   0xCB
+
 /* Virtual keys for the bench shell `screen <scope|dmm|combined|awg|menu>`: same screen switch as the panel key, no beep. */
 #define UI_SCREEN_SCOPE  0xD0
 #define UI_SCREEN_DMM    0xD1

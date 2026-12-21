@@ -37,6 +37,7 @@ int  awg_set_square_duty(unsigned pct);           /* 1..99 */
 int  awg_set_ramp_sym(unsigned pct);              /* 1..99 */
 int  awg_set_trap(unsigned rise, unsigned high, unsigned fall);   /* each >= 1, sum <= 100 */
 int  awg_enable(bool on);
+int  awg_resync(void);                            /* after an FPGA reload: rewrite table and frequency of a running output */
 int  awg_defaults(void);                          /* sine 1 kHz, 1 V peak, 0 V, duty 50 / 25-25-25; output unchanged */
 
 uint32_t awg_freq_word(uint32_t freq_hz);

@@ -93,6 +93,7 @@ endif()
 
 # Optional bitstream linked into flash: .incbin of the whole Diamond .bit given at configure time, never in git.
 if(CONFIG_AW2_FPGA_LOAD)
+  set(_load_defs "")
   if(AW2_FPGA_IMAGE_PATH)
     set(_fpga_img ${AW2_FPGA_IMAGE_PATH})
   elseif(CONFIG_AW2_FPGA_IMAGE_PATH)
@@ -112,8 +113,41 @@ if(CONFIG_AW2_FPGA_LOAD)
     list(GET _fpga_info 1 _fpga_crc)
     message(STATUS "AW2 FPGA image: ${_fpga_img} ${_fpga_len} B crc32 ${_fpga_crc}")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_fpga_img})
-    set_source_files_properties(src/machxo2_load.c PROPERTIES
-      COMPILE_DEFINITIONS "AW2_FPGA_IMAGE_FILE=\"${_fpga_img}\";AW2_FPGA_IMAGE_LEN=${_fpga_len};AW2_FPGA_IMAGE_CRC=${_fpga_crc}u"
-      OBJECT_DEPENDS ${_fpga_img})
+    list(APPEND _load_defs "AW2_FPGA_IMAGE_FILE=\"${_fpga_img}\"" AW2_FPGA_IMAGE_LEN=${_fpga_len} AW2_FPGA_IMAGE_CRC=${_fpga_crc}u)
+    set_property(SOURCE src/machxo2_load.c APPEND PROPERTY OBJECT_DEPENDS ${_fpga_img})
+  endif()
+
+  # Diag mode (awto-2000#328): Test & Diag image built from source (Diamond, cached by source hash), linked into flash.
+  if(CONFIG_AW2_DIAG_MODE)
+    set(_repo ${CMAKE_CURRENT_SOURCE_DIR}/../..)
+    set(_td_bit ${CMAKE_CURRENT_BINARY_DIR}/td_image.bit)
+    file(GLOB _td_src ${_repo}/fpga/hantek/rtl/testdiag/*.py ${_repo}/fpga/hantek/diamond/testdiag/*)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_td_src} ${_repo}/fpga/hantek/rtl/afe_shift.py
+      ${_repo}/fpga/hantek/diamond/aw2/aw2_pins.py ${_repo}/fpga/hantek/diamond/aw2/spi_frontend_efb.v)
+    # Cold Diamond build ~30 s; the script's own stall guard is 60 s, its backstop 1200 s
+    # Zephyr's venv has no Amaranth: the gateware flow runs under the host python3 (AW2_TD_PYTHON overrides)
+    if(DEFINED ENV{AW2_TD_PYTHON})
+      set(_td_py $ENV{AW2_TD_PYTHON})
+    else()
+      find_program(_td_py python3 REQUIRED NO_CACHE)
+    endif()
+    execute_process(COMMAND ${_td_py} ${_repo}/fpga/hantek/scripts/td_image.py --out ${_td_bit}
+      TIMEOUT 1200 RESULT_VARIABLE _td_rc OUTPUT_VARIABLE _td_out ERROR_VARIABLE _td_err)
+    if(_td_rc)
+      message(FATAL_ERROR "CONFIG_AW2_DIAG_MODE: Test & Diag image build failed (needs Diamond, see tmp/logs/td_image.log): ${_td_err}")
+    endif()
+    execute_process(
+      COMMAND ${PYTHON_EXECUTABLE} -I -c
+        "import sys,zlib;d=open(sys.argv[1],'rb').read();print(len(d),zlib.crc32(d))" ${_td_bit}
+      OUTPUT_VARIABLE _td_info OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+    separate_arguments(_td_info)
+    list(GET _td_info 0 _td_len)
+    list(GET _td_info 1 _td_crc)
+    message(STATUS "AW2 Diag image: ${_td_out} crc32 ${_td_crc}")
+    list(APPEND _load_defs "AW2_DIAG_IMAGE_FILE=\"${_td_bit}\"" AW2_DIAG_IMAGE_LEN=${_td_len} AW2_DIAG_IMAGE_CRC=${_td_crc}u)
+    set_property(SOURCE src/machxo2_load.c APPEND PROPERTY OBJECT_DEPENDS ${_td_bit})
+  endif()
+  if(_load_defs)
+    set_property(SOURCE src/machxo2_load.c APPEND PROPERTY COMPILE_DEFINITIONS ${_load_defs})
   endif()
 endif()

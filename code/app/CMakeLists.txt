@@ -58,6 +58,7 @@ target_sources(app PRIVATE
     src/remote/scpi_misc.c
 )
 target_sources(app PRIVATE src/fonts/aw_s12.c src/fonts/aw_b16.c src/fonts/aw_u28.c)
+target_sources_ifdef(CONFIG_AW2_DIAG_MODE app PRIVATE src/screens/screen_diag.c)
 target_sources_ifdef(CONFIG_AW2_USB_HANTEK app PRIVATE src/remote/hantek_proto.c)
 target_sources_ifdef(CONFIG_AW2_KEY_TEST app PRIVATE src/screens/screen_boot.c src/screens/screen_diagpage.c)
 target_sources_ifdef(CONFIG_AW2_FONT_565 app PRIVATE src/screens/screen_fonts.c src/fonts/aw_rfont.c
