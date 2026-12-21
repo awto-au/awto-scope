@@ -16,7 +16,6 @@ then reads back wp_trig and the frozen window — proving the full stack.
 
 Amaranth, self-checked, emits aw2_gateware.v. Reuses ScopeCapture. The A/B offset balance is done by the MCU (awto-2000#316).
 """
-import math
 import os
 import re
 import sys
@@ -24,6 +23,7 @@ from amaranth import Elaboratable, Instance, Module, Signal, Cat, Const, Mux, si
 from amaranth.sim import Simulator
 from amaranth.back import verilog
 from amaranth.lib.cdc import FFSynchronizer
+from amaranth.lib.memory import Memory
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from scope_capture import ScopeCapture
@@ -51,33 +51,28 @@ R_PWM1L, R_PWM1H   = 0x1D10, 0x1D11   # CH1 offset PWM word (pin 3)
 R_PWM2L, R_PWM2H   = 0x1D12, 0x1D13   # CH2 offset PWM word (pin 2, drive enabled by R_FAST bit 2)
 R_FAST             = 0x1D20           # bit0 FAST CH1 (pin 4), bit1 FAST CH2 (pin 99), bit2 drive CH2 offset PWM (pin 2)
 R_FORCE            = 0x1C08           # bit0: forced trigger (fires once the ring is full)
-R_AWG_CTRL         = 0x1E20           # [0] run + DAC_PD low, [2:1] wave 0 sine 1 square 2 ramp 3 triangle,
-                                      # [3] pin 60 level (role unconfirmed), [5:4] pin 61: 0 low, 3 high, 1/2 125 MHz clock
+R_AWG_CTRL         = 0x1E20           # [0] run + DAC_PD low, [3] pin 60 level (role unconfirmed),
+                                      # [5:4] pin 61: 0 low, 3 high, 1/2 125 MHz clock
 R_AWG_FREQ         = 0x1E24           # 4 bytes LE; f = word * 125 MHz / 2^32
-R_AWG_AMP          = 0x1E28           # 2 bytes LE, stock REG1c scale: gain = word / 0x8000, bits [14:11] used
-R_AWG_OFF          = 0x1E2A           # 2 bytes LE, stock REG1e scale: 0x7FFF = 0 V, bits [15:4] used
-AWG_AMP_BITS       = 4                # gain = q / 16, q 0..15 (pipeline below is written for 4 terms)
+R_AWG_TAB          = 0x2000           # AWG table, write-only: sample i at +2i (low byte) and +2i+1 (bits [11:8]), committed on the odd byte
+AWG_PTS            = 512              # one period of final DAC codes (12 bit), played by the phase counter
 R_VER, R_PLL       = 0x1F08, 0x1F09   # version byte, bit0 = PLL lock
 RING_END           = 0x1800           # ring reads below this address (6144 B); registers from 0x1C00
 R_IDENT            = 0x1F10           # 4 bytes "AW2G"
 IDENT = b"AW2G"
-VERSION = 6        # 2 MINMAX decimation; 3 no on-chip interleave cal (MCU balances A/B); 4 digital mode; 5 ring 6144 B; 6 pre-fill reg
-RING_DEPTH = 6144  # byte-frontend ring: 4 x 1024 B + 2 x 512 x 16 bit = 6 EBR (the sine ROM is the 7th)
+VERSION = 7        # 2 MINMAX decimation; 3 no on-chip interleave cal (MCU balances A/B); 4 digital mode; 5 ring 6144 B; 6 pre-fill reg; 7 AWG plays an MCU-written 512 x 12 table
+RING_DEPTH = 6144  # byte-frontend ring: 4 x 1024 B + 2 x 512 x 16 bit = 6 EBR (the AWG table is the 7th)
 POST_BITS = 13
-SINE_MEM = "sine_rom.mem"   # pmi_rom init file, written next to the emitted Verilog
-
-
-def sine_q(i):
-    return round(2047 * math.sin((i + 0.5) * math.pi / 128))
+AWG_MEM = "awg_init.mem"    # pmi_ram_dp init file (mid-scale), written next to the emitted Verilog
 
 
 class Aw2Gateware(Elaboratable):
-    def __init__(self, depth=256, frontend="sck", rom_pmi=False):
+    def __init__(self, depth=256, frontend="sck", ram_pmi=False):
         # frontend "sck": fabric SPI slave on SCK (co-sim). "byte": byte-stream port in the
         # "bus" domain for an external SPI front-end (EFB on the 2D82), plus offset/FAST regs.
         assert frontend in ("sck", "byte")
         self.byte_mode = frontend == "byte"
-        self.rom_pmi = rom_pmi      # Diamond build: sine table as pmi_rom with its output register (EBR clock-to-out misses 8 ns otherwise)
+        self.ram_pmi = ram_pmi      # Diamond build: AWG table as pmi_ram_dp with its output register (EBR clock-to-out misses 8 ns otherwise)
         self.depth = depth
         self.aw = (depth - 1).bit_length()
         # AD9288 slices: one pair per fabric clock, A = the earlier sample
@@ -186,7 +181,7 @@ class Aw2Gateware(Elaboratable):
         r_fast = Signal(3)
         r_force = Signal()
         r_awg = Signal(8); r_freq = Signal(32)
-        r_amp = Signal(AWG_AMP_BITS, init=15); r_off = Signal(12, init=0x7FF)
+        aw_lo = Signal(8, reset_less=True); aw_we = Signal(); aw_addr = Signal(9); aw_data = Signal(12)
         m.d.comb += cap.force.eq(r_force)
         pll_s = Signal()
         if bm:
@@ -196,53 +191,32 @@ class Aw2Gateware(Elaboratable):
             m.d.bus += pcnt.eq(pcnt + 4)
             m.d.bus += [self.pwm_ch1.eq(pcnt >= r_pwm[0]), self.pwm_ch2.eq(pcnt >= r_pwm[1])]
             m.d.comb += [self.fast_ch1.eq(r_fast[0]), self.fast_ch2.eq(r_fast[1]), self.pwm2_oe.eq(r_fast[2])]
-            # ── AWG: 32-bit DDS at the 125 MHz DAC clock; config is quasi-static (bus -> sync).
-            # Pipelined (phase -> ROM index -> magnitude -> signed value -> scaled code) for timing.
+            # ── AWG: 32-bit DDS phase counter at the 125 MHz DAC clock indexes an MCU-written table of
+            # final DAC codes (amplitude and offset are baked in); config is quasi-static (bus -> sync).
             acc = Signal(32)
-            run = r_awg[0]; wave = r_awg[1:3]
-            ph1 = Signal(8, reset_less=True); idx1 = Signal(6, reset_less=True)
-            sg2 = Signal(); sg3 = Signal(); mag2 = Signal(11); mag3 = Signal(11)
-            sv3 = Signal(signed(12), reset_less=True)
+            run = r_awg[0]
             # 2 x 16 bit with a registered carry: the high half trails by one clock (bus -> sync path of the adder is short)
             acc_c = Signal()
             m.d.sync += [Cat(acc[:16], acc_c).eq(Mux(run, acc[:16] + r_freq[:16], 0)),
                          acc[16:].eq(Mux(run, acc[16:] + r_freq[16:] + acc_c, 0))]
-            m.d.sync += [ph1.eq(acc[24:]), idx1.eq(acc[24:30] ^ Cat(*[acc[30]] * 6))]
-            m.d.sync += [sg2.eq(ph1[7]), sg3.eq(sg2)]   # only the sine path waits for the ROM
-            if self.rom_pmi:   # address register + output register in the EBR: Q is mag3 (2 clocks after idx1)
-                m.submodules.sin_rom = Instance(
-                    "pmi_rom", p_pmi_addr_depth=64, p_pmi_addr_width=6, p_pmi_data_width=11, p_pmi_regmode="reg",
-                    p_pmi_gsr="disable", p_pmi_resetmode="sync", p_pmi_optimization="speed", p_pmi_init_file=SINE_MEM,
-                    p_pmi_init_file_format="hex", p_pmi_family="XO2", p_module_type="pmi_rom",
-                    i_Address=idx1, i_OutClock=ClockSignal("sync"), i_OutClockEn=Const(1), i_Reset=Const(0), o_Q=mag3)
+            q = Signal(12)
+            if self.ram_pmi:   # address register + output register in the EBR: Q is 2 clocks after the address
+                m.submodules.awg_ram = Instance(
+                    "pmi_ram_dp", p_pmi_wr_addr_depth=AWG_PTS, p_pmi_wr_addr_width=9, p_pmi_wr_data_width=12,
+                    p_pmi_rd_addr_depth=AWG_PTS, p_pmi_rd_addr_width=9, p_pmi_rd_data_width=12, p_pmi_regmode="reg",
+                    p_pmi_gsr="disable", p_pmi_resetmode="sync", p_pmi_optimization="speed", p_pmi_init_file=AWG_MEM,
+                    p_pmi_init_file_format="hex", p_pmi_family="XO2", p_module_type="pmi_ram_dp",
+                    i_Data=aw_data, i_WrAddress=aw_addr, i_RdAddress=acc[23:], i_WrClock=ClockSignal("bus"),
+                    i_RdClock=ClockSignal("sync"), i_WrClockEn=Const(1), i_RdClockEn=Const(1), i_WE=aw_we,
+                    i_Reset=Const(0), o_Q=q)
             else:
-                m.d.sync += mag3.eq(mag2)
-                with m.Switch(idx1):
-                    for i in range(64):
-                        with m.Case(i):
-                            m.d.sync += mag2.eq(sine_q(i))
-            # Adder-free: negative = one's complement; offset binary = flip the sign bit.
-            tri = Mux(ph1[7], ~ph1[:7], ph1[:7])
-            with m.Switch(wave):
-                with m.Case(0): m.d.sync += sv3.eq(Cat(mag3 ^ Cat(*[sg3] * 11), sg3))
-                with m.Case(1): m.d.sync += sv3.eq(Cat(*[~ph1[7]] * 11, ph1[7]))
-                with m.Case(2): m.d.sync += sv3.eq(Cat(Const(0, 4), ph1 ^ 0x80))
-                with m.Case(3): m.d.sync += sv3.eq(Cat(Const(0, 5), tri[:6], ~tri[6]))
-            # Stock output stage: code = offset - shape * gain (table is sent negated, DAC output
-            # inverting), 12 bit modular. Gain = sum of shifted copies (shift-add, no multiplier).
-            nb = AWG_AMP_BITS
-            tm = []
-            gate = Signal(nb)
-            m.d.sync += gate.eq(Mux(run, r_amp, 0))
-            for i in range(nb):
-                t = Signal(signed(12), name=f"awg_t{i}")
-                m.d.comb += t.eq(Mux(gate[i], sv3 >> (nb - i), 0))
-                tm.append(t)
-            # One 2-operand adder per clock: (t0+t1), (t2+t3) -> sum -> offset minus sum.
-            pa = Signal(12, reset_less=True); pb = Signal(12, reset_less=True); pab = Signal(12, reset_less=True)
-            m.d.sync += [pa.eq(tm[0] + tm[1]), pb.eq(tm[2] + tm[3]), pab.eq(pa + pb)]
-            m.d.sync += [self.dac_d.eq(r_off - pab),
-                         self.dac_pd.eq(~run), self.awg_mute.eq(r_awg[3]), self.p61.eq(r_awg[4:6])]
+                tab = Memory(shape=12, depth=AWG_PTS, init=[0x800] * AWG_PTS)
+                m.submodules.awg_ram = tab
+                wp = tab.write_port(domain="bus"); rp = tab.read_port(domain="sync")
+                q1 = Signal(12)
+                m.d.comb += [wp.addr.eq(aw_addr), wp.data.eq(aw_data), wp.en.eq(aw_we), rp.addr.eq(acc[23:])]
+                m.d.sync += [q1.eq(rp.data), q.eq(q1)]
+            m.d.sync += [self.dac_d.eq(q), self.dac_pd.eq(~run), self.awg_mute.eq(r_awg[3]), self.p61.eq(r_awg[4:6])]
 
         def paged(a, entries, act):
             """Two-level decode (page byte, then low byte): shares the page compare."""
@@ -270,8 +244,6 @@ class Aw2Gateware(Elaboratable):
                 w += [(R_POSTDLY + 1, [r_post[8:].eq(data)]),
                       (R_FILL, [r_fill[:8].eq(data)]), (R_FILL + 1, [r_fill[8:].eq(data[:POST_BITS - 8]), r_fill_en.eq(data[7])])]
                 w += [(R_AWG_FREQ + i, [r_freq[8 * i:8 * i + 8].eq(data)]) for i in range(4)]
-                w += [(R_AWG_AMP + 1, [r_amp.eq(data[7 - AWG_AMP_BITS:7])]),
-                      (R_AWG_OFF, [r_off[:4].eq(data[4:])]), (R_AWG_OFF + 1, [r_off[4:].eq(data)])]
             def do(v):
                 m.d[cfgd] += v
             paged(a, w, do)
@@ -312,11 +284,17 @@ class Aw2Gateware(Elaboratable):
                     with m.Case(P_DATA):
                         with m.If(is_wr):
                             decode_write(addr, self.rx_data)
+                            with m.If(addr[10:] == R_AWG_TAB >> 10):     # AWG table: low byte held, commit on the odd byte
+                                with m.If(~addr[0]):
+                                    m.d.bus += aw_lo.eq(self.rx_data)
+                                with m.Else():
+                                    m.d.comb += aw_we.eq(1)
                             m.d.bus += addr[:8].eq(addr[:8] + 1)
             with m.If(self.tx_pop & (phase == P_DATA) & ~is_wr):
                 m.d.bus += addr[:8].eq(addr[:8] + 1)      # bursts never cross a 256-byte page
             m.d.comb += [cap.rd_addr.eq(addr[:self.aw]), self.tx_data.eq(rdata),
                          self.tx_en.eq((phase == P_DATA) & ~is_wr)]
+            m.d.comb += [aw_addr.eq(addr[1:10]), aw_data.eq(Cat(aw_lo, self.rx_data[:4]))]
             read_mux(addr)
             return m
 
@@ -523,34 +501,39 @@ def simulate_byte():
             await ctx.tick("bus")
             hi[0] += ctx.get(dut.pwm_ch1); hi[1] += ctx.get(dut.pwm_ch2)
         res["duty"] = (hi[0] / 16384, hi[1] / 16384)
-        # AWG: sine at word 0x01000000 (256 clocks/period); defaults gain 15/16, offset word 0x7FFF
-        await frame(ctx, CMD_WRITE, 0x1E24, data=[0, 0, 0, 1])
-        await frame(ctx, CMD_WRITE, 0x1E20, data=[0x09])
-        async def awg_span(ctl):
-            await frame(ctx, CMD_WRITE, 0x1E20, data=[ctl])
-            smp = []
-            for _ in range(600):
-                await ctx.tick(); smp.append(ctx.get(dut.dac_d))
-            return min(smp[300:]), max(smp[300:])
-        for wavectl in (0x09, 0x0B, 0x0D, 0x0F):
-            lo, hi_ = await awg_span(wavectl)
-            res.setdefault("awg", []).append((wavectl, lo, hi_, ctx.get(dut.dac_pd), ctx.get(dut.awg_mute)))
-        # stock-equivalent setting: amp word 0x6665 rounded to its 4 bits = 0x6000 (gain 12/16), offset 0x7FFF
-        await frame(ctx, CMD_WRITE, 0x1E28, data=[0x00, 0x60, 0xFF, 0x7F])
-        res["awg_stock"] = await awg_span(0x09)
-        # offset word 0x9000 moves the centre down by 0x120 codes; amp 0 -> flat at the offset
-        await frame(ctx, CMD_WRITE, 0x1E2A, data=[0x00, 0x90])
-        res["awg_ofs"] = await awg_span(0x09)
-        await frame(ctx, CMD_WRITE, 0x1E28, data=[0x00, 0x00])
-        res["awg_amp0"] = await awg_span(0x09)
+        # AWG: table of 512 codes written in 4 page frames; word 0x00800000 = one index per clock
+        tab = [(i * 7 + 5) & 0xFFF for i in range(AWG_PTS)]
+        for pg in range(4):
+            data = []
+            for i in range(128 * pg, 128 * pg + 128): data += [tab[i] & 0xFF, tab[i] >> 8]
+            await frame(ctx, CMD_WRITE, R_AWG_TAB + 256 * pg, data=data)
+        await frame(ctx, CMD_WRITE, 0x1E24, data=[0, 0, 0x80, 0])
+        await frame(ctx, CMD_WRITE, 0x1E20, data=[0x01])
+        smp = []
+        for _ in range(1100):
+            await ctx.tick(); smp.append(ctx.get(dut.dac_d))
+        smp = smp[300:]
+        o = tab.index(smp[0])
+        res["awg_play"] = (all(v == tab[(o + k) % AWG_PTS] for k, v in enumerate(smp)), len(set(smp)), ctx.get(dut.dac_pd), ctx.get(dut.awg_mute))
+        # a half-written sample (low byte only) must not reach the table; rewrite sample 3, the odd byte commits it
+        await frame(ctx, CMD_WRITE, R_AWG_TAB + 6, data=[0x11])
+        await frame(ctx, CMD_WRITE, R_AWG_TAB + 6, data=[0x11, 0x0A])
+        await frame(ctx, CMD_WRITE, 0x1E20, data=[0x00]); await bus_tick(ctx, 4)
+        await frame(ctx, CMD_WRITE, 0x1E24, data=[0, 0, 0x80, 0x00])
+        await frame(ctx, CMD_WRITE, 0x1E20, data=[0x01])
+        smp = []
+        for _ in range(700):
+            await ctx.tick(); smp.append(ctx.get(dut.dac_d))
+        res["awg_wr"] = 0xA11 in smp and tab[3] not in smp
         p61 = []
         for ctl in (0x19, 0x29, 0x39, 0x09):
             await frame(ctx, CMD_WRITE, 0x1E20, data=[ctl]); await bus_tick(ctx, 4); await ctx.tick(); await ctx.tick()
             p61.append(ctx.get(dut.p61))
         res["awg_p61"] = p61
         await frame(ctx, CMD_WRITE, 0x1E20, data=[0x00])
-        await bus_tick(ctx, 4); await ctx.tick(); await ctx.tick()
+        await bus_tick(ctx, 4); await ctx.tick(); await ctx.tick(); await ctx.tick()
         res["awg_off"] = (ctx.get(dut.dac_d), ctx.get(dut.dac_pd))
+        res["awg_tab0"] = tab[0]
         # forced trigger on a flat input at a new level: all 256 ring bytes must be rewritten
         flags["idle"] = 90
         for reg, v in ((0x1C08, 1), (0x1C18, 30), (0x1C14, 0)):
@@ -603,13 +586,9 @@ def simulate_byte():
                                     for c, st, wp, win in caps)
     ok_pwm = (res.get("cfgrd") == [0xA5] * 3 and res.get("fast") == (0, 1, 1)
               and abs(res["duty"][0] - (1 - 0x1234 / 65536)) < 0.01 and abs(res["duty"][1] - (1 - 0xABCD / 65536)) < 0.01)
-    awg = res.get("awg", [])
-    st, ofs, a0 = res.get("awg_stock", (0, 0)), res.get("awg_ofs", (0, 0)), res.get("awg_amp0", (0, 0))
-    ok_awg = (len(awg) == 4 and awg[0][1:] == (131, 3967, 0, 1) and awg[1][1:] == (131, 3967, 0, 1)
-              and abs(awg[2][1] - 142) <= 2 and awg[2][2] == 3967 and abs(awg[3][1] - 157) <= 2 and awg[3][2] == 3967
-              and abs(st[0] - 513) <= 2 and abs(st[1] - 3583) <= 2 and abs(ofs[0] - (0x900 - 1535)) <= 2
-              and abs(ofs[1] - (0x900 + 1535)) <= 2 and a0 == (0x900, 0x900)
-              and res.get("awg_p61") == [1, 2, 3, 0] and res.get("awg_off") == (0x900, 1))
+    play = res.get("awg_play", (False, 0, 0, 0))
+    ok_awg = (play == (True, AWG_PTS, 0, 0) and res.get("awg_wr") is True and res.get("awg_p61") == [1, 2, 3, 0]
+              and res.get("awg_off") == (res.get("awg_tab0"), 1))
     ok_force = bool(res.get("force", 0) & 0b100) and len(res.get("ring", [])) == 256 and 80 < min(res["ring"]) and max(res["ring"]) < 100
     mm = res.get("mmring", [])
     ok_mm = bool(res.get("mmst", 0) & 0b100) and len(mm) == 256 and set(mm) == {90}
@@ -630,7 +609,7 @@ def simulate_byte():
     for name, ok, info in (("capture", ok_cap, [c[1:] for c in caps]), ("pwm/fast", ok_pwm, (res.get("cfgrd"), res.get("fast"))),
                            ("ver/pll/ident", ok_id, res.get("ident")), ("afe", ok_afe, (res.get("afe_def"), res.get("afe_div")))):
         print(f"  byte frontend {name:<14}: {info}  {'PASS' if ok else 'FAIL'}")
-    for name, ok, info in (("awg", ok_awg, (awg, st, ofs, a0, res.get("awg_off"))),
+    for name, ok, info in (("awg", ok_awg, (play, res.get("awg_wr"), res.get("awg_p61"), res.get("awg_off"))),
                            ("forced trig", ok_force, res.get("force")),
                            ("minmax", ok_mm, (res.get("mmst"), sorted(set(mm)))),
                            ("digital", ok_dig, (res.get("dgst"), res.get("dgwp"), len(dg_bits) // 2))):
@@ -769,9 +748,9 @@ def simulate_ring(depth=RING_DEPTH):
 
 
 def emit_byte(path):
-    d = Aw2Gateware(depth=RING_DEPTH, frontend="byte", rom_pmi=True)
-    with open(os.path.join(os.path.dirname(os.path.abspath(path)), SINE_MEM), "w") as fh:
-        fh.write("".join(f"{sine_q(i):03x}\n" for i in range(64)))
+    d = Aw2Gateware(depth=RING_DEPTH, frontend="byte", ram_pmi=True)
+    with open(os.path.join(os.path.dirname(os.path.abspath(path)), AWG_MEM), "w") as fh:
+        fh.write("800\n" * AWG_PTS)
     v = verilog.convert(d, name="aw2_gateware", ports=d.ports())
     # zero-init blocks of the ring memories stop LSE inferring EBR; EBR powers up zero anyway
     v = re.sub(r"  initial begin\n(?:    \w+\[\d+\] = \d+'h0+;\n)+  end\n", "", v)

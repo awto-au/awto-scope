@@ -104,7 +104,7 @@ static void chan_add(struct chan *c, uint8_t x, uint8_t lo, uint8_t hi)
 {
 	c->n++;
 	c->sum += x;
-	c->sumsq += (uint32_t)x * x;
+	c->sumsq += (uint64_t)x * x;
 	c->min = MIN(c->min, x);
 	c->max = MAX(c->max, x);
 	c->clip += x == 0 || x == 255;

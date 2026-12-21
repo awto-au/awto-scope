@@ -1,5 +1,6 @@
 #include "remote/hantek_proto.h"
 
+#include "a2k/dsp/awg_wave.h"
 #include <errno.h>
 #include <string.h>
 #include <zephyr/kernel.h>
@@ -331,6 +332,11 @@ static void dmm_read(void)
 
 /* ── AWG ─────────────────────────────────────────────────────────────── */
 
+static int16_t awg_sine(void *ctx, unsigned int i)
+{
+	return a2k_awg_sample(ctx, i);
+}
+
 static int awg_apply(void)
 {
 	const uint32_t hz = (s_awg.out && s_awg.type == HT_AWG_SINE) ? s_awg.freq : 0;
@@ -348,7 +354,10 @@ static int awg_apply(void)
 		return stock_fpga_awg(amp, off, hz);
 	}
 #endif
-	return fpga_awg_set(0, hz, amp, off, true, 0);
+	static const struct a2k_awg_shape sine = { .type = A2K_AWG_SINE };
+	int rc = hz ? fpga_awg_table(awg_sine, (void *)&sine, amp, off, false) : 0;
+
+	return rc ?: fpga_awg_set(hz, true, 0);
 }
 
 static void awg_set(const struct ht_req *r)

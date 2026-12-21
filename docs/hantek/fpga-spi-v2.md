@@ -216,7 +216,7 @@ chip-ID, pin-status and the JTAG hooks; none of it is in `aw2_gateware` yet.
 
 ## aw2 evolution, step 4: 6144-byte ring (awto-2000#316, image version 5)
 
-- Ring = every EBR the AWG does not need: 7 EBR on the LCMXO2-1200HC, the AWG sine table is 1 (`idx1_5__I_0`, PDPW8KC 64 x 10 in the Diamond map report), the capture ring takes 6.
+- Ring = every EBR the AWG does not need: 7 EBR on the LCMXO2-1200HC, the AWG table is 1 (512 x 12 `pmi_ram_dp`, MCU-written at 0x2000, version 7), the capture ring takes 6.
   The 4 byte-lane memories of step 1-4 were 256 B total (64 deep each, 1/16 used).
 - Layout `ScopeCapture(split_mem=True, depth=6144)`: ring address = sample index, linear, no holes.
   - Words of 4 samples (2 pairs) are written once per 62.5 MHz bus clock as before. Words 0..1023 (ring bytes 0..4095): 4 byte-lane EBRs, 1024 x 8.

@@ -21,6 +21,8 @@ LOG_MODULE_REGISTER(a2k_fpga, LOG_LEVEL_INF);
 static a2k_drv_t s_status = { .name = "fpga" };
 static uint8_t s_last_status;
 static uint8_t s_ver;   /* FPGA_REG_VER at the last probe */
+static bool s_tab_ok;   /* AWG table in the FPGA holds the codes for s_tab_amp / s_tab_off */
+static uint16_t s_tab_amp, s_tab_off;
 
 static int fpga_probe(bool quiet);
 
@@ -28,6 +30,7 @@ void fpga_set_efb_framing(bool efb)
 {
 	fpga_efb = efb;
 	fpga_cfg_reset();
+	s_tab_ok = false;
 	s_status.ok = false;   /* backend follows the loaded image: aw2 when it answers, else stock */
 	if (!efb) {
 		return;
@@ -53,6 +56,11 @@ bool fpga_has_minmax(void)
 bool fpga_has_digital(void)
 {
 	return s_status.ok && s_ver >= 4;
+}
+
+bool fpga_has_awg_table(void)
+{
+	return s_status.ok && s_ver >= 7;
 }
 
 bool fpga_has_pre(void)
@@ -263,20 +271,54 @@ void fpga_awg_volts(int32_t peak_mv, int32_t off_mv, uint16_t *amp, uint16_t *of
 	*off = o < 0 ? 0 : o > 65535.0f ? 65535 : (uint16_t)o;
 }
 
-int fpga_awg_set(unsigned int wave, uint32_t hz, uint16_t amp, uint16_t off, bool pin60, unsigned int p61)
+static uint16_t awg_code(int16_t smp, uint16_t amp, uint16_t off)
 {
-	if (wave > 3 || hz > 62500000u) {
+	const int32_t d = (int32_t)smp * amp;   /* |d| < 2^30 */
+	const int32_t w = (int32_t)off - (d + (d < 0 ? -16383 : 16383)) / 32767;
+	const int32_t c = (w + 8) >> 4;
+
+	return c < 0 ? 0 : c > 4095 ? 4095 : (uint16_t)c;
+}
+
+int fpga_awg_table(int16_t (*sample)(void *ctx, unsigned int i), void *ctx, uint16_t amp, uint16_t off, bool force)
+{
+	static uint8_t page[256];   /* one page frame: the gateware address wraps inside a 256 B page */
+	const uint8_t hold[4] = { 0 };
+
+	if (!fpga_has_awg_table()) {
+		return -ENOTSUP;
+	}
+	if (!force && s_tab_ok && amp == s_tab_amp && off == s_tab_off) {
+		return 0;
+	}
+	s_tab_ok = false;
+	int rc = fpga_write(FPGA_REG_AWG_FREQ, hold, sizeof(hold));
+
+	for (unsigned int p = 0; rc == 0 && p < FPGA_AWG_PTS / 128; p++) {
+		for (unsigned int i = 0; i < 128; i++) {
+			const uint16_t c = awg_code(sample(ctx, p * 128 + i), amp, off);
+
+			page[2 * i] = c;
+			page[2 * i + 1] = c >> 8;
+		}
+		rc = fpga_write(FPGA_REG_AWG_TAB + p * sizeof(page), page, sizeof(page));
+	}
+	s_tab_ok = rc == 0;
+	s_tab_amp = amp;
+	s_tab_off = off;
+	return rc;
+}
+
+int fpga_awg_set(uint32_t hz, bool pin60, unsigned int p61)
+{
+	if (hz > 62500000u) {
 		return -EINVAL;
 	}
 	const uint32_t w = (uint32_t)(((uint64_t)hz << 32) / 125000000u);
 	const uint8_t freq[4] = { w, w >> 8, w >> 16, w >> 24 };
-	const uint32_t q = MIN(((uint32_t)amp + 0x400u) >> 11, 15u);   /* gateware gain = q / 16, max 15/16 */
-	const uint8_t ao[4] = { 0, q << 3, off, off >> 8 };            /* amp at 1E28, off at 1E2A */
-	const uint8_t ctrl = (hz ? BIT(0) : 0) | (wave << 1) | (pin60 ? BIT(3) : 0) | ((p61 & 3u) << 4);
+	const uint8_t ctrl = (hz ? BIT(0) : 0) | (pin60 ? BIT(3) : 0) | ((p61 & 3u) << 4);
 	int rc = fpga_write(FPGA_REG_AWG_FREQ, freq, sizeof(freq));
 
-	rc = rc ?: fpga_write(FPGA_REG_AWG_AMP, &ao[0], 2);
-	rc = rc ?: fpga_write(FPGA_REG_AWG_OFF, &ao[2], 2);
 	return rc ?: fpga_write(FPGA_REG_AWG_CTRL, &ctrl, 1);
 }
 

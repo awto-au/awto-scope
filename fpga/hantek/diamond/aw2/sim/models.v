@@ -75,13 +75,16 @@ endmodule
 
 module BB (input I, T, output O, inout B); assign B = T ? 1'bz : I; assign O = B; endmodule
 
-// pmi_rom, regmode "reg": address register then output register (Q 2 clocks after Address)
-module pmi_rom #(parameter pmi_addr_depth=64, pmi_addr_width=6, pmi_data_width=11, pmi_regmode="reg", pmi_gsr="disable",
-                 pmi_resetmode="sync", pmi_optimization="speed", pmi_init_file="none", pmi_init_file_format="hex",
-                 pmi_family="XO2", module_type="pmi_rom")
-  (input [pmi_addr_width-1:0] Address, input OutClock, OutClockEn, Reset, output reg [pmi_data_width-1:0] Q);
-  reg [pmi_data_width-1:0] mem [0:pmi_addr_depth-1];
-  reg [pmi_addr_width-1:0] a;
+// pmi_ram_dp, regmode "reg": address register then output register (Q 2 read clocks after RdAddress)
+module pmi_ram_dp #(parameter pmi_wr_addr_depth=512, pmi_wr_addr_width=9, pmi_wr_data_width=18,
+                    pmi_rd_addr_depth=512, pmi_rd_addr_width=9, pmi_rd_data_width=18, pmi_regmode="reg", pmi_gsr="disable",
+                    pmi_resetmode="sync", pmi_optimization="speed", pmi_init_file="none", pmi_init_file_format="binary",
+                    pmi_family="EC", module_type="pmi_ram_dp")
+  (input [pmi_wr_data_width-1:0] Data, input [pmi_wr_addr_width-1:0] WrAddress, input [pmi_rd_addr_width-1:0] RdAddress,
+   input WrClock, RdClock, WrClockEn, RdClockEn, WE, Reset, output reg [pmi_rd_data_width-1:0] Q);
+  reg [pmi_wr_data_width-1:0] mem [0:pmi_wr_addr_depth-1];
+  reg [pmi_rd_addr_width-1:0] a;
   initial $readmemh(pmi_init_file, mem);
-  always @(posedge OutClock) if (OutClockEn) begin a <= Address; Q <= mem[a]; end
+  always @(posedge WrClock) if (WrClockEn && WE) mem[WrAddress] <= Data;
+  always @(posedge RdClock) if (RdClockEn) begin a <= RdAddress; Q <= mem[a]; end
 endmodule

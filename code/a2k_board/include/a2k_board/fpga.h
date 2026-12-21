@@ -22,11 +22,11 @@
 #define FPGA_REG_PRE        0x1C1Au   /* ring bytes written before a trigger counts, 2 bytes LE [12:0], bit 15 enables; 0 = whole ring (image version >= 6) */
 #define FPGA_PRE_EN         BIT(15)
 #define FPGA_REG_FORCE      0x1C08u   /* bit0: forced trigger, fires once the ring is full (EFB image) */
-#define FPGA_REG_AWG_CTRL   0x1E20u   /* [0] run, [2:1] wave, [3] pin 60 level (EFB image) */
+#define FPGA_REG_AWG_CTRL   0x1E20u   /* [0] run, [3] pin 60 level, [5:4] pin 61 (EFB image) */
 #define FPGA_REG_AWG_FREQ   0x1E24u   /* 4 bytes LE, f = word * 125 MHz / 2^32 */
-#define FPGA_REG_AWG_AMP    0x1E28u   /* 2 bytes LE, stock REG1c scale; bits [14:11] used: gain = word / 0x8000, max 15/16 */
-#define FPGA_REG_AWG_OFF    0x1E2Au   /* 2 bytes LE, stock REG1e scale: 0x7FFF = 0 V; bits [15:4] used */
-#define FPGA_REG_VER        0x1F08u   /* image version byte: 2 = MINMAX decimation, 3 = no on-chip interleave cal, config regs write-only, 4 = digital mode, 5 = ring 6144 B, 13-bit wp_trig / post, 6 = pre-trigger fill register */
+#define FPGA_REG_AWG_TAB    0x2000u   /* write-only table, image version >= 7: sample i = 12-bit DAC code, low byte at +2i, bits [11:8] at +2i+1 */
+#define FPGA_AWG_PTS        512u      /* table length = one period */
+#define FPGA_REG_VER        0x1F08u   /* image version byte: 2 = MINMAX decimation, 3 = no on-chip interleave cal, config regs write-only, 4 = digital mode, 5 = ring 6144 B, 13-bit wp_trig / post, 6 = pre-trigger fill register, 7 = AWG plays an MCU-written 512 x 12 table */
 #define FPGA_REG_PWM1       0x1D10u   /* CH1 offset PWM word, 2 bytes LE, pad 3; CH2 at +2, pad 2 */
 #define FPGA_REG_FAST       0x1D20u   /* bit0 FAST CH1, bit1 FAST CH2, bit2 drive the CH2 offset pad (EFB image) */
 #define FPGA_FAST_CH1       BIT(0)
@@ -79,6 +79,7 @@ bool             fpga_has_minmax(void);
 bool             fpga_has_digital(void);
 /* Loaded image implements FPGA_REG_PRE (version >= 6). */
 bool             fpga_has_pre(void);
+bool             fpga_has_awg_table(void);
 /* Write FPGA_REG_PRE from t->pre (no-op before version 6). */
 int              fpga_write_pre(const struct fpga_trigger *t);
 /* Ring depth of the loaded image: FPGA_RING_DEPTH from version 5, else FPGA_CAPTURE_DEPTH. */
@@ -105,14 +106,17 @@ int              fpga_ring_read(uint16_t idx, uint8_t *buf, size_t n);
 typedef void (*fpga_chunk_fn)(uint8_t *chunk, size_t n, void *ctx);
 /* Same range streamed forward: fn gets each page-bounded chunk (<= FPGA_MAX_BURST, in buf, which must hold that; fn may change it). */
 int              fpga_ring_stream(uint16_t idx, size_t n, uint8_t *buf, fpga_chunk_fn fn, void *ctx);
-/* AWG on the aw2 DDS (EFB image): wave 0 sine, 1 square, 2 ramp, 3 triangle; hz <= 62.5 MHz.
- * amp/off use the stock REG1c/REG1e words (stock sine: amp 0x6665, off 0x7FFF = 0 V); amp is
- * rounded to the gateware's 4 bits (step 0x800, max 0x7800). pin60 = level on the amp enable/mute pin
- * (polarity unconfirmed). hz = 0 stops the output. */
+/* AWG on the aw2 DDS (EFB image, version >= 7): the FPGA plays a table of final DAC codes at hz <= 62.5 MHz;
+ * the MCU computes it. fpga_awg_table holds the output (frequency 0) while it rewrites the table,
+ * so fpga_awg_set follows it. pin60 = level on pin 60 (role unconfirmed). hz = 0 stops the output. */
 /* Stock volts -> words: amp = trunc(A * cal / 2.5 * 32767), off = 32767 - (V + trim) * cal / 2.5 * 32767,
  * cal/trim from the stock UFM block (1 / 0 when absent; *cal_ok tells which). */
 void             fpga_awg_volts(int32_t peak_mv, int32_t off_mv, uint16_t *amp, uint16_t *off, bool *cal_ok);
-int              fpga_awg_set(unsigned int wave, uint32_t hz, uint16_t amp, uint16_t off, bool pin60, unsigned int p61);
+/* Table from sample(ctx, i), i < FPGA_AWG_PTS, logical -32767..32767 (+ = positive output), scaled by the stock amp/off words:
+ * code = round((off - sample * amp / 32767) / 16), clamped to the 12-bit DAC range. Skipped when the table already holds
+ * these amp/off and force (shape changed) is false; the cache clears on every image load. -ENOTSUP before image version 7. */
+int              fpga_awg_table(int16_t (*sample)(void *ctx, unsigned int i), void *ctx, uint16_t amp, uint16_t off, bool force);
+int              fpga_awg_set(uint32_t hz, bool pin60, unsigned int p61);
 /* Offset PWM word for channel 0/1 (EFB image): pad high fraction = 1 - word / 65536. Channel 1 also
  * enables its output pad. */
 int              fpga_offset_set(unsigned int ch, uint16_t word);

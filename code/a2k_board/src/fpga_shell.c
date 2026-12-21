@@ -9,6 +9,7 @@
 #include <a2k_board/spi1.h>
 #include <zephyr/shell/shell.h>
 #include "fpga_priv.h"
+#include "a2k/dsp/awg_wave.h"
 #include "a2k/dsp/dig_decode.h"
 #include "a2k/util/hexarg.h"
 
@@ -250,6 +251,11 @@ static int cmd_offset(const struct shell *sh, size_t argc, char **argv)
 	return rc;
 }
 
+static int16_t shell_sample(void *ctx, unsigned int i)
+{
+	return a2k_awg_sample(ctx, i);
+}
+
 /* fpga awg <sine|square|ramp|tri|off> [hz] [peak_mV] [offset_mV] [raw] [mute0] [p61=0..3]
  * Volts as stock (stock UFM cal applied); raw: the two values are hex REG1c / REG1e words. */
 static int cmd_awg(const struct shell *sh, size_t argc, char **argv)
@@ -298,7 +304,13 @@ static int cmd_awg(const struct shell *sh, size_t argc, char **argv)
 	} else {
 		fpga_awg_volts(v1, neg2 ? -(int32_t)v2 : (int32_t)v2, &amp, &off, &cal_ok);
 	}
-	int rc = fpga_awg_set(wave, hz, amp, off, pin60, p61);
+	static const struct a2k_awg_shape shapes[] = {
+		{ .type = A2K_AWG_SINE }, { .type = A2K_AWG_SQUARE, .duty = { 50 } },
+		{ .type = A2K_AWG_RAMP, .duty = { 100 } }, { .type = A2K_AWG_RAMP, .duty = { 50 } },
+	};
+	int rc = hz ? fpga_awg_table(shell_sample, (void *)&shapes[wave], amp, off, true) : 0;
+
+	rc = rc ?: fpga_awg_set(hz, pin60, p61);
 
 	shell_print(sh, "fpga awg: %s %u Hz, REG1c 0x%04x REG1e 0x%04x%s, pin60=%d, p61=%u, rc=%d", hz ? argv[1] : "off", hz, amp,
 		    off, raw ? " (raw)" : cal_ok ? " (stock cal)" : " (no stock cal: 1/0)", pin60, p61, rc);

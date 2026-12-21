@@ -80,9 +80,6 @@ void fpga_cfg_reset(void)
 	s_cfg[0][0x18] = 30;                   /* post-trigger samples */
 	s_cfg[1][0x02] = 31;                   /* AFE shift divider */
 	s_cfg[1][0x11] = s_cfg[1][0x13] = 0x80; /* offset PWM words 0x8000 */
-	s_cfg[2][0x29] = 0x78;                 /* AWG gain 15/16 */
-	s_cfg[2][0x2A] = 0xF0;                 /* AWG offset 0x7FFF */
-	s_cfg[2][0x2B] = 0x7F;
 	k_mutex_unlock(&fpga_lock);
 }
 

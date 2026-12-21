@@ -204,16 +204,12 @@ static int awg_apply(bool table)
 		return rc;
 	}
 #endif
-	unsigned wave;
-
-	switch (s_cfg.type) {
-	case A2K_AWG_SINE:   wave = 0; break;
-	case A2K_AWG_SQUARE: wave = 1; break;   /* duty fixed at 50 % */
-	case A2K_AWG_RAMP:   wave = s_cfg.ramp_sym == 50 ? 3 : 2; break;
-	default:
-		return s_cfg.on ? -ENOTSUP : 0;
+	if (!s_cfg.on) {
+		return fpga_awg_set(0, true, 0);
 	}
-	return fpga_awg_set(wave, s_cfg.on ? s_cfg.freq_hz : 0, amp, off, true, 0);
+	int rc = fpga_awg_table(cur_sample, NULL, amp, off, table);
+
+	return rc ?: fpga_awg_set(s_cfg.freq_hz, true, 0);
 }
 
 static void touch(void)
