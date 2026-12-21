@@ -5,6 +5,7 @@
 #include "screens/screen_waveform.h"
 #include "screens/screen_dmm.h"
 #include "screens/screen_awg.h"
+#include "screens/ui_overlay.h"
 #include "a2k_board/persist.h"
 #include "a2k_board/unit_id.h"
 #include "a2k/ui/screen_mgr.h"
@@ -114,6 +115,7 @@ static void splash_enter(void *ctx)
 	lv_obj_set_style_image_recolor_opa(img, LV_OPA_COVER, 0);
 	lv_obj_align(img, LV_ALIGN_TOP_MID, 0, top + MARK_H + GAP);
 	lv_screen_load(s_scr);
+	ui_overlay_gauge_show(false);   /* top layer draws over every screen; not on the splash */
 	s_t0 = k_uptime_get();
 	s_pct = BL_ON_PCT;
 	s_fading = false;
@@ -125,6 +127,7 @@ static void splash_exit(void *ctx)
 	if (!s_fading) {   /* left early (key or mode key): undo any partial fade */
 		bl(BL_ON_PCT);
 	}
+	ui_overlay_gauge_show(true);
 	if (s_scr) {
 		lv_obj_delete(s_scr);
 		s_scr = NULL;
