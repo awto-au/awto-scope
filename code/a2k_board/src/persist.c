@@ -5,6 +5,7 @@
 #include <string.h>
 #include <zephyr/logging/log.h>
 #include "a2k_board/persist.h"
+#include "a2k_board/unit_id.h"
 #include "a2k_board/fpga.h"
 #include "a2k_board/dmm.h"
 #include "a2k_board/awg.h"
@@ -233,7 +234,7 @@ int persist_cal_save(uint8_t id)
 
 int persist_compact(void)
 {
-	struct ufm_blob live[4];
+	struct ufm_blob live[5];
 	struct persist_settings set;
 	size_t n = 0;
 
@@ -249,6 +250,10 @@ int persist_compact(void)
 	}
 	if (IS_ENABLED(CONFIG_AW2_SETTINGS_PERSIST)) {
 		live[n++] = (struct ufm_blob){ UFM_ID_SETTINGS, (const uint8_t *)&set, sizeof(set) };
+	}
+	if (unit_id_serial_valid()) {
+		live[n++] = (struct ufm_blob){ UFM_ID_SERIAL, (const uint8_t *)unit_id_hantek_serial(),
+					       strlen(unit_id_hantek_serial()) };
 	}
 	int rc = ufm_store_compact(live, n);
 

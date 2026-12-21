@@ -31,7 +31,7 @@ The aw2 firmware speaks SCPI text. The commands are IEEE 488.2 common commands p
 
 | Command | Reply / effect |
 |---|---|
-| `*IDN?` | `awto,<model>,<serial>,aw2-<ver>`. Model `2D82AUTO` with AWG, `2C82AUTO` without (`unit_id_model()`); serial = Hantek serial from the MachXO2 UFM, else the MCU UID in hex (`unit_id.c`; shell `id` shows both). Same string is the USB serial. |
+| `*IDN?` | `awto,<model>,<serial>,aw2-<ver>`. Model `2D82AUTO` with AWG, `2C82AUTO` without (`unit_id_model()`); serial = Hantek serial from the UFM record `UFM_ID_SERIAL` (set by `:SYSTem:SERial` or shell `serial`), else the MCU UID in hex (`unit_id.c`; shell `id` shows both). Same string is the USB serial; a changed serial reaches USB at the next enumeration (reset). |
 | `*RST` | Default scope setup (both channels 1 V/div DC, trigger code 128, rising, Auto sweep, 1 µs/div, position 0, Y-T), acquisition running. |
 | `*TST?` | `0` if an FPGA design answered (aw2 gateware or the stock V07 ident read), else `1` |
 | `*CLS` `*ESE[?]` `*ESR?` `*OPC[?]` `*SRE[?]` `*STB?` `*WAI` | IEEE 488.2 (library) |
@@ -85,6 +85,8 @@ The aw2 firmware speaks SCPI text. The commands are IEEE 488.2 common commands p
 | `:SYSTem:BACKlight:TIMeout <0\|30\|60\|90\|120>` `[?]` | Dim timeout in seconds, 0 = never; the menu steps. |
 | `:SYSTem:POWer:AUTOoff <0\|5\|10\|20\|30>` `[?]` | Auto power-off in minutes, 0 = never; the menu steps. |
 | `:SYSTem:BEEPer ON\|OFF` `[?]` | Key sound. |
+| `:SYSTem:SERial "<text>"` | Store the Hantek serial as a UFM log record (appends one record, no erase); 3..31 printable chars, no spaces, must contain `-`. Errors: -104 data type (not a string), -240 rejected or write failed. Kept across `persist_compact`. |
+| `:SYSTem:SERial?` | The serial `*IDN?` reports (the UID hex when none is stored). |
 | `:SYSTem:INFO?` | `"<model>","aw2 <git> <date>","n/a","<FPGA>"`; no PCB revision is readable. FPGA is `Hantek Vnn` or `aw2_gateware`. |
 | `:SYSTem:BATTery?` | `<level 0..4>,<charging 0\|1>`; the 5-bar gauge's top two bars both report 4. |
 | `:CURSor:MODE OFF\|MANual` `[?]` | Cursors on the scope screen. |

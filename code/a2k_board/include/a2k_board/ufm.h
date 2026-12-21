@@ -20,6 +20,7 @@ enum ufm_id {
 	UFM_ID_CAL_AWG   = 2,
 	UFM_ID_CAL_DMM   = 3,
 	UFM_ID_SETTINGS  = 4,
+	UFM_ID_SERIAL    = 5,   /* Hantek serial text, no NUL (awto-2000#253) */
 	UFM_ID_TEST      = 7,   /* shell save-test only */
 	UFM_ID_COUNT     = 8,
 };

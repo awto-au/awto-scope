@@ -1,4 +1,4 @@
-/* Unit identity: Hantek serial (MachXO2 UFM, read-only), MCU UID, AWG-present flag. */
+/* Unit identity: Hantek serial (UFM log record UFM_ID_SERIAL, awto-2000#253), MCU UID, AWG-present flag. */
 #include <zephyr/kernel.h>
 #include <zephyr/drivers/hwinfo.h>
 #include <zephyr/logging/log.h>
@@ -9,19 +9,15 @@
 #include <string.h>
 #include "a2k_board/unit_id.h"
 #include "a2k_board/machxo2_sspi.h"
+#include "a2k_board/ufm.h"
 
 LOG_MODULE_REGISTER(unit_id, LOG_LEVEL_INF);
 
 #define SSPI_NODE DT_NODELABEL(machxo2_sspi)
-#define HAVE_SSPI DT_NODE_HAS_STATUS(SSPI_NODE, okay)   /* IDCODE check gates the read (Renode fails it) */
+#define HAVE_SSPI DT_NODE_HAS_STATUS(SSPI_NODE, okay)
 
 #define IDCODE_LCMXO2_1200 0x012ba043u
 
-#define UFM_SERIAL_OFF  0x2B0
-#define PAGE            16
-#define SERIAL_PAGE0    (UFM_SERIAL_OFF / PAGE)
-#define SERIAL_PAGES    (UNIT_SERIAL_LEN / PAGE)
-#define CHUNK_PAGES     4   /* pages per read command: 5 x 16 B on the stack, first page repeats */
 
 static char s_hantek[UNIT_ID_STR_LEN];
 static char s_id[UNIT_ID_STR_LEN];
@@ -32,54 +28,6 @@ static uint8_t s_uid[UNIT_UID_LEN];
 static int8_t s_awg = -1;
 static bool s_serial_ok;
 
-#if HAVE_SSPI
-/* enable with a log line on timeout */
-static int enable_x(void)
-{
-	int rc = mx2_sspi_enable_x();
-
-	if (rc == -ETIMEDOUT) {
-		LOG_WRN("sspi busy 12 us after ISC_ENABLE_X (limit 8 polls), FPGA absent?");
-	}
-	return rc;
-}
-
-/* UFM pages SERIAL_PAGE0.. via sequential LSC_READ_UFM (first page of each command repeats). */
-static int read_ufm_serial(uint8_t out[UNIT_SERIAL_LEN])
-{
-	uint8_t buf[(CHUNK_PAGES + 1) * PAGE], init[4] = { MX2_OP_INIT_UFM, 0, 0, 0 };
-	uint32_t st;
-	int rc = enable_x();
-
-	if (rc) {
-		mx2_sspi_disable();
-		return rc;
-	}
-	mx2_sspi_op32(MX2_OP_READ_STATUS, &st);
-	if (!(st & MX2_ST_READ_EN)) {
-		mx2_sspi_disable();
-		return -EACCES;
-	}
-	mx2_sspi_xfer(init, 4, NULL, 0);
-	for (int p = 0; p < SERIAL_PAGE0 + SERIAL_PAGES; p += CHUNK_PAGES) {
-		uint8_t c[4] = { MX2_OP_READ_UFM, 0x10, 0, CHUNK_PAGES + 1 };
-
-		if (mx2_sspi_xfer(c, 4, buf, sizeof(buf))) {
-			mx2_sspi_disable();
-			return -EIO;
-		}
-		for (int i = 0; i < CHUNK_PAGES; i++) {
-			int page = p + i - SERIAL_PAGE0;
-
-			if (page >= 0 && page < SERIAL_PAGES) {
-				memcpy(&out[page * PAGE], &buf[(i + 1) * PAGE], PAGE);
-			}
-		}
-	}
-	mx2_sspi_disable();
-	return 0;
-}
-#endif /* HAVE_SSPI */
 
 static bool serial_ok(const uint8_t *s)
 {
@@ -96,34 +44,66 @@ static bool serial_ok(const uint8_t *s)
 	return true;
 }
 
-void unit_id_init(void)
+static void refresh_id(void)
 {
-	uint8_t ufm[UNIT_SERIAL_LEN];
-
-	hwinfo_get_device_id(s_uid, sizeof(s_uid));
-#if HAVE_SSPI
-	uint32_t id;
-
-	if (mx2_sspi_op32(MX2_OP_IDCODE, &id) || id != IDCODE_LCMXO2_1200) {
-		LOG_WRN("sspi IDCODE 0x%08x, UFM serial skipped", id);
-	} else if (read_ufm_serial(ufm) == 0 && serial_ok(ufm)) {
-		memcpy(s_hantek, ufm, UNIT_SERIAL_LEN);
-		s_serial_ok = true;
-	}
-#else
-	ARG_UNUSED(ufm);
-#endif
-	for (int i = 0; i < UNIT_UID_LEN; i++) {
-		snprintf(&s_id[i * 2], 3, "%02X", s_uid[i]);
-	}
+	memset(s_id, 0, sizeof(s_id));
 	if (s_serial_ok) {
 		strcpy(s_id, s_hantek);
+	} else {
+		for (int i = 0; i < UNIT_UID_LEN; i++) {
+			snprintf(&s_id[i * 2], 3, "%02X", s_uid[i]);
+		}
 	}
+	memset(unit_id_usb_sn, ' ', UNIT_SERIAL_LEN);
 	for (size_t i = 0; i < MIN(strlen(s_id), (size_t)UNIT_SERIAL_LEN); i++) {
-		unit_id_usb_sn[i] = s_id[i]; /* no NUL: space-padded fixed-length descriptor */
+		unit_id_usb_sn[i] = s_id[i];   /* no NUL: padded descriptor */
 	}
+}
+
+void unit_id_init(void)
+{
+	hwinfo_get_device_id(s_uid, sizeof(s_uid));
+#if HAVE_SSPI && defined(CONFIG_AW2_UFM)
+	uint8_t rec[UNIT_SERIAL_LEN];
+	size_t len = 0;
+
+	if (ufm_store_load(UFM_ID_SERIAL, rec, sizeof(rec), &len) == 0 && len < sizeof(rec)) {
+		rec[len] = 0;
+		if (serial_ok(rec)) {
+			snprintf(s_hantek, sizeof(s_hantek), "%s", (char *)rec);
+			s_serial_ok = true;
+		}
+	}
+#endif
+	refresh_id();
 	s_model[1] = (s_awg == 0) ? 'C' : 'D';
 	LOG_INF("unit id: serial %s, awg %d", s_serial_ok ? "ok" : "none", s_awg);
+}
+
+int unit_id_serial_set(const char *sn)
+{
+#if HAVE_SSPI && defined(CONFIG_AW2_UFM)
+	size_t n = sn ? strlen(sn) : 0;
+
+	if (n >= UNIT_SERIAL_LEN || !serial_ok((const uint8_t *)sn)) {
+		return -EINVAL;
+	}
+	bool was = ufm_writes_armed();
+
+	ufm_arm_writes(true);
+	int rc = ufm_store_save(UFM_ID_SERIAL, (const uint8_t *)sn, n);
+
+	ufm_arm_writes(was);
+	if (!rc) {
+		snprintf(s_hantek, sizeof(s_hantek), "%s", sn);
+		s_serial_ok = true;
+		refresh_id();   /* USB iSerial changes at the next enumeration */
+	}
+	return rc;
+#else
+	ARG_UNUSED(sn);
+	return -ENOTSUP;
+#endif
 }
 
 bool unit_id_serial_valid(void) { return s_serial_ok; }
@@ -161,5 +141,18 @@ static int cmd_id(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 SHELL_CMD_REGISTER(id, NULL, "unit identity: serial, UID, FPGA IDs, AWG", cmd_id);
+
+static int cmd_serial(const struct shell *sh, size_t argc, char **argv)
+{
+	if (argc < 2) {
+		shell_print(sh, "%s", s_serial_ok ? s_hantek : "(none)");
+		return 0;
+	}
+	int rc = unit_id_serial_set(argv[1]);
+
+	shell_print(sh, "serial set: %s (%d)", rc ? "FAIL" : "ok", rc);
+	return rc;
+}
+SHELL_CMD_ARG_REGISTER(serial, NULL, "serial [<text>]: show, or store as UFM record", cmd_serial, 1, 1);
 #endif
 

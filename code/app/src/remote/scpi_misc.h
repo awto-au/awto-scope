@@ -25,6 +25,8 @@ scpi_result_t scpi_sys_pow_auto_q(scpi_t *ctx);
 scpi_result_t scpi_sys_beep(scpi_t *ctx);
 scpi_result_t scpi_sys_beep_q(scpi_t *ctx);
 scpi_result_t scpi_sys_info_q(scpi_t *ctx);
+scpi_result_t scpi_sys_serial(scpi_t *ctx);
+scpi_result_t scpi_sys_serial_q(scpi_t *ctx);
 scpi_result_t scpi_sys_batt_q(scpi_t *ctx);
 scpi_result_t scpi_curs_mode(scpi_t *ctx);
 scpi_result_t scpi_curs_mode_q(scpi_t *ctx);
@@ -66,6 +68,8 @@ scpi_result_t scpi_curs_ixdel_q(scpi_t *ctx);
 	{ .pattern = "SYSTem:BEEPer", .callback = scpi_sys_beep }, \
 	{ .pattern = "SYSTem:BEEPer?", .callback = scpi_sys_beep_q }, \
 	{ .pattern = "SYSTem:INFO?", .callback = scpi_sys_info_q }, \
+	{ .pattern = "SYSTem:SERial", .callback = scpi_sys_serial }, \
+	{ .pattern = "SYSTem:SERial?", .callback = scpi_sys_serial_q }, \
 	{ .pattern = "SYSTem:BATTery?", .callback = scpi_sys_batt_q }, \
 	{ .pattern = "CURSor:MODE", .callback = scpi_curs_mode }, \
 	{ .pattern = "CURSor:MODE?", .callback = scpi_curs_mode_q }, \

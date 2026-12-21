@@ -4,14 +4,16 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define UNIT_SERIAL_LEN 32   /* UFM offset 0x2B0, NUL-terminated within 32 B */
+#define UNIT_SERIAL_LEN 32   /* UFM_ID_SERIAL record, text without NUL, at most 31 chars */
 #define UNIT_UID_LEN    12   /* APM32F103 96-bit UID (STM32F1 layout) */
 #define UNIT_ID_STR_LEN 33
 
-/* Read once at boot (UID, UFM serial, AWG flag). Never blocks past the SSPI bounds, never writes. */
+/* Read once at boot (UID, UFM serial, AWG flag). Never writes. */
 void unit_id_init(void);
 
 bool unit_id_serial_valid(void);
+/* Store the Hantek serial as UFM record (appends; arms writes for the call). -EINVAL if malformed. */
+int unit_id_serial_set(const char *sn);
 /* Hantek serial if valid, else UID hex. Stable pointer, set by unit_id_init(). */
 const char *unit_id_serial(void);
 /* USB iSerial text: UNIT_SERIAL_LEN chars, space padded, valid before unit_id_init(). */

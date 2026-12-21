@@ -6,6 +6,7 @@
 
 #include <errno.h>
 #include <stdio.h>
+#include <string.h>
 #include <zephyr/kernel.h>
 #include "a2k_board/persist.h"
 #include "a2k_board/backlight.h"
@@ -314,6 +315,28 @@ scpi_result_t scpi_sys_info_q(scpi_t *ctx)
 	SCPI_ResultText(ctx, "aw2 " AW2_FW_STR);
 	SCPI_ResultText(ctx, "n/a");
 	SCPI_ResultText(ctx, fpga);
+	return SCPI_RES_OK;
+}
+
+/* :SYSTem:SERial "<text>": store the Hantek serial as a UFM record; :SYSTem:SERial? reads it */
+scpi_result_t scpi_sys_serial(scpi_t *ctx)
+{
+	char buf[UNIT_SERIAL_LEN];
+	size_t len;
+
+	if (!SCPI_ParamCopyText(ctx, buf, sizeof(buf), &len, TRUE)) {
+		return SCPI_RES_ERR;
+	}
+	if (unit_id_serial_set(buf)) {
+		SCPI_ErrorPush(ctx, SCPI_ERROR_HARDWARE_ERROR);
+		return SCPI_RES_ERR;
+	}
+	return SCPI_RES_OK;
+}
+
+scpi_result_t scpi_sys_serial_q(scpi_t *ctx)
+{
+	SCPI_ResultText(ctx, unit_id_serial());
 	return SCPI_RES_OK;
 }
 
