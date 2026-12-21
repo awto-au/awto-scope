@@ -207,8 +207,11 @@ static int awg_apply(bool table)
 	if (!s_cfg.on) {
 		return fpga_awg_set(0, true, 0);
 	}
-	int rc = fpga_awg_table(cur_sample, NULL, amp, off, table);
+	int rc = fpga_awg_table(cur_sample, NULL, amp, off, table || !s_table_ok);   /* shape changed while off */
 
+	if (rc == 0) {
+		s_table_ok = true;
+	}
 	return rc ?: fpga_awg_set(s_cfg.freq_hz, true, 0);
 }
 
