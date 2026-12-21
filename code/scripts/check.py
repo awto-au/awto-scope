@@ -8,6 +8,7 @@
 - Each child tool: STALL s of no output = hung, killed. Each stage has an overall limit.
 - Log: tmp/logs/check.log. Build dirs: tmp/check-<name>/ (override with --build-root).
 - Env: AWTO_SCOPE_REPO (repo root), AWTO_ZEPHYR (west workspace, default /mnt/2tb/git/awto-zephyr).
+- Signing: the size image uses the MCUboot key at $AWTO_MCUBOOT_KEY, else ~/.config/awto/keys/awto_scope_mcuboot_ecdsa_p256.pem, so it boots on the unit; absent = bundled dev key (CI).
 """
 import argparse
 import json
@@ -188,6 +189,16 @@ def stage_host(F: Findings):
             F.parse("host-warn", lines)
 
 
+def signing_args():
+    """Sysbuild signing-key arg; the escaped quotes are required by Kconfig (docs/hantek/flash-layout.md)."""
+    key = Path(os.environ.get("AWTO_MCUBOOT_KEY", Path.home() / ".config/awto/keys/awto_scope_mcuboot_ecdsa_p256.pem"))
+    if key.is_file():
+        out(f"[size] signing with {key}")
+        return [f'-DSB_CONFIG_BOOT_SIGNATURE_KEY_FILE="{key}"']
+    out("[size] signing key not found: bundled dev key (image will not boot on the unit)")
+    return []
+
+
 def west_build(name, confs, limit, extra_cmake=()):
     bd = Path(os.environ.get("AWTO_CHECK_BUILD_ROOT", REPO / "tmp")) / f"check-{name}"
     env = dict(os.environ, ZEPHYR_BASE=str(ZEPHYR_WS / "zephyr"))
@@ -216,7 +227,8 @@ def stage_size(F: Findings):
     app = CODE / "app"
     argv = ["west", "build", "-p", "always", "-b", "hantek_2d82", "-d", str(bd), str(app), "--sysbuild",
             "-S", "mcuboot-hantek_2d82", "--", f"-DBOARD_ROOT={app}", f"-DDTS_ROOT={app}", f"-DSNIPPET_ROOT={app}",
-            "-DEXTRA_CONF_FILE=hw.conf;lcd_dma.conf", f"-DDTC_OVERLAY_FILE={app / 'boards' / 'hantek_2d82_hw.overlay'}"]
+            "-DEXTRA_CONF_FILE=hw.conf;lcd_dma.conf", f"-DDTC_OVERLAY_FILE={app / 'boards' / 'hantek_2d82_hw.overlay'}",
+            *signing_args()]
     rc, lines = run(argv, "west build size (sysbuild)", LIMIT_S["size"], cwd=str(ZEPHYR_WS), env=env)
     region = next((int(m.group(2)) for ln in lines if (m := re.match(r"^\s*FLASH:\s+(\d+) B\s+(\d+) B\s", ln))), None)
     signed = bd / "app" / "zephyr" / "zephyr.signed.bin"
