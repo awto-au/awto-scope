@@ -36,7 +36,7 @@ static void test_fmt(void)
 
 static void test_tb(void)
 {
-	/* 256 samples x 4 ns = 1.024 us >= 12 div: up to 85 ns/div at full rate */
+	/* 256 samples at full rate cover 12 div up to the finest stock step (A2K_SAMPLE_PS) */
 	CHECK(a2k_tb_decim(5, 256) == 0, "5 ns/div decim %d", a2k_tb_decim(5, 256));
 	CHECK(a2k_tb_decim(50, 256) == 0, "50 ns/div decim %d", a2k_tb_decim(50, 256));
 	CHECK(a2k_tb_decim(100, 256) == 1, "100 ns/div decim %d", a2k_tb_decim(100, 256));

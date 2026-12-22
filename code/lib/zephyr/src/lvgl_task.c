@@ -145,7 +145,7 @@ void a2k_lvgl_run(void)
 }
 
 #if defined(CONFIG_LVGL) && defined(CONFIG_SHELL)
-/* `lvperf [reset]`: last and worst lv_timer_handler time; runs over 20 ms */
+/* `lvperf [reset]`: last and worst lv_timer_handler time */
 static int cmd_lvperf(const struct shell *sh, size_t argc, char **argv)
 {
 	uint32_t ms = k_uptime_get_32() - s_refr_t0;
@@ -162,8 +162,8 @@ static int cmd_lvperf(const struct shell *sh, size_t argc, char **argv)
 	ARG_UNUSED(argv);
 	return 0;
 }
-/* `lvredraw [n]`: n forced full-screen redraws (default 10, max 100), min/avg/max us each.
- * Wait limit: (n+1) x 140 ms (1.25 x the slowest full redraw seen) + 100 ms supervisor tick. */
+/* `lvredraw [n]`: n forced full-screen redraws (default 10, max 100), min/avg/max each.
+ * Wait limit: basis in docs/hantek/code-facts-app-lib.md (lvgl_task.c). */
 static int cmd_lvredraw(const struct shell *sh, size_t argc, char **argv)
 {
 	uint32_t n = argc > 1 ? strtoul(argv[1], NULL, 0) : 10;

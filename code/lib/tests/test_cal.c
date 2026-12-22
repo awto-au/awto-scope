@@ -47,14 +47,14 @@ int main(void)
 	CHECK(a2k_adc_b_apply(&t, 77) == 77 && a2k_adc_b_apply(&t, 0) == 0 && a2k_adc_b_apply(&t, 255) == 255, "b unity");
 	t.add = 3 * 16;
 	CHECK(a2k_adc_b_apply(&t, 100) == 103 && a2k_adc_b_apply(&t, 254) == 255, "b add %u", a2k_adc_b_apply(&t, 100));
-	t.g_q15 = 0x8000 + 0x8000 / 100;   /* +1 % */
+	t.g_q15 = 0x8000 + 0x8000 / 100;   /* +1 percent */
 	t.add = 0;
 	CHECK(a2k_adc_b_apply(&t, 228) == 229 && a2k_adc_b_apply(&t, 28) == 27, "b gain %u %u", a2k_adc_b_apply(&t, 228), a2k_adc_b_apply(&t, 28));
 	/* A mean 140, B mean 150 (sums over 4): balance puts B's mean on A's */
 	t.g_q15 = A2K_CAL_UNITY;
 	t.add = a2k_adc_b_balance(t.g_q15, 560, 4, 600, 4);
 	CHECK(t.add == -160 && a2k_adc_b_apply(&t, 150) == 140, "balance %d", (int)t.add);
-	t.g_q15 = 0x8000 - 0x8000 / 50;   /* B reads 2 % high about 128 */
+	t.g_q15 = 0x8000 - 0x8000 / 50;   /* B reads 2 percent high about 128 */
 	t.add = a2k_adc_b_balance(t.g_q15, 128 * 4 + 40, 4, 128 * 4 + 40, 4);   /* both mean 138 */
 	CHECK(a2k_adc_b_apply(&t, 138) == 138, "balance with gain %u", a2k_adc_b_apply(&t, 138));
 	if (!s_fail) {

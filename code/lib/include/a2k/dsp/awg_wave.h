@@ -40,7 +40,7 @@ uint32_t a2k_awg_freq_step(uint32_t hz);
 /* hz moved dir (+1/-1) arrow steps of mult x step, clamped to [min, max of type]. */
 uint32_t a2k_awg_freq_move(unsigned type, uint32_t hz, int dir, unsigned mult);
 
-/* DDS word for hz at the V07 250 MHz equivalent clock. */
+/* DDS word for hz at the V07 equivalent DDS clock (DDS_HZ). */
 uint32_t a2k_awg_dds_word(uint32_t hz);
 
 /* Duty fields valid (square/ramp 1..99; trapezoid each >= 1, sum <= 100)? */

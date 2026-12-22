@@ -55,7 +55,7 @@ static void test_sine(void)
 	CHECK(m.cycles == 7, "sine cycles %u", m.cycles);   /* 6.86 periods, opens high: 6 rising, 7 falling */
 }
 
-/* Square, 25 % duty, period 40, with noise spikes the trimmed span must ignore. */
+/* Square, quarter duty, period 40, with noise spikes the trimmed span must ignore. */
 static void test_square(void)
 {
 	uint8_t s[N];
@@ -85,7 +85,7 @@ static void test_falling_only(void)
 	CHECK(NEAR(m.duty_pct, 50.0f, 0.5f), "falling duty %f", m.duty_pct);
 }
 
-/* Ramp edges: 10->90 % of a 0..200 linear rise over 20 samples is 16 samples. */
+/* Ramp edges: low-to-high thresholds of a 0..200 linear rise over 20 samples is 16 samples. */
 static void test_edges(void)
 {
 	uint8_t s[N];

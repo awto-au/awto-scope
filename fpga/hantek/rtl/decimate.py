@@ -63,7 +63,7 @@ class Decimate(Elaboratable):
             with m.Else():
                 m.d.sync += [cnt.eq(cnt - 1), keep.eq(cnt == 1)]
 
-        # stage 1: register the pair compare (own stage: compare + select did not fit 8 ns)
+        # stage 1: register the pair compare (own stage: compare + select did not fit one clock)
         gt1 = Signal(reset_less=True); a1 = Signal(sw, reset_less=True); b1 = Signal(sw, reset_less=True); f1a = Signal(); v1a = Signal()
         m.d.sync += [gt1.eq(a0 > b0), a1.eq(a0), b1.eq(b0), f1a.eq(f0), v1a.eq(v0)]
 

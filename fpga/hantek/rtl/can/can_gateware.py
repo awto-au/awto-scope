@@ -124,7 +124,7 @@ class CanGateware(Elaboratable):
             m.d.bus += dom.eq(inv)
         m.d.bus += dom_s.eq(dom)
 
-        # ---- timestamp: 1 us = 62.5 bus clocks ----
+        # ---- timestamp: tick = microsecond in bus clocks ----
         ts = Signal(24); acc = Signal(8); snap = Signal(24)
         m.d.bus += acc.eq(Mux(acc + 2 >= 125, acc + 2 - 125, acc + 2))
         with m.If(acc + 2 >= 125):

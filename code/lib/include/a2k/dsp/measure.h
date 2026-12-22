@@ -15,7 +15,7 @@
 typedef struct {
 	bool     valid;          /* record had >= 2 samples */
 	uint8_t  min, max, pp;
-	uint8_t  pp_robust;      /* pp with 0.5 % (>= 1 sample) trimmed off each tail */
+	uint8_t  pp_robust;      /* pp with a trimmed tail (>= 1 sample) off each end */
 	float    mean;           /* codes */
 	float    ac_rms;         /* standard deviation about the mean, codes */
 
@@ -26,8 +26,8 @@ typedef struct {
 	bool     period_valid;
 	float    period_samples; /* interpolated first->last crossing span / periods, both directions pooled */
 	bool     rise_valid, fall_valid;
-	float    rise_samples;   /* 10->90 % of the trimmed span, first rising edge */
-	float    fall_samples;   /* 90->10 %, first falling edge */
+	float    rise_samples;   /* low-to-high threshold of the trimmed span, first rising edge */
+	float    fall_samples;   /* high-to-low threshold, first falling edge */
 } a2k_measure_t;
 
 void a2k_measure(const uint8_t *samples, uint16_t n, a2k_measure_t *out);

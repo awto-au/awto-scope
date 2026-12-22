@@ -11,7 +11,7 @@
 #include <lvgl.h>
 
 #define ROWS      14
-#define RENDER_MS 200   /* 5 Hz: a frame list, readable at that rate */
+#define RENDER_MS 200   /* a frame list, readable at this rate */
 #define HEALTH_MS 1000  /* a health run takes two snapshots (tens of ms) */
 
 static lv_obj_t *s_scr, *s_l[ROWS];

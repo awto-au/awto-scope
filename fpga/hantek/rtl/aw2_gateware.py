@@ -54,7 +54,7 @@ R_PWM2L, R_PWM2H   = 0x1D12, 0x1D13   # CH2 offset PWM word (pin 2, drive enable
 R_FAST             = 0x1D20           # bit0 FAST CH1 (pin 4), bit1 FAST CH2 (pin 99), bit2 drive CH2 offset PWM (pin 2)
 R_FORCE            = 0x1C08           # bit0: forced trigger (fires once the ring is full)
 R_AWG_CTRL         = 0x1E20           # [0] run + DAC_PD low, [3] pin 60 level (role unconfirmed),
-                                      # [5:4] pin 61: 0 low, 3 high, 1/2 125 MHz clock
+                                      # [5:4] pin 61: 0 low, 3 high, 1/2 DAC-rate clock
 R_AWG_FREQ         = 0x1E24           # 4 bytes LE; f = word * 125 MHz / 2^32
 R_AWG_TAB          = 0x2000           # AWG table, write-only: sample i at +2i (low byte) and +2i+1 (bits [11:8]), committed on the odd byte
 AWG_PTS            = 512              # one period of final DAC codes (12 bit), played by the phase counter
@@ -190,12 +190,12 @@ class Aw2Gateware(Elaboratable):
         pll_s = Signal()
         if bm:
             m.submodules.pll_sync = FFSynchronizer(self.pll_lock, pll_s, o_domain="bus")
-            # 16-bit phase counter, step 4 per bus clock (62.5 MHz -> 250 MHz count rate)
+            # 16-bit phase counter, step 4 per bus clock (bus clock -> 4x count rate)
             pcnt = Signal(16)
             m.d.bus += pcnt.eq(pcnt + 4)
             m.d.bus += [self.pwm_ch1.eq(pcnt >= r_pwm[0]), self.pwm_ch2.eq(pcnt >= r_pwm[1])]
             m.d.comb += [self.fast_ch1.eq(r_fast[0]), self.fast_ch2.eq(r_fast[1]), self.pwm2_oe.eq(r_fast[2])]
-            # ── AWG: 32-bit DDS phase counter at the 125 MHz DAC clock indexes an MCU-written table of
+            # ── AWG: 32-bit DDS phase counter at the DAC clock indexes an MCU-written table of
             # final DAC codes (amplitude and offset are baked in); config is quasi-static (bus -> sync).
             acc = Signal(32)
             run = r_awg[0]

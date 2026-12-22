@@ -19,7 +19,7 @@ struct power_state {
 	enum power_why why;
 };
 
-/* From the supervisor loop (<= 10 ms): battery, idle dim, auto-off, power button, shutdown countdown. */
+/* From the supervisor loop (period bound: code-facts-board.md): battery, idle dim, auto-off, power button, shutdown countdown. */
 void power_poll(void);
 /* Any key or user action: restarts the idle timers, wakes the backlight, cancels an idle shutdown. */
 void power_activity(void);

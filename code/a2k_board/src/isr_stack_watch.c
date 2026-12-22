@@ -4,7 +4,7 @@
 
 LOG_MODULE_REGISTER(isr_watch, LOG_LEVEL_INF);
 
-/* Poll: 10 ms matches the keypad ISR, the most frequent ISR source. */
+/* Poll: matches the keypad ISR period, the most frequent ISR source. */
 #define POLL_MS 10
 /* Headroom floor: one 32 B exception frame plus one nested leaf call. */
 #define FLOOR_B 64

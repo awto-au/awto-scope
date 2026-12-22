@@ -77,7 +77,7 @@ class PllCfg:
 
 # OEM plan, bit-decoded from V07 (docs/hantek/fpga.md): known to lock on the unit.
 PLAN_125 = PllCfg()
-# Fallback if the 125 MHz capture fabric does not close timing: ENC 100 MHz (200 MS/s interleaved).
+# Fallback if the full-rate capture fabric does not close timing: lower ENC clock (interleaved).
 PLAN_100 = PllCfg(div={"op": 2, "os": 5, "os2": 8, "os3": 2})
 
 

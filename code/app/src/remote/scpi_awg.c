@@ -157,7 +157,7 @@ scpi_result_t scpi_awg_output_q(scpi_t *ctx)
 	return SCPI_RES_OK;
 }
 
-/* SOURce:PCOMp[:STATe] <bool>: probe-comp signal = AWG square 1 kHz, 2 V peak (awto-2000#385). Query = live state. */
+/* SOURce:PCOMp[:STATe] <bool>: probe-comp signal = AWG square, 2 V peak (awto-2000#385). Query = live state. */
 scpi_result_t scpi_pcomp(scpi_t *ctx)
 {
 	scpi_bool_t on;

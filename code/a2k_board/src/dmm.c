@@ -97,8 +97,8 @@ static uint8_t s_sr[2] = { 0xFF, 0xFF };   /* stock shadows start 0xFF (.data) *
 /* Stock waits between register writes; the analog reason is unknown, so keep them. */
 #define STEP_MS   50
 #define SETTLE_MS 300
-/* Stock pace: 100 us per clock phase, 200 us latch pulse. At 1 us no frames arrive
- * (bench 2026-12-14); the 595s likely sit behind slow optocouplers (U600). */
+/* Stock pace per clock phase and latch pulse; faster gives no frames (code-facts-board.md).
+ * The 595s likely sit behind slow optocouplers (U600). */
 #define SR_PHASE_US 100
 #define SR_LATCH_US 200
 
@@ -137,7 +137,7 @@ static int front_init(void)
 	if (!pwm_is_ready_dt(&s_drive)) {
 		return -ENODEV;
 	}
-	/* 54 % high: stock CCR3 = 300 of ARR 650 in PWM2 mode -> high for 351 / 651 counts */
+	/* Stock duty: CCR3 = 300 of ARR 650 in PWM2 mode -> high for 351 / 651 counts */
 	int rc = pwm_set_dt(&s_drive, s_drive.period, s_drive.period / 651 * 351);
 
 	if (rc) {
@@ -453,8 +453,8 @@ static bool guard_pass(void)
 
 bool dmm_is_current_mode(void) { return dmm_func_is_current(s_func); }
 
-/* Frame older than this = no reading. Volts and ohm modes: 1.25 x the slowest measured frame gap (mV, 900 ms, #313).
- * Cap: an open input sends one frame, then none for 6 s+ (#313): 1.25 x 6 s. */
+/* Frame older than this = no reading. Volts and ohm modes: 1.25 x the slowest measured frame gap (#313).
+ * Cap: an open input sends one frame, then none for a long time (#313): 1.25 x that. */
 #define STALE_MS     (900 * 5 / 4)
 #define STALE_CAP_MS (6000 * 5 / 4)
 
@@ -577,7 +577,7 @@ int dmm_func_set(enum dmm_func f)
 	return 0;
 }
 
-/* Longest sequence: CONT = OHM_BASE 500 + two SELECT pulses (200 each) + 100 ms + the frame check, twice (select_ohm).
+/* Longest sequence: CONT = OHM_BASE + two SELECT pulses + a wait + the frame check, twice (select_ohm).
  * Worst switch: into A/mA = two guard probes (sequence + GUARD_WAIT_MS each) + the target sequence + settle. */
 #define SEQ_MAX_MS      1000
 #define OHM_SEQ_MAX_MS  (500 + OHM_ATTEMPTS * (2 * 200 + 100 + SETTLE_MAX_MS))

@@ -134,7 +134,7 @@ class ScopeCapture(Elaboratable):
                      lo_r.eq(self.trig_level - self.trig_hyst),
                      hi.eq(Mux(hi_r[sw], (1 << sw) - 1, hi_r[:sw])),
                      lo.eq(Mux(lo_r[-1], 0, lo_r[:sw]))]
-        # stage 1: compare per nibble (a full 8-bit compare + routing misses 8 ns)
+        # stage 1: compare per nibble (a full 8-bit compare + routing misses one clock)
         h = sw // 2
         a0 = Signal(sw, reset_less=True); b0 = Signal(sw, reset_less=True); v0 = Signal()
         m.d.sync += [a0.eq(self.a), b0.eq(self.b), v0.eq(self.stb)]

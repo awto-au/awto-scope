@@ -1,5 +1,5 @@
-/* APM32F103 above 72 MHz: the register bits Zephyr's STM32F1 clock code can't set.
- * - FLASH wait states: STM32 LL caps at 2; APM32 UM FMC CTRL1 WS: 3 up to 96 MHz, 4 above (undocumented).
+/* APM32F103 above the STM32 clock limit: the register bits Zephyr's STM32F1 clock code can't set.
+ * - FLASH wait states: STM32 LL caps at 2; APM32 UM FMC CTRL1 WS goes higher (undocumented).
  * - USB divider: APM32 USBDPSC is RCC_CFGR[23:22] (0 /1.5, 1 /1, 2 /2, 3 /2.5); ST only knows bit 22.
  * awto-2000#229, #282.
  */
@@ -11,7 +11,7 @@
 
 #define SYSCLK_HZ CONFIG_SYS_CLOCK_HW_CYCLES_PER_SEC
 
-/* USB needs PLL = 48/72/96/120 MHz (UM RCM CFG USBDPSC) */
+/* USB needs PLL = 48/72/96/120 (MHz) (UM RCM CFG USBDPSC) */
 #if SYSCLK_HZ == 48000000
 #define APM32_USBDPSC 1U
 #elif SYSCLK_HZ == 72000000

@@ -155,7 +155,7 @@ static int cmd_il(const struct shell *sh, size_t argc, char **argv)
 }
 
 /* fpga capture [level hex] [n dec] [force] [decim dec] [mm|dig]: dig = n words after the trigger word (1..120), run-length words. rising edge, hysteresis 8, n/2 post-trigger
- * samples. decim = log2: sample period 4 ns << decim; mm = MINMAX pairs (min, max), unordered. */
+ * samples. decim = log2: sample period (4 << decim) ns; mm = MINMAX pairs (min, max), unordered. */
 static int cmd_capture(const struct shell *sh, size_t argc, char **argv)
 {
 	struct fpga_trigger trig = { .edge = FPGA_EDGE_RISING, .level = 128, .hyst = 8 };
@@ -429,7 +429,7 @@ static void cnt_start(void)
 			NULL, NULL, NULL, K_IDLE_PRIO, 0, K_NO_WAIT);
 }
 
-/* The thread exits on its next pass once scheduled; join 10 ms, expiry: abort */
+/* The thread exits on its next pass once scheduled; join with a short limit, expiry: abort */
 static void cnt_stop(void)
 {
 	s_cnt_stop = true;
@@ -479,7 +479,7 @@ static int cmd_bench(const struct shell *sh, size_t argc, char **argv)
 			rc = aw2_spi1_xfer(&fpga_spi, &txs, &rxs, paths[p]);
 		}
 		uint32_t us = k_cyc_to_us_floor32(k_cycle_get_32() - t0), busy = s_cnt - c0;
-		/* free per mille = busy rate / idle rate; idle rate = idle / (idle_ms * 1000 us) */
+		/* free per mille = busy rate / idle rate; idle rate = idle / idle time */
 		uint32_t pm = us ? (uint32_t)((uint64_t)busy * idle_ms * 1000U * 1000U /
 					      ((uint64_t)idle * us)) : 0;
 

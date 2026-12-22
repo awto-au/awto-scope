@@ -18,9 +18,9 @@ LOG_MODULE_REGISTER(a2k_stock_dfu, LOG_LEVEL_INF);
 
 /* PC15 = USB D+ pull-up control; bootloader sets it (open-drain high) to attach */
 #define USB_PULLUP_PIN 15
-/* D+ held low for several 1 ms USB frames so the hub latches a disconnect */
+/* D+ held low for several USB frames so the hub latches a disconnect */
 #define USB_DETACH_MS  10
-/* HSI start-up max 2 us (STM32F103 datasheet tSU(HSI)) x1.25, in 72 MHz cycles */
+/* HSI start-up max (STM32F103 datasheet tSU(HSI)) x1.25, in core cycles */
 #define HSI_WAIT_CYCLES 180u
 
 /* Thumb addresses (|1) from the awto-2000 bootloader disassemblies.
@@ -74,7 +74,7 @@ __attribute__((naked, noreturn)) static void boot_handoff(const struct boot_imag
 		"movs r0, #0\n"
 		"msr control, r0\n"     /* privileged thread mode on MSP */
 		"isb\n"
-		"ldr r0, [r4, #4]\n  blx r0\n"    /* SystemInit: 72 MHz from HSE, VTOR */
+		"ldr r0, [r4, #4]\n  blx r0\n"    /* SystemInit: PLL from HSE, VTOR */
 		"ldr r0, [r4, #8]\n  blx r0\n"    /* scatterload */
 		"cpsie i\n"                        /* as after reset: SysTick drives its delays */
 		"ldr r0, [r4, #12]\n blx r0\n"
@@ -152,7 +152,7 @@ int a2k_stock_dfu_enter(void)
 	if (!wait_bits(&RCC->CFGR, RCC_CFGR_SWS, RCC_CFGR_SWS_HSI, "SWS=HSI")) {
 		NVIC_SystemReset();   /* peripherals already reset: nothing to return to */
 	}
-	/* APM32 USBDPSC bit 23 survives the bootloader's SystemInit: back to /1.5 for its 72 MHz.
+	/* APM32 USBDPSC bit 23 survives the bootloader's SystemInit: back to /1.5 for its PLL rate.
 	 * The USB clock must be off to change it. */
 	RCC->APB1ENR &= ~RCC_APB1ENR_USBEN;
 	RCC->CFGR &= ~(3U << 22);

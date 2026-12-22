@@ -22,7 +22,7 @@ static const struct gpio_dt_spec s_read[] = { DT_FOREACH_PROP_ELEM(KP_NODE, row_
 
 BUILD_ASSERT(PHYS_ROWS * PHYS_COLS <= 32, "matrix state is one uint32_t");
 
-/* 10 ms: far under the ~100 ms where a press feels late; stock scans every 40 ms */
+/* Scan period: far under where a press feels late; faster than stock */
 #define KP_SCAN_MS 10
 
 static uint32_t s_down;   /* bit (scan*PHYS_COLS + read) set = pressed */
@@ -34,7 +34,7 @@ static void keypad_scan(struct k_timer *t)
 
 	for (int s = 0; s < PHYS_ROWS; s++) {
 		gpio_pin_set_dt(&s_scan[s], 1);   /* active-low: drives the line low */
-		k_busy_wait(1);   /* settle: stock reads after a few SPL calls (< 1 us); 1 us = API floor */
+		k_busy_wait(1);   /* settle: stock reads after a few SPL calls ; shortest k_busy_wait */
 		for (int r = 0; r < PHYS_COLS; r++) {
 			if (gpio_pin_get_dt(&s_read[r]) > 0) {
 				now |= BIT(s * PHYS_COLS + r);

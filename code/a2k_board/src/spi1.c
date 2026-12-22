@@ -129,7 +129,7 @@ static uint32_t cr1_want(const struct spi_config *c, uint32_t *byte_cyc)
 			return 0;
 		}
 		s_cr1 = SPI_CR1_MSTR | SPI_CR1_SSI | SPI_CR1_SSM | (br << SPI_CR1_BR_Pos);
-		/* byte time in cycle-counter ticks, +25 %: 8 bits x divider / clk */
+		/* byte time in cycle-counter ticks, x1.25: 8 bits x divider / clk */
 		s_cyc = (uint32_t)((uint64_t)sys_clock_hw_cycles_per_sec() * 8U * (2U << br) * 5U /
 				   ((uint64_t)clk * 4U)) + 1U;
 		s_freq = c->frequency;

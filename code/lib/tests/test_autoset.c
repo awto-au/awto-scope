@@ -25,7 +25,7 @@ int main(void)
 	CHECK(a2k_autoset_vdiv(MV, 10, 6, 122, 134) == 3, "small: %d", a2k_autoset_vdiv(MV, 10, 6, 122, 134));
 	/* lowest range never steps down */
 	CHECK(a2k_autoset_vdiv(MV, 10, 0, 126, 130) == 0, "bottom");
-	/* 1 kHz: period 1 ms, ~4 periods over 12 div -> 250 us/div -> 500 us */
+	/* ~4 periods over 12 div: period/3 per div, rounded up to a stock step */
 	CHECK(a2k_autoset_tb(1e6) == 15, "1 kHz tb %d", a2k_autoset_tb(1e6));
 	CHECK(a2k_autoset_tb(1e15) == -1, "out of range");
 	printf("test_autoset: %s\n", s_fail ? "FAIL" : "PASS");

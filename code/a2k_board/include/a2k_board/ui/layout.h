@@ -8,8 +8,8 @@
  * No hardcoded pixel values anywhere except inside a2k_layout_init(). */
 typedef struct {
     uint16_t w, h;          /* display resolution, e.g. 320, 240 */
-    uint16_t status_h;      /* status bar height (~7.5% of h) */
-    uint16_t softkey_h;     /* softkey bar height (~8% of h) */
+    uint16_t status_h;      /* status bar height (~7.5 percent of h) */
+    uint16_t softkey_h;     /* softkey bar height (~8 percent of h) */
     uint16_t overview_h;    /* buffer overview strip (Phase 2; 0 for now) */
     uint16_t wave_y0;       /* top of waveform/tile area */
     uint16_t wave_h;        /* h - overview_h - status_h - softkey_h */

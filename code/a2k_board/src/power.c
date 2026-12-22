@@ -13,7 +13,7 @@
 
 LOG_MODULE_REGISTER(a2k_power, LOG_LEVEL_INF);
 
-/* Battery voltage moves over minutes; one 0.5 ms ADC burst per 2 s. */
+/* Battery voltage moves over minutes; one short ADC burst per sample period. */
 #define SAMPLE_MS      2000
 /* Stock low-battery threshold; 3 samples in a row (6 s) ride out load spikes. */
 #define LOW_MV         3100

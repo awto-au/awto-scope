@@ -154,7 +154,7 @@ static inline uint8_t persist_last_mode_get(void) { return PERSIST_MODE_COMBINED
 static inline void persist_last_mode_set(uint8_t m) { (void)m; }
 #endif
 
-/* Run from a periodic loop (<= 100 ms): saves a debounced settings change. */
+/* Run from a periodic loop (period bound: code-facts-board.md): saves a debounced settings change. */
 void persist_poll(void);
 /* Result of the last background settings save: 0, or the error (settings not stored). */
 int persist_save_error(void);

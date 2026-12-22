@@ -118,7 +118,7 @@ static void chan_add(struct chan *c, uint8_t x, uint8_t lo, uint8_t hi)
 	}
 }
 
-/* One raw capture (2048 samples, 16.4 us at 125 MHz), all 512 words read and fed to chan_add. */
+/* One raw capture (2048 samples), all 512 words read and fed to chan_add. */
 static int cap_run(const struct shell *sh, bool once, uint32_t dump, struct chan ch[2], uint32_t *ev, uint8_t *st_out,
 		   uint16_t *wp_out, uint8_t lo, uint8_t hi)
 {
@@ -126,7 +126,7 @@ static int cap_run(const struct shell *sh, bool once, uint32_t dump, struct chan
 	int rc = wr8(TD_CAPCFG, once);
 
 	rc = rc ?: wr8(TD_CTRL, CTRL_CAP_START);
-	/* 2048 clocks at 125 MHz = 16.4 us; the shell/SPI round trip is far longer: 5 ms is 1.25 x a slow poll */
+	/* A capture is far shorter than the shell/SPI round trip; the limit is 1.25 x a slow poll */
 	for (int i = 0; i < 5 && !rc && !(st & ST_CAP_FULL); i++) {
 		k_msleep(1);
 		rc = rd(RD_STATUS, &st, 1);
@@ -283,7 +283,7 @@ static int awg_play(const struct shell *sh, uint32_t n, uint32_t div, char kind,
 	rc = rc ?: wr8(TD_AWG_CTRL, s_awg_ctrl);
 	rc = rc ?: wr8(TD_CTRL, CTRL_AWG_START);
 	if (!rc && sh) {
-		/* sample period = div bus clocks (62.5 MHz) */
+		/* sample period = div bus clocks */
 		shell_print(sh, "td awg: %u samples, div %u: %u S/s, loop %u Hz", n, div, 62500000U / div,
 			    62500000U / div / n);
 	}

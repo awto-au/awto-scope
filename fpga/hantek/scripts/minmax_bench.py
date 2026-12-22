@@ -28,7 +28,7 @@ HOST = Path(os.environ.get("AWTO_2000_REPO", "/mnt/2tb/git/awto-2000"))
 SCR = HOST / "vendors/hantek/2d82/scripts"
 F_ALIAS = 976562.5
 TBS = ((1e-3, 14), (1e-4, 11))     # s/div, log2 decimation the firmware picks (12 div / 256 samples)
-# longest call: one fresh frame at 1 ms/div = 2 x 12 ms record + poll < 0.1 s; uart_seq/scpi_cdc bound their own replies
+# longest call: one fresh frame at the fastest timebase = 2 records + poll; uart_seq/scpi_cdc bound their own replies
 CALL_S = 40
 SETTLE_S = 1.5   # frames after a timebase/AWG change: relays idle, 2 x 33 ms refresh + margin
 

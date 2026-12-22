@@ -178,7 +178,7 @@ static void cnt_start(void)
 			NULL, NULL, NULL, K_IDLE_PRIO, 0, K_NO_WAIT);
 }
 
-/* The thread exits on its next pass once scheduled; join 10 ms, expiry: abort */
+/* The thread exits on its next pass once scheduled; join with a short limit, expiry: abort */
 static void cnt_stop(void)
 {
 	s_cnt_stop = true;
@@ -211,7 +211,7 @@ static int cmd_lcd_bench_load(const struct shell *sh, size_t argc, char **argv)
 		shell_error(sh, "usage: lcd bench load <poll|pblit|dma|blit> [frames]");
 		return -EINVAL;
 	}
-	/* free % = busy rate / idle rate; idle rate = idle / (idle_ms * 1000 us) */
+	/* free % = busy rate / idle rate; idle rate = idle / idle time */
 	uint32_t free_pm = (uint32_t)((uint64_t)busy * idle_ms * 1000U * 1000U / ((uint64_t)idle * us));
 
 	shell_print(sh, "lcd bench load %s: %u us/frame, counter idle %u / %u ms, busy %u / %u us, "

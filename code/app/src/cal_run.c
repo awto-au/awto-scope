@@ -38,10 +38,9 @@ LOG_MODULE_REGISTER(a2k_cal, LOG_LEVEL_INF);
 /* Frame 1 skipped, frame 2 read, a few autorange / OL frames may follow: 5 frames x 1.25. Expiry: the step fails. */
 #define DMM_READ_MAX_MS   (5 * DMM_FRAME_MS * 5 / 4)
 #define PWM_SETTLE_MS     FPGA_OFFSET_SETTLE_MS
-/* AWG DC step: the first 1 ms frame after awg_set_offset_mv() returns is already inside the 50 Hz hum (+-1 code). */
+/* AWG DC step settle; see docs/hantek/code-facts-app-lib.md (cal_run.c). */
 #define AWG_SETTLE_MS     2
-/* Capture: forced, 250 MSa/s, newest 512 ring bytes (256 even) per frame ~0.9 ms. 20 frames 2 ms apart span two
- * 50 Hz mains periods (40 ms), so hum averages out. */
+/* Capture: forced, newest 512 ring bytes per frame; frames span two mains periods so hum averages out. */
 #define CAP_FRAMES        20
 #define CAP_BYTES         512
 #define CAP_GAP_MS        1
@@ -536,12 +535,11 @@ static int stage_scope(unsigned int ch, struct persist_cal_scope *sc)
 /* ---- verify ---- */
 
 /* Limits. Noise: the standard error of each 20-frame mean (s_cap_se) is measured per range; limits add 3 of it.
- * INL 1 code = 3 sigma + margin, plus the AWG's own deviation measured in the same run (one AWG step is 3 codes at
- * 10 mV/div); offset 0.5 code = 3 sigma; gain 1 % only where +-level covers GAIN_MIN_CODES. */
+ * Basis of each limit: docs/hantek/code-facts-app-lib.md (cal_run.c). Gain limit applies only where +-level covers GAIN_MIN_CODES. */
 #define LIM_INL_MCODE     1000   /* + 3 x the standard error of the range's means + the AWG's deviation inside the span */
 #define LIM_OFF_MCODE     500    /* + 3 x the standard error */
 #define LIM_GAIN_PPM      10000  /* + 3 sigma of the slope from the standard error */
-/* AWG vs DMM, +-2 V: the AWG's own curvature is +-10 mV (13-point DMM sweep, #246 comment); 20 mV = 1 % of the span + 2 DMM digits */
+/* AWG vs DMM limit: basis in docs/hantek/code-facts-app-lib.md (cal_run.c), awto-2000#246 */
 #define AWG_LSB_UV        700
 #define LIM_AWG_UV        20000
 
@@ -862,7 +860,7 @@ static uint16_t base_gain(unsigned int ch, unsigned int s)
 
 static bool base_awg(void) { return s_base.prev && s_base.aw.gain_q15 != 0; }
 
-/* Changes below these are inside the repeatability of one run (0.5 code, 0.2 % scope gain, 0.1 % AWG gain, 1 mV) */
+/* Changes below these are inside the repeatability of one run (docs/hantek/code-facts-app-lib.md, cal_run.c) */
 #define DIFF_CODE_X10     5
 #define DIFF_ZERO_Q       8     /* 1/16 code */
 #define DIFF_GAIN_X1e4    20

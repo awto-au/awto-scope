@@ -35,11 +35,11 @@ LOG_MODULE_REGISTER(a2k_xo2cfg, LOG_LEVEL_INF);
 #define ST_BUSY BIT(12)
 #define ST_FAIL BIT(13)
 
-/* tErase (max) for LCMXO2-1200 = 15000 ms, "recommended for algorithm based time-outs" (TN-02163 Table 20.1) x 1.25.
+/* tErase (max) for LCMXO2-1200, "recommended for algorithm based time-outs" (TN-02163 Table 20.1) x 1.25.
  * Expiry: log op + elapsed, -ETIMEDOUT. */
 #define ERASE_LIMIT_US 18750000U
-/* tProgramCFG 1 page = 0.2 ms average (TN-02163 Table 20.1; no max given). Slowest of 2175 pages measured
- * 440 us (awto-2000#336) x 1.25. Expiry as above. */
+/* tProgramCFG 1 page: average in TN-02163 Table 20.1, no max given. Slowest page measured
+ * (awto-2000#336) x 1.25. Expiry as above. */
 #define PROG_LIMIT_US  550U
 /* PROGRAM_DONE: no datasheet figure; one page-program time x 1.25 x 10 (single bit, bench-checked). */
 #define DONE_LIMIT_US 500U

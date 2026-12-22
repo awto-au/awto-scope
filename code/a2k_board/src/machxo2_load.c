@@ -88,8 +88,8 @@ FRAMES(X_CHK)
 #define IDCODE_1200 0x012BA043U
 #define AW2G_USERCODE MX2_USERCODE_AW2G
 
-/* Waits. Sources: TN-02155 s9.4 flow chart (Wait 200 us after ISC_ERASE), TN-02155 ISC_ENABLE
- * 5 us (as ufm.c), DS-02056 Table 3.33 tREFRESH MachXO2-1200 1.9 ms typ. Delay = source -10 %;
+/* Waits. Sources: TN-02155 s9.4 flow chart (wait after ISC_ERASE), TN-02155 ISC_ENABLE
+ * (as ufm.c), DS-02056 Table 3.33 tREFRESH MachXO2-1200 typ. Delay = source less the delay margin;
  * limit = 1.25 x source, measured from the end of the command. Expiry: log op, limit, elapsed. */
 #define ENABLE_WAIT_US   4
 #define ENABLE_POLLS     8

@@ -20,13 +20,13 @@
 
 LOG_MODULE_REGISTER(a2k_diag, LOG_LEVEL_INF);
 
-#define RENDER_MS 250   /* capture + stats ~10 ms; 4 Hz is readable */
+#define RENDER_MS 250   /* readable refresh rate */
 #define AWG_LEN   256
 
 enum { W_OFF, W_SINE, W_SQUARE, W_TRI, W_RAMP, N_WAVE };
 static const char s_kind[N_WAVE] = { 0, 's', 'q', 't', 'r' };
 static const char *const s_wave_txt[N_WAVE] = { "Off", "Sine", "Square", "Triangle", "Ramp" };
-/* Sample period in bus clocks (62.5 MHz): loop = 62.5 MHz / div / AWG_LEN */
+/* Sample period in bus clocks: loop = bus clock / div / AWG_LEN */
 static const uint16_t s_div[] = { 16, 62, 250, 625, 6250 };
 
 static lv_obj_t *s_scr, *s_l[8];

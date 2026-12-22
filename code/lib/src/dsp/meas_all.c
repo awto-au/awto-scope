@@ -1,5 +1,5 @@
 /* 19 stock measurements. Levels: Vtop / Vbase = most populated code in the upper / lower half of
- * min..max; edges are timed between 10 % and 90 % of base..top; periods from mid-level crossings. */
+ * min..max; edges are timed between the low and high thresholds of base..top; periods from mid-level crossings. */
 #include "a2k/dsp/meas_all.h"
 
 #include <math.h>
@@ -144,7 +144,7 @@ void a2k_meas_all(const uint8_t *s, uint16_t n, struct a2k_meas_all *o)
 			o->ok[A2K_M_PDUTY] = o->ok[A2K_M_NDUTY] = true;
 		}
 	}
-	/* 10-90 % edge times, first edge of each direction */
+	/* low-to-high threshold edge times, first edge of each direction */
 	float lo = base + 0.1f * amp, hi = base + 0.9f * amp;
 	uint16_t k;
 	float a = cross(s, n, 0, lo, 0.0f, +1, &k);

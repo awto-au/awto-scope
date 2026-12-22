@@ -31,8 +31,8 @@ int usb_scope_poll(void)
 #if defined(CONFIG_AW2_USB_HANTEK)
 
 #define EP_MPS 64
-/* One FS packet takes 1 ms of frame time and the host's pending IN URB drains one per frame;
- * 100 ms = host not reading, then the reply is dropped. Same limit as the SCPI port. */
+/* One FS packet takes a frame of bus time and the host's pending IN URB drains one per frame;
+ * the limit = host not reading, then the reply is dropped. Same limit as the SCPI port. */
 #define TX_STALL_MS 100
 
 /* Order matters: first-free address assignment gives the spare OUT 0x01, so the real bulk

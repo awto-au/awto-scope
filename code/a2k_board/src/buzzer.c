@@ -16,7 +16,7 @@ static const uint16_t s_pat[][6] = {
 	[BZ_NO]     = { 300 },
 	[BZ_DONE]   = { 80, 60, 80, 60, 250 },
 	[BZ_ERROR]  = { 150, 80, 150, 80, 150 },
-	[BZ_KEY]    = { 20 },   /* key click: audible, 60 cycles at 3030 Hz */
+	[BZ_KEY]    = { 20 },   /* key click: audible, 60 cycles at the stock tone */
 };
 static uint16_t s_buf[2 * MAX_BEEPS];
 static const uint16_t *s_p;
@@ -25,7 +25,7 @@ static bool s_on;
 static void step_fn(struct k_work *w);
 static K_WORK_DELAYABLE_DEFINE(s_step, step_fn);
 
-/* Square wave at the DTS period, 50 % duty; duty 0 = silent. */
+/* Square wave at the DTS period, half duty; duty 0 = silent. */
 static void tone(bool on)
 {
 	if (pwm_is_ready_dt(&s_bz)) {

@@ -26,7 +26,7 @@ ROOT = Path(subprocess.run(["git", "-C", str(HERE), "rev-parse", "--show-topleve
 LOG = ROOT / "tmp" / "logs" / "enc_phase_bench.log"
 HOST = Path(os.environ.get("AWTO_2000_REPO", "/mnt/2tb/git/awto-2000"))
 SEQ = HOST / "vendors/hantek/2d82/scripts/uart_seq.py"
-# one shell command: 250 samples read over 24 MHz SPI + arm; uart_seq's own reply limit (3 s) bounds it
+# one shell command: 250 samples read over SPI + arm; uart_seq's own reply limit bounds it
 CALL_S = 40
 T_SAMPLE_NS = 4.0
 HEX = re.compile(r"^\S+\s+([0-9a-f]{4}): ((?:[0-9a-f]{2} ?)+)$")

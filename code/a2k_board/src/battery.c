@@ -25,9 +25,9 @@ LOG_MODULE_REGISTER(a2k_battery, LOG_LEVEL_INF);
 #define V25_MV     1410
 #define SLOPE_UV   4200   /* uV/C */
 
-/* fADC = 96 MHz / 8 = 12 MHz (rated max 14). Conversion 239.5 + 12.5 cycles = 21 us; x1.25. */
+/* fADC = PCLK/8, under the rated max. Limit = conversion time x1.25. */
 #define CONV_TIMEOUT_US 27
-#define TS_START_US     9   /* temp sensor tSTART max 10 us, -10 % */
+#define TS_START_US     9   /* temp sensor tSTART max (datasheet) less the delay margin */
 #define GPIO_IDR(base)  (*(volatile uint32_t *)((base) + 0x08u))
 
 static a2k_drv_t s_status = { .name = "battery" };
@@ -72,9 +72,9 @@ int battery_init(void)
 	irq_unlock(key);
 	ADC1->SMPR1 = ADC_SMPR1_SMP15 | ADC_SMPR1_SMP16 | ADC_SMPR1_SMP17;   /* 239.5 cycles */
 	ADC1->CR2 = ADC_CR2_ADON | ADC_CR2_TSVREFE | ADC_CR2_EXTTRIG | ADC_CR2_EXTSEL;
-	k_busy_wait(TS_START_US);   /* also covers ADC tSTAB (1 us) */
+	k_busy_wait(TS_START_US);   /* also covers ADC tSTAB */
 	ADC1->CR2 |= ADC_CR2_RSTCAL;
-	ADC1->CR2 |= ADC_CR2_CAL;   /* 83 ADC cycles = 7 us */
+	ADC1->CR2 |= ADC_CR2_CAL;   /* ADC calibration: 83 ADC cycles */
 	for (int us = 0; us < CONV_TIMEOUT_US && (ADC1->CR2 & ADC_CR2_CAL); us++) {
 		k_busy_wait(1);
 	}

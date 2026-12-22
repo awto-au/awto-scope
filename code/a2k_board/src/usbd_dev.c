@@ -132,7 +132,7 @@ static int cmd_usbmode(const struct shell *sh, size_t argc, char **argv)
 		return -EIO;
 	}
 	shell_print(sh, "saved, rebooting");
-	k_msleep(100);   /* shell TX ring drains at 115200 baud: 40 B = 3.5 ms, 100 ms is ample */
+	k_msleep(100);   /* shell TX ring drains at the UART rate: this delay is ample */
 	sys_reboot(SYS_REBOOT_COLD);
 	return 0;
 }

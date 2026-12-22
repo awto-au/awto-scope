@@ -16,7 +16,7 @@
 #include "fonts/aw_font_syms.h"
 #include <lvgl.h>
 
-#define REFRESH_MS 250   /* 4 Hz: registers change at human speed */
+#define REFRESH_MS 250   /* registers change at human speed */
 #define LINE_H     12    /* aw_s12 row pitch: its line_height packed by negative line_space */
 #define COLS       DIAG_LOG_COLS
 #define LCD_H      240   /* 2D82 panel: 320x240 */

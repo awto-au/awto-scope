@@ -25,13 +25,13 @@ static struct spi_dt_spec s_sspi = SPI_DT_SPEC_GET(
 #define ERASE_UFM_ARG   0x08     /* ISC_ERASE operand bit 19: UFM only, same as stock */
 #define CHUNK           16       /* pages per read command; the command returns one extra */
 
-/* Erase: FPGA-TN-02163-2.9 Table 20.1 tErase(max), "recommended for time-outs", LCMXO2-1200:
- * 15000 ms. x 1.25. Typ-max UFM erase is 700 ms (an average). Expiry: log op + elapsed. */
+/* Erase: FPGA-TN-02163-2.9 Table 20.1 tErase(max), "recommended for time-outs", LCMXO2-1200, x 1.25.
+ * Expiry: log op + elapsed. */
 #define ERASE_LIMIT_US  18750000U
-/* Page program: TN-02163 Table 20.1 gives 0.2 ms per page as an average, no max; limit = 1.25 x.
+/* Page program: TN-02163 Table 20.1 gives an average per page, no max; limit = 1.25 x.
  * Judged on the time BEFORE the poll that read BUSY (preemption cannot inflate it). awto-2000#377. */
 #define PROG_LIMIT_US   250U
-/* ISC_ENABLE_X settle: 5 us (TN-02155), polled 8 x ~1 us. Expiry: -ETIMEDOUT. */
+/* ISC_ENABLE_X settle (TN-02155), polled 8 times. Expiry: -ETIMEDOUT. */
 #define ENABLE_POLLS    8
 
 static uint8_t s_buf[(CHUNK + 1) * UFM_PAGE_BYTES];
@@ -149,7 +149,7 @@ int ufm_begin(void)
 	if (rc) {
 		return rc;
 	}
-	k_busy_wait(4);   /* 5 us - 10 % */
+	k_busy_wait(4);   /* TN-02155 ISC_ENABLE time less the delay margin */
 	for (int i = 0; i < ENABLE_POLLS && (busy & 0x80); i++) {
 		xfer(OP_CHECK_BUSY, Z3, NULL, 0, &busy, 1);
 		k_busy_wait(1);

@@ -49,7 +49,7 @@ void lcd_fill_polled(uint32_t n, uint16_t colour)
 
 /* DMA2 Ch1, as stock fw_dma_blit (DMA1 Ch1 is ADC1's request line). v2bis numbers from 1. */
 #define LCD_DMA_CH      1
-/* Longest CPU stall: internal flash page erase (calibration NVS write/GC), tERASE 3.5 ms
+/* Longest CPU stall: internal flash page erase (calibration NVS write/GC), tERASE
  * (APM32F103xE DS V2.2 Table 31) x1.25. SPI1 fast path and other irq_locks are shorter. */
 #define LCD_STALL_US    4375U
 /* driver caps block_size at 0xFFFF bytes: the chunk loop splits longer runs */
@@ -130,8 +130,8 @@ static int lcd_dma_xfer(const void *src, uint32_t n, bool src_inc)
 			dma_fault(rc, chunk, 0);
 			return rc;
 		}
-		/* Waits for DMA done: wire 0.2 us/px (1.25 x slowest FSMC, #229) + LCD_STALL_US + 1 tick
-		 * (100 us) of K_USEC rounding. Expiry: stop, clear sem, record for the supervisor (#285). */
+		/* Waits for DMA done: wire time per pixel (1.25 x slowest FSMC, #229) + LCD_STALL_US + 1 tick
+		 * of K_USEC rounding. Expiry: stop, clear sem, record for the supervisor (#285). */
 		uint32_t px = chunk, limit_us = px / 5U + LCD_STALL_US + 100U;
 
 		if (k_sem_take(&s_dma_done, K_USEC(limit_us)) != 0) {

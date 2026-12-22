@@ -13,7 +13,7 @@
 
 LOG_MODULE_REGISTER(console_usb, LOG_LEVEL_INF);
 
-/* App TX ring: with the CDC ring (256) holds ~350 B, ~10 ms of shell burst at USART wire rate (100 B/ms) vs the 64 B/ms worst-case drain. RAM-bound, awto-2000#241. */
+/* App TX ring: with the CDC ring (256) holds ~350 B of shell burst at USART wire rate vs the worst-case drain. RAM-bound, awto-2000#241. */
 #define TX_RING_SIZE 96
 
 static const struct device *const s_cdc = DEVICE_DT_GET(DT_NODELABEL(cdc_acm_uart1));

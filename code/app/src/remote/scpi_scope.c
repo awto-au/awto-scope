@@ -283,7 +283,7 @@ scpi_result_t scpi_trig_sweep_q(scpi_t *ctx)
 }
 
 /* :TRIGger:EDGe:SOURce CHAN1|CHAN2. The V07 design's own source select is not decoded (docs/hantek/trigger.md);
- * this selects which channel the level and the 50 % key refer to. */
+ * this selects which channel the level and the set-to-mid-level key refer to. */
 scpi_result_t scpi_trig_source(scpi_t *ctx)
 {
 	uint8_t ch = 0;

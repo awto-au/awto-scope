@@ -524,7 +524,7 @@ scpi_result_t scpi_sys_usbmode(scpi_t *ctx)
 		SCPI_ErrorPush(ctx, SCPI_ERROR_HARDWARE_ERROR);
 		return SCPI_RES_ERR;
 	}
-	k_work_schedule(&s_reboot, K_MSEC(100));   /* lets the reply leave the CDC port: 12 B at FS is under 1 ms */
+	k_work_schedule(&s_reboot, K_MSEC(100));   /* lets the reply leave the CDC port first */
 	return SCPI_RES_OK;
 }
 

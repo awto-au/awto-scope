@@ -92,7 +92,7 @@ static void cycles_and_duty(const uint8_t *s, uint16_t n, a2k_measure_t *out)
 	out->duty_pct = (float)cnt * 100.0f / (float)(b - a);
 }
 
-/* 10/90 % of the trimmed span, linear interpolation; first edge of each direction only. */
+/* low/high thresholds of the trimmed span, linear interpolation; first edge of each direction only. */
 static void edges(const uint8_t *s, uint16_t n, uint8_t rlo, uint8_t rhi, a2k_measure_t *out)
 {
 	float amp = (float)rhi - (float)rlo;

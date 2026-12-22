@@ -23,7 +23,7 @@
 #define ROW_Y0    28
 #define ITEM_Y0   118
 #define ITEM_PITCH 22
-#define RENDER_MS 200   /* progress refresh: elapsed shows 0.1 s, a render is ~10 ms */
+#define RENDER_MS 200   /* progress refresh: faster than the elapsed readout resolution */
 
 enum mode { M_HOME, M_RUN, M_LIST };
 enum list_src { L_VERIFY, L_SHOW, L_DIFF };

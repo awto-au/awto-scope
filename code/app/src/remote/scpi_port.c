@@ -58,7 +58,7 @@ void scpi_port_init(struct scpi_port *p, void (*out)(void *arg, const char *data
 /* Above capture (5) and the UI (main 6): replies never wait out a render (awto-2000#289) */
 #define USB_PRIORITY   4
 
-/* Longest wait for the host to free TX space before a reply is dropped; the host's pending IN URB frees a packet per 1 ms frame, so 100 ms = host not reading. */
+/* Longest wait for the host to free TX space before a reply is dropped; the host's pending IN URB frees a packet per USB frame, so expiry = host not reading. */
 #define TX_STALL_MS 100
 /* One FS packet: the CDC RX ring is flow-controlled by NAK, so this only needs to hold one. */
 #define RX_RING_SIZE 64

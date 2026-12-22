@@ -2,7 +2,7 @@
 
 #include <math.h>
 
-#define DDS_HZ 250000000ULL   /* V07 word = hz * 2^32 / 250 MHz */
+#define DDS_HZ 250000000ULL   /* V07 word = hz * 2^32 / DDS_HZ */
 
 uint32_t a2k_awg_freq_max(unsigned type)
 {

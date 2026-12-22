@@ -26,7 +26,7 @@
 #define FPGA_PRE_EN         BIT(15)
 #define FPGA_REG_FORCE      0x1C08u   /* bit0: forced trigger, fires once the ring is full (EFB image) */
 #define FPGA_REG_AWG_CTRL   0x1E20u   /* [0] run, [3] pin 60 level, [5:4] pin 61 (EFB image) */
-#define FPGA_REG_AWG_FREQ   0x1E24u   /* 4 bytes LE, f = word * 125 MHz / 2^32 */
+#define FPGA_REG_AWG_FREQ   0x1E24u   /* 4 bytes LE, f = word * DDS clock / 2^32 */
 #define FPGA_REG_AWG_TAB    0x2000u   /* write-only table, image version >= 7: sample i = 12-bit DAC code, low byte at +2i, bits [11:8] at +2i+1 */
 #define FPGA_AWG_PTS        512u      /* table length = one period */
 #define FPGA_REG_VER        0x1F08u   /* image version byte: 2 = MINMAX decimation, 3 = no on-chip interleave cal, config regs write-only, 4 = digital mode, 5 = ring 6144 B, 13-bit wp_trig / post, 6 = pre-trigger fill register, 7 = AWG plays an MCU-written 512 x 12 table, 8 = dual-channel capture */
@@ -115,7 +115,7 @@ static inline uint8_t fpga_decim_byte(const struct fpga_trigger *t)
 }
 int              fpga_read(uint16_t addr, uint8_t *buf, size_t n);
 int              fpga_write(uint16_t addr, const uint8_t *buf, size_t n);
-/* Time the ring needs to fill and the post part to run, x1.25 + 2 ms. */
+/* Time the ring needs to fill and the post part to run, x1.25 + SPI poll overhead. */
 int64_t          fpga_capture_window_ms(const struct fpga_trigger *trig);
 /* Set the trigger, arm, wait for the freeze; *wp_trig = ring index of the trigger sample. */
 int              fpga_capture(const struct fpga_trigger *trig, uint16_t *wp_trig);
@@ -124,7 +124,7 @@ int              fpga_ring_read(uint16_t idx, uint8_t *buf, size_t n);
 typedef void (*fpga_chunk_fn)(uint8_t *chunk, size_t n, void *ctx);
 /* Same range streamed forward: fn gets each page-bounded chunk (<= FPGA_MAX_BURST, in buf, which must hold that; fn may change it). */
 int              fpga_ring_stream(uint16_t idx, size_t n, uint8_t *buf, fpga_chunk_fn fn, void *ctx);
-/* AWG on the aw2 DDS (EFB image, version >= 7): the FPGA plays a table of final DAC codes at hz <= 62.5 MHz;
+/* AWG on the aw2 DDS (EFB image, version >= 7): the FPGA plays a table of final DAC codes at hz <= DDS clock / 2;
  * the MCU computes it. fpga_awg_table holds the output (frequency 0) while it rewrites the table,
  * so fpga_awg_set follows it. pin60 = level on pin 60 (role unconfirmed). hz = 0 stops the output. */
 /* Volts -> words, nominal (no cal until #246): amp = trunc(A / 2.5 * 32767), off = 32767 - V / 2.5 * 32767. */

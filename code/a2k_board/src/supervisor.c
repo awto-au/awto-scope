@@ -61,7 +61,7 @@ static void log_environment(bool is_renode)
     static const uint32_t ahb_div[]  = {1,1,1,1,1,1,1,1,2,4,8,16,64,128,256,512};
     static const uint32_t apb_div[]  = {1,1,1,1,2,4,8,16};
 
-    uint32_t pll_in  = pllsrc ? 8000000U : 4000000U;   /* HSE=8MHz or HSI/2=4MHz */
+    uint32_t pll_in  = pllsrc ? 8000000U : 4000000U;   /* HSE or HSI/2 */
     uint32_t sysclk  = pll_in * (pllmul + 2);
     uint32_t hclk    = sysclk / ahb_div[hpre];
     uint32_t apb1    = hclk  / apb_div[ppre1];
@@ -222,7 +222,7 @@ void supervisor_run(void)
             }
         }
 #if defined(CONFIG_AW2_UFM)
-        persist_poll();   /* <= 10 ms cadence from the msgq timeout above */
+        persist_poll();   /* cadence bounded by the msgq timeout above */
 #endif
         power_poll();
 #if defined(CONFIG_AW2_LCD)

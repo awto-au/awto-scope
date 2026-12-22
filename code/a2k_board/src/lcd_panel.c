@@ -13,7 +13,7 @@ LOG_MODULE_REGISTER(a2k_lcd, LOG_LEVEL_INF);
 
 static a2k_drv_t s_status = { .name = "lcd" };
 
-/* F1 CRL/CRH nibble: MODE=11 (50 MHz) with CNF=00 push-pull out, or CNF=10 AF push-pull */
+/* F1 CRL/CRH nibble: MODE=11 (max speed) with CNF=00 push-pull out, or CNF=10 AF push-pull */
 #define PIN_OUT_PP 0x3u
 #define PIN_AF_PP  0xBu
 
@@ -74,7 +74,7 @@ static void lcd_reset_pulse(bool skip_delays)
 
 static void ili9341_init_seq(bool skip_delays)
 {
-	/* Mandatory per datasheet: SLPOUT → wait 120ms → DISPON.
+	/* Mandatory per datasheet: SLPOUT, wait, DISPON.
 	 * Everything else: minimal, from fw_lcd_init_seq cross-checked against datasheet. */
 	lcd_cmd(0x01);              /* SWRESET */
 	if (!skip_delays) { k_msleep(5); }
@@ -111,7 +111,7 @@ static void st7789_init_seq(bool skip_delays)
 		}
 	}
 	lcd_cmd(0x11);              /* SLPOUT */
-	if (!skip_delays) { k_msleep(108); }  /* stock 120 ms, -10 % */
+	if (!skip_delays) { k_msleep(108); }  /* stock delay less the delay margin */
 	lcd_cmd(0x29);              /* DISPON */
 }
 
@@ -135,8 +135,8 @@ void lcd_set_window(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1)
 static K_MUTEX_DEFINE(s_lcd_bus);
 static uint8_t s_colmod;    /* 16 bpp COLMOD value of the detected panel, restored after a read */
 
-/* FSMC read timing for GRAM reads: ST7789V TRDLFM 355 ns, TRDHFM 90 ns, TRCFM 450 ns
- * (ILI9341 same). Rounded up to whole HCLKs; the ID-read timing is too fast for GRAM. */
+/* FSMC read timing for GRAM reads: ST7789V datasheet (ILI9341 same). Rounded up to whole HCLKs;
+ * the ID-read timing is too fast for GRAM. */
 static uint32_t gram_read_btr(void)
 {
 	uint32_t mhz = sys_clock_hw_cycles_per_sec() / 1000000U;

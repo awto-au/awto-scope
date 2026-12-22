@@ -12,7 +12,7 @@
 int              backlight_init(void);
 const a2k_drv_t *backlight_status(void);
 void             backlight_set_percent(uint8_t pct);
-/* User level 1..10 -> level * 10 % (stock: level * 60 of 650 counts, top 600). Held while dimmed. */
+/* User level 1..10 -> level * 10 percent (stock: level * 60 of 650 counts, top 600). Held while dimmed. */
 void             backlight_set_level(uint8_t level);
 uint8_t          backlight_level_pct(void);
 void             backlight_dim(bool dim);

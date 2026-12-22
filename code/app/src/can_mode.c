@@ -42,7 +42,7 @@
 #define ST_NONEMPTY BIT(2)
 #define ST_SNAP_DONE BIT(5)
 #define BUS_HZ   62500000u
-#define POLL_MS  2          /* FIFO holds 128 records; the shortest frame (47 bits at 1 Mbit/s) is 47 us, so 6 ms of back-to-back frames fill it: 2 ms poll */
+#define POLL_MS  2          /* Poll faster than the record FIFO fills at the shortest frame and top bit rate (docs/hantek/code-facts-app-lib.md) */
 #define RING_N   32
 #define RATE_DWELL_MS 250   /* auto-rate: time per rate before trying the next; bus traffic period is unknown */
 #define FIND_WAIT_MS  700   /* find: wait per attempt for a good frame */
@@ -418,7 +418,7 @@ __noinline static bool snap_take(unsigned int div, bool force)
 
 	wr8(R_SNAPDIV, div);
 	wr8(R_CMD, CMD_ARM);
-	k_msleep(2);   /* fills the 128 pre-trigger samples first: 128 x 2^7 x 16 ns at most */
+	k_msleep(2);   /* let the pre-trigger samples fill first */
 	if (force) {
 		wr8(R_CMD, CMD_FORCE);
 	}
@@ -536,7 +536,7 @@ int can_health(struct can_health *h)
 		return h->rc = -ENODEV;
 	}
 	k_mutex_lock(&s_io, K_FOREVER);
-	/* One snapshot at 16 ns/sample: 128 samples before the first dominant edge, 384 after. */
+	/* One snapshot: 128 samples before the first dominant edge, 384 after. */
 	const bool got = snap_take(0, false);
 
 	k_mutex_unlock(&s_io);
@@ -693,7 +693,7 @@ int can_find(char *msg, size_t n)
 		const int hi = s_input == CAN_IN_DIFF ? raw_to_mv(0, hi_a) - raw_to_mv(1, lo_b) : s_input == CAN_IN_CH1 ? raw_to_mv(0, hi_a) : raw_to_mv(1, hi_b);
 		const int mid = (lo + hi) / 2, dl = MAX((hi - lo) / 10, 40);
 
-		s_hi_mv = mid + dl;   /* midway between the two levels seen, +-10 % of the swing */
+		s_hi_mv = mid + dl;   /* midway between the two levels seen, a tenth of the swing either side */
 		s_lo_mv = mid - dl;
 		rate = -1;
 		s_rate = 0;
@@ -741,7 +741,7 @@ done:
 
 int can_test_play(const uint8_t *bits, unsigned int nbits, unsigned int rate, int rec_mv, int dom_mv)
 {
-	static const uint16_t div[4] = { 15, 31, 62, 125 };   /* 4 samples per bit: 62.5 MHz / (div + 1) = 4 x bit rate */
+	static const uint16_t div[4] = { 15, 31, 62, 125 };   /* 4 samples per bit: bus clock / (div + 1) = 4 x bit rate */
 	uint16_t amp, off;
 	uint8_t page[256];
 

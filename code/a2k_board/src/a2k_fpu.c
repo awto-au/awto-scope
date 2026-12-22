@@ -67,7 +67,7 @@ static int fpu_init(void)
 		LOG_ERR("clock on: %d", rc);
 		return rc;
 	}
-	/* FPUPSC /1: UM p.67 sets no frequency limit for it at HCLK 96 MHz */
+	/* FPUPSC /1: UM p.67 sets no frequency limit for it at the HCLK in use */
 	if (IS_ENABLED(CONFIG_AW2_FPU_CLK_DIV2)) {
 		SET_BIT(RCC->CFGR, RCM_CFG_FPUPSC);
 	} else {

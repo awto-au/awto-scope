@@ -40,7 +40,7 @@ void fpga_set_efb_framing(bool efb)
 	if (!efb) {
 		return;
 	}
-	/* Registers answer once the PLL locks: tLOCK 17.5 ms max (DS-02056) x1.25. */
+	/* Registers answer once the PLL locks: tLOCK max (DS-02056) x1.25. */
 	const int64_t t0 = k_uptime_get();
 	int rc;
 
@@ -77,7 +77,7 @@ uint64_t fpga_dig_word_ns(const struct fpga_trigger *trig)
 {
 	const unsigned int n = fpga_has_digcap() ? CLAMP(trig->dig_cap, 1u, 4u) : 1u;
 
-	return 8ull * (2048ull << (3u * n));   /* 8 ns clocks */
+	return 8ull * (2048ull << (3u * n));   /* clock period 8 (ns), ring 2048 << 3n */
 }
 
 bool fpga_has_awg_table(void)
@@ -197,7 +197,7 @@ uint8_t fpga_last_status(void)
 
 int64_t fpga_capture_window_ms(const struct fpga_trigger *trig)
 {
-	/* Fill + post at 250 MSa/s >> decim, x1.25 (aggressive limit) + 2 ms of SPI poll overhead.
+	/* Fill + post at 250 MSa/s >> decim, x1.25 (aggressive limit) + SPI poll overhead.
 	 * Digital: a word ends at the latest after the cap (fpga_dig_word_ns); fill + post + the trigger word. */
 	const uint32_t depth = fpga_ring_depth();
 	const uint32_t fill = trig->pre && fpga_has_pre() ? trig->pre : depth;   /* bytes written before an edge counts */

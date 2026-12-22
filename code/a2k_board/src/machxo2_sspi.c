@@ -51,7 +51,7 @@ int mx2_sspi_op32(uint8_t op, uint32_t *v)
 	return mx2_sspi_read32(c, sizeof(c), v);
 }
 
-/* TN-02155: enable takes 5 us; wait that -10 %, then 8 busy polls of 1 us = 1.6x. Expiry: -ETIMEDOUT. */
+/* TN-02155: wait the ISC_ENABLE time less the delay margin, then 8 busy polls. Expiry: -ETIMEDOUT. */
 int mx2_sspi_enable_x(void)
 {
 	const uint8_t c[4] = { MX2_OP_ENABLE_X, 0x08, 0x00, 0x00 };

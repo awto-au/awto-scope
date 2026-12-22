@@ -26,8 +26,8 @@
 #define TX_LIMIT_US ((uint32_t)(((uint64_t)(CONFIG_AW2_SHELL_UART_TX_SIZE + 1) * 10 * 5 * 1000000ULL) / \
 				(4ULL * DT_PROP(SH_NODE, current_speed)) + 1))
 
-/* Log writer wait for one TX chunk to free space. Worst case 96 B x 10 bit / 6 Mbaud = 160 us,
- * tick granularity is 1 ms. On expiry the rest of the line is dropped and counted. */
+/* Log writer wait for one TX chunk to free space. Worst case is one max chunk at the wire rate,
+ * rounded up to the tick. On expiry the rest of the line is dropped and counted. */
 #define LOG_WAIT_MS 2
 
 #define RING_SIZE CONFIG_AW2_SHELL_UART_RING_SIZE

@@ -298,7 +298,7 @@ int a2k_fpu_ieee_cmd(const struct shell *sh, size_t argc, char **argv)
 	k_thread_create(&s_ieee_thr, s_ieee_stack, K_THREAD_STACK_SIZEOF(s_ieee_stack), ieee_thread, NULL, NULL, NULL,
 			K_PRIO_PREEMPT(10), 0, K_NO_WAIT);
 	k_thread_name_set(&s_ieee_thr, "fpu_ieee");
-	/* Per input: 9 ops x (soft + lean) <= 2 us each = 36 us; x1.25 = 45 us; (2n + 2000) inputs incl. edge sets;
+	/* Per input: 9 ops x (soft + lean), each op bounded (code-facts-board.md); x1.25; (2n + 2000) inputs incl. edge sets;
 	 * plus 5 s of UART print time. Expiry: k_thread_join returns -EAGAIN. */
 	return k_thread_join(&s_ieee_thr, K_MSEC(5000 + (uint64_t)(2 * n + 2000) * 45 / 1000));
 }

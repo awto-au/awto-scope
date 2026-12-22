@@ -6,7 +6,7 @@
 #include "a2k_board/drv.h"
 
 /* Stock has no probe-comp pin: its probe-comp signal is the AWG at factory defaults
- * (rectangle 1 kHz, 2.0 V peak, 50 %, 0 V offset) on the Gen-Out BNC (awto-2000#385).
+ * (rectangle, 2.0 V peak, 0 V offset) on the Gen-Out BNC (awto-2000#385).
  * start = load those AWG settings and switch the output on; stop = AWG output off. */
 #if defined(CONFIG_AW2_PROBE_COMP)
 int              probe_comp_init(void);

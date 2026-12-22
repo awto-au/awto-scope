@@ -29,7 +29,7 @@ HOST = Path(os.environ.get("AWTO_2000_REPO", "/mnt/2tb/git/awto-2000"))
 SCR = HOST / "vendors/hantek/2d82/scripts"
 F_ALIAS = 976562.5
 TBS = ((1e-3, 250.0, 1000.0), (1e-4, 2500.0, 10000.0))   # s/div, sine Hz (3 periods in 12 div), square Hz (1.2 / 12 periods)
-# one fresh frame <= 2 records of 25 ms + the ring read 7 ms + poll; uart_seq/scpi_cdc bound their own replies
+# one fresh frame <= 2 records + the ring read + poll; uart_seq/scpi_cdc bound their own replies
 CALL_S = 40
 SETTLE_S = 1.5
 READ_S = 1.0        # one fresh capture (<= 0.2 s here) plus a 256 B block over FS USB, as wav_dump.py

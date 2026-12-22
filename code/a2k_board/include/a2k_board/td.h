@@ -16,7 +16,7 @@ struct td_stat {
 int td_ident(uint8_t *ver, bool *is_td);
 /* One raw capture (2048 samples), stats per channel computed here. */
 int td_measure(struct td_stat out[2]);
-/* kind: 's' sine, 'q' square, 't' triangle, 'r' ramp, 0 = stop. len 2..2048, div 2..65536 bus clocks (62.5 MHz), amp 0..2047. */
+/* kind: 's' sine, 'q' square, 't' triangle, 'r' ramp, 0 = stop. len 2..2048, div 2..65536 bus clocks, amp 0..2047. */
 int td_awg(char kind, uint32_t len, uint32_t div, int32_t amp);
 
 #endif

@@ -348,7 +348,7 @@ static int cmd_bench(const struct shell *sh, size_t argc, char **argv)
 	k_thread_create(&s_bench_thr, s_bench_stack, K_THREAD_STACK_SIZEOF(s_bench_stack), bench_thread, NULL,
 			NULL, NULL, K_PRIO_PREEMPT(10), 0, K_NO_WAIT);
 	k_thread_name_set(&s_bench_thr, "fpu_bench");
-	return k_thread_join(&s_bench_thr, K_SECONDS(30));  /* 17 ops x ~12 inputs x 4 runs of at most ~50 ms soft: well under 30 s */
+	return k_thread_join(&s_bench_thr, K_SECONDS(30));  /* 17 ops x ~12 inputs x 4 runs of bounded soft time: well under 30 s */
 }
 
 /* ---- one-off ops ---- */

@@ -19,11 +19,9 @@ from pathlib import Path
 import serial
 
 W, H = 320, 240
-# Firmware waits up to 116 ms for a render to finish before the first line (lvgl_task.c);
-# x1.25 plus USB polling.
+# Firmware's render wait (lvgl_task.c) x1.25 plus USB polling; basis in docs/hantek/code-facts-app-lib.md.
 FIRST_LINE_S = 0.2
-# Line gaps come from USB CDC shell pacing, not the GRAM read (48 reads x 470 ns per line);
-# x1.25 of the worst gap measured on the bench (awto-2000#274).
+# Line gaps come from USB CDC shell pacing, not the GRAM read; x1.25 of the worst bench gap (awto-2000#274).
 LINE_GAP_S = 0.038
 RETRIES = 2
 

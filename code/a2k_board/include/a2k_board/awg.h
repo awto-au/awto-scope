@@ -30,7 +30,7 @@ static inline uint32_t awg_gen(void) { return 0; }
 #endif
 
 int  awg_set_type(unsigned type);                 /* clamps freq to the type's maximum */
-int  awg_set_freq(uint32_t hz);                   /* 1 Hz .. per-type max */
+int  awg_set_freq(uint32_t hz);                   /* min .. per-type max */
 int  awg_set_peak_mv(int32_t mv);
 int  awg_set_offset_mv(int32_t mv);
 int  awg_set_square_duty(unsigned pct);           /* 1..99 */
@@ -38,7 +38,7 @@ int  awg_set_ramp_sym(unsigned pct);              /* 1..99 */
 int  awg_set_trap(unsigned rise, unsigned high, unsigned fall);   /* each >= 1, sum <= 100 */
 int  awg_enable(bool on);
 int  awg_resync(void);                            /* after an FPGA reload: rewrite table and frequency of a running output */
-int  awg_defaults(void);                          /* sine 1 kHz, 1 V peak, 0 V, duty 50 / 25-25-25; output unchanged */
+int  awg_defaults(void);                          /* sine, 1 V peak, 0 V, duty 50 / 25-25-25; output unchanged */
 
 uint32_t awg_freq_word(uint32_t freq_hz);
 /* Running frequency: configured frequency while the output is on, else 0. */

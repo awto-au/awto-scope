@@ -41,7 +41,7 @@ static uint8_t s_tb = SCOPE_ACQ_TB_DEFAULT;
 static atomic_t s_started;       /* captures begun */
 
 #define WAIT_POLL_MS SCOPE_ACQ_POLL_MS
-#define AUTO_MIN_MS 50   /* AUTO force delay floor: a 20 Hz edge still wins; the frame rate of an untriggered DC input */
+#define AUTO_MIN_MS 50   /* AUTO force delay floor: a slow edge still wins; the frame rate of an untriggered DC input */
 #define WRN_PERIOD_MS 5000   /* over-limit capture warning: once per period, the rest counted (UART backlog slows the next frame) */
 
 /* One capture per displayed frame: start() requests the first, each consumed frame
@@ -570,7 +570,7 @@ static int capture(const struct fpga_trigger *t, atomic_val_t gen, uint16_t *wp,
 	const uint8_t off = 0, on = 1;
 	const int64_t t0 = k_uptime_get();
 	const int64_t t_force = t0 + t->auto_ms;
-	const int64_t poll_ms = CLAMP(fpga_capture_window_ms(t) / 8, 1, WAIT_POLL_MS);   /* 1/8 of the expected fill, 1 ms .. one refresh */
+	const int64_t poll_ms = CLAMP(fpga_capture_window_ms(t) / 8, 1, WAIT_POLL_MS);   /* 1/8 of the expected fill, between one tick and one refresh */
 	bool shown = false;
 	int rc = fpga_write(FPGA_REG_FORCE, &off, 1);
 
@@ -700,7 +700,7 @@ static struct aw2_plan aw2_plan_dual_d(uint64_t ns, uint8_t d256, uint8_t d)
 	const bool mm = d >= SCOPE_ACQ_MINMAX_DECIM && fpga_has_minmax() && d256 >= SCOPE_ACQ_MINMAX_DECIM;
 
 	if (!mm) {
-		d = MAX(d, 1);   /* a SAMPLE channel byte is 2^(n+1) x 4 ns: n = 0 is the fastest, 125 MSa/s */
+		d = MAX(d, 1);   /* a SAMPLE channel byte is 2^(n+1) sample clocks: n = 0 is the fastest */
 	}
 	if (d256 >= SCOPE_ACQ_MINMAX_DECIM) {
 		const uint64_t span = (uint64_t)A2K_HDIV * ns * 1000u / ((uint64_t)A2K_SAMPLE_PS << d);   /* channel bytes across the screen */
@@ -736,7 +736,7 @@ static struct aw2_plan aw2_plan_dual(uint8_t tb)
 	return p;
 }
 
-/* Digital: log2 of 4 ns samples per column so 256 columns span the 12 divisions; no register field (the words are decoded on the MCU). */
+/* Digital: log2 of base samples per column so 256 columns span the 12 divisions; no register field (the words are decoded on the MCU). */
 static uint8_t dig_shift(uint8_t tb)
 {
 	const uint64_t need_ps = (uint64_t)A2K_HDIV * a2k_tb_ns[tb] * 1000u;
@@ -775,7 +775,7 @@ static bool dig_fits(uint8_t shift)
 	return words <= fpga_ring_depth();
 }
 
-/* Dual digital: one sample per 8 ns clock, so column n is 8 ns << (deff - 1); the fastest is 125 MSa/s. */
+/* Dual digital: one sample per clock, so column n is one clock << (deff - 1). */
 static struct aw2_plan aw2_plan_dual_dig(uint8_t tb)
 {
 	const uint8_t d = MAX(dig_shift(tb), 1);
@@ -1264,11 +1264,11 @@ static int fast_route(int ch)
 }
 
 /* Roll (aw2_gateware, steps >= A2K_TB_AW2_ROLL): one point per screen / 256, the mean of a forced decim-15 capture
- * that fills the point's time (ring 805 ms at most), appended to the history in f->s. */
+ * that fills the point's time (bounded by the ring), appended to the history in f->s. */
 #define ROLL_DECIM    15
 #define ROLL_POST     2
-#define ROLL_OVERHEAD_US 3000u   /* arm writes + one poll + page read; the capture itself is n * 131 us */
-#define ROLL_SAMPLE_US 131u      /* 4 ns << 15 */
+#define ROLL_OVERHEAD_US 3000u   /* arm writes + one poll + page read; the capture itself is n * ROLL_SAMPLE_US */
+#define ROLL_SAMPLE_US 131u      /* sample period << ROLL_DECIM */
 
 static int64_t s_roll_next;   /* uptime of the next point */
 static int64_t s_roll_last;   /* uptime the previous point began */
@@ -1641,7 +1641,7 @@ static int aw2_capture_dual_dig(struct scope_frame *f, atomic_val_t gen, const s
 	if (!dig_fits(pl.deff)) {
 		return -ERANGE;   /* the ring can't hold the flat words of the screen: no frame rather than a wrong time scale */
 	}
-	const struct aw2_plan tp = { .decim = pl.deff, .k = 1, .deff = pl.deff };   /* trigger plan: pre words in 4 ns sample units */
+	const struct aw2_plan tp = { .decim = pl.deff, .k = 1, .deff = pl.deff };   /* trigger plan: pre words in base sample units */
 	struct fpga_trigger trig = { .edge = f->edge, .level = f->level, .hyst = SCOPE_ACQ_HYST, .dual = true,
 				     .tsel_b = (cfg->trig_src ? (AW2_DUAL_CH1_PAR ^ 1u) : AW2_DUAL_CH1_PAR) == 1u };
 	uint8_t *const chunk = s_chunk;
@@ -1734,7 +1734,7 @@ static uint32_t aw2_worst_ms(uint8_t tb)
 	const bool dig = aw2_dig();
 	const struct aw2_plan pl = aw2_plan_cur(tb, dig);
 
-	if (dig) {   /* the ring fills with edges, not samples: pre + post words need ~80 periods; 1 s = signals above ~100 Hz */
+	if (dig) {   /* the ring fills with edges, not samples: pre + post words need many periods, so slow signals need a long wait (docs/hantek/code-facts-app-lib.md) */
 		struct fpga_trigger t = { 0 };
 
 		aw2_trig_plan(&t, pl, true, SCOPE_ACQ_TRIG_INDEX);
