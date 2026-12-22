@@ -119,17 +119,18 @@ static int dig_print(const struct shell *sh, const struct fpga_trigger *trig, ui
 		shell_error(sh, "fpga capture: ring read rc=%d", rc);
 		return rc;
 	}
-	int32_t pos = -(int32_t)a2k_dig_samples(ring, 2 * tw);
+	a2k_dig_set_format(fpga_has_digcap());
+	int64_t pos = -(int64_t)a2k_dig_samples(ring, 2 * tw);
 
 	shell_print(sh, "fpga capture dig: wp_trig=%u oldest=%u, %u words, trigger word %u; t = sample index (4 ns) from the trigger",
 		    wp, oldest, FPGA_CAPTURE_DEPTH / 2, tw);
 	for (unsigned int k = 0; k < FPGA_CAPTURE_DEPTH / 2; k++) {
-		const uint32_t clocks = (uint32_t)(ring[2 * k] | (ring[2 * k + 1] & 0x3F) << 8) + 1u;
+		const uint32_t clocks = (uint32_t)(a2k_dig_word_samples(&ring[2 * k]) / 2u);
 		const unsigned int sym = ring[2 * k + 1] >> 6;
 
-		shell_print(sh, "%3u%s t %8d  a=%u b=%u  x%u clocks", k, k == tw ? " TRIG" : "     ", (int)pos, sym & 1, sym >> 1,
+		shell_print(sh, "%3u%s t %8ld  a=%u b=%u  x%u clocks", k, k == tw ? " TRIG" : "     ", (long)pos, sym & 1, sym >> 1,
 			    (unsigned int)clocks);
-		pos += (int32_t)(2 * clocks);
+		pos += (int64_t)(2 * clocks);
 	}
 	return 0;
 }

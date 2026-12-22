@@ -68,6 +68,18 @@ bool fpga_has_dual(void)
 	return s_status.ok && s_ver >= 8;
 }
 
+bool fpga_has_digcap(void)
+{
+	return s_status.ok && s_ver >= 9;
+}
+
+uint64_t fpga_dig_word_ns(const struct fpga_trigger *trig)
+{
+	const unsigned int n = fpga_has_digcap() ? CLAMP(trig->dig_cap, 1u, 4u) : 1u;
+
+	return 8ull * (2048ull << (3u * n));   /* 8 ns clocks */
+}
+
 bool fpga_has_awg_table(void)
 {
 	return s_status.ok && s_ver >= 7;
@@ -178,12 +190,15 @@ uint8_t fpga_last_status(void)
 int64_t fpga_capture_window_ms(const struct fpga_trigger *trig)
 {
 	/* Fill + post at 250 MSa/s >> decim, x1.25 (aggressive limit) + 2 ms of SPI poll overhead.
-	 * Digital: a word ends at the latest after 16384 clocks = 131072 ns; fill + post + the trigger word. */
+	 * Digital: a word ends at the latest after the cap (fpga_dig_word_ns); fill + post + the trigger word. */
 	const uint32_t depth = fpga_ring_depth();
 	const uint32_t fill = trig->pre && fpga_has_pre() ? trig->pre : depth;   /* bytes written before an edge counts */
 
+	/* a cap above the default (slow timebases) sizes the fill from the pre-trigger bytes, else the whole ring as before */
+	const int64_t dig_words = (trig->dig_cap > 1 && fpga_has_digcap() ? (int64_t)(fill + trig->post) : (int64_t)depth) / 2 + trig->post / 2 + 1;
+
 	return trig->digital ?
-		(((int64_t)depth / 2 + trig->post / 2 + 1) * 131072 * 5 / 4) / 1000000 + 2 :
+		(dig_words * (int64_t)fpga_dig_word_ns(trig) * 5 / 4) / 1000000 + 2 :
 		(((((uint32_t)fill + trig->post) << trig->decim) / 250u) * 5u / 4u) / 1000u + 2;
 }
 
@@ -204,6 +219,11 @@ int fpga_capture(const struct fpga_trigger *trig, uint16_t *wp_trig)
 	rc = rc ?: fpga_write(FPGA_REG_TEDGE, tcfg, sizeof(tcfg));
 	rc = rc ?: fpga_write(FPGA_REG_DECIM, &decim, 1);
 	rc = rc ?: fpga_write(FPGA_REG_POSTDLY, post, pn);
+	if (rc == 0 && trig->digital && fpga_has_digcap()) {
+		const uint8_t cap = CLAMP(trig->dig_cap, 1u, 4u);
+
+		rc = fpga_write(FPGA_REG_DIGCAP, &cap, 1);
+	}
 	rc = rc ?: fpga_write_pre(trig);
 	rc = rc ?: fpga_write(FPGA_REG_CTRL, &arm, 1);
 	for (int i = 0; rc == 0 && (i < CAPTURE_POLLS || k_uptime_get() < end); i++) {

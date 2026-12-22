@@ -25,7 +25,7 @@ int main(void)
 	put(w, 2, 3, 2);
 	put(w, 3, 1, 1);
 	put(w, 4, 0, 1);
-	CHECK(a2k_dig_samples(w, 10) == 2 * (3 + 1 + 2 + 1 + 1), "samples %u", a2k_dig_samples(w, 10));
+	CHECK(a2k_dig_samples(w, 10) == 2 * (3 + 1 + 2 + 1 + 1), "samples %llu", (unsigned long long)a2k_dig_samples(w, 10));
 	/* trigger word = word 1: sample 0 = its a bit (0), sample 1 = b (1); then 4 ones, 1 0 */
 	memset(out, 0, sizeof(out));
 	a2k_dig_render(w, 10, 1, out, 20, 8, 0, 200, 50, 128);
@@ -84,6 +84,27 @@ int main(void)
 		a2k_dig_stream_end(&sa);
 		CHECK(oa[2] == 50 && oa[3] == 200 && oa[4] == 50 && oa[5] == 200 && oa[6] == 128, "dual mm: %u %u %u %u %u", oa[2], oa[3], oa[4], oa[5], oa[6]);
 	}
+	/* image >= 9: clocks = ([10:0] + 1) << (3 e): e 0 exact, e 2 = 64 clocks per step, e 6 = 4.3 s */
+	a2k_dig_set_format(true);
+	w[0] = 0xFF; w[1] = (uint8_t)(0 << 6 | 0 << 3 | 0x7);   /* e 0, m 2047 = 2048 clocks */
+	CHECK(a2k_dig_word_samples(w) == 2u * 2048u, "ext e0: %lu", (unsigned long)a2k_dig_word_samples(w));
+	w[0] = 0x00; w[1] = (uint8_t)(1 << 6 | 2 << 3 | 0x1);   /* e 2, m 256 = 257 << 6 clocks */
+	CHECK(a2k_dig_word_samples(w) == 2u * (257u << 6), "ext e2: %lu", (unsigned long)a2k_dig_word_samples(w));
+	w[0] = 0xFF; w[1] = (uint8_t)(3 << 6 | 6 << 3 | 0x7);   /* e 6, m 2047 = 2048 << 18 clocks */
+	CHECK(a2k_dig_word_samples(w) == 2ull * (2048ull << 18), "ext e6: %lu", (unsigned long)a2k_dig_word_samples(w));
+	/* a 12 s screen (1 s/div, 2^24 samples per column): columns past 2^31 samples must not wrap */
+	{
+		uint8_t big[12];
+		uint8_t o[8];
+
+		for (unsigned k = 0; k < 6; k++) {
+			big[2 * k] = 0xFF;
+			big[2 * k + 1] = (uint8_t)((k & 1 ? 3 : 0) << 6 | 6 << 3 | 0x7);   /* 4.3 s alternating low / high */
+		}
+		a2k_dig_render(big, 12, 3, o, 8, 4, 29, 200, 50, 128);   /* 2^29 samples per column: 1.07 s, the words are 2^30 samples */
+		CHECK(o[4] == 200 && o[3] == 50 && o[5] == 200 && o[6] == 50 && o[7] == 50, "ext render: %u %u %u %u %u", o[3], o[4], o[5], o[6], o[7]);
+	}
+	a2k_dig_set_format(false);
 	printf("test_dig_decode: %s\n", s_fail ? "FAIL" : "PASS");
 	return s_fail != 0;
 }

@@ -44,6 +44,7 @@ R_DECIM            = 0x1C14           # [3:0] log2 decimation, [4] MINMAX (min/m
                                       # [5] digital mode (run-length words in the ring, decimation 0), see scope_capture.py
 R_POSTDLY          = 0x1C18           # post [7:0]; [12:8] at 0x1C19 (version >= 5)
 R_FILL             = 0x1C1A           # pre-trigger fill + post, ring bytes [7:0]; +1: [4:0] high, bit 7 enable (version >= 6); off = whole ring
+R_DIGCAP           = 0x1C1E           # [2:0] digital: longest word = 2048 << (3 * n) clocks, 1..4 (default 1 = 16384 clocks) (version >= 9)
 R_AFE1, R_AFE2     = 0x1D00, 0x1D01   # CH1/CH2 front-end byte -> U7/U1 74HC595
 R_AFE_DIV          = 0x1D02           # shift step = value + 1 fabric clocks (default 31)
 AFE_DIV_INIT       = 31
@@ -61,7 +62,7 @@ R_VER, R_PLL       = 0x1F08, 0x1F09   # version byte, bit0 = PLL lock
 RING_END           = 0x1800           # ring reads below this address (6144 B); registers from 0x1C00
 R_IDENT            = 0x1F10           # 4 bytes "AW2G"
 IDENT = b"AW2G"
-VERSION = 8        # 8 dual-channel capture (R_DECIM [7:6]);  2 MINMAX decimation; 3 no on-chip interleave cal (MCU balances A/B); 4 digital mode; 5 ring 6144 B; 6 pre-fill reg; 7 AWG plays an MCU-written 512 x 12 table
+VERSION = 9        # 9 digital words {sym, e[2:0], m[10:0]} = (m + 1) << (3 e) clocks, cap R_DIGCAP;  8 dual-channel capture (R_DECIM [7:6]);  2 MINMAX decimation; 3 no on-chip interleave cal (MCU balances A/B); 4 digital mode; 5 ring 6144 B; 6 pre-fill reg; 7 AWG plays an MCU-written 512 x 12 table
 RING_DEPTH = 6144  # byte-frontend ring: 4 x 1024 B + 2 x 512 x 16 bit = 6 EBR (the AWG table is the 7th)
 POST_BITS = 13
 AWG_MEM = "awg_init.mem"    # pmi_ram_dp init file (mid-scale), written next to the emitted Verilog
@@ -144,12 +145,13 @@ class Aw2Gateware(Elaboratable):
         r_post  = Signal(POST_BITS if bm else 8, init=30)
         r_decim = Signal(8)
         r_fill  = Signal(POST_BITS if bm else 8); r_fill_en = Signal()
+        r_digcap = Signal(3, init=1)
         arm_tgl = Signal()
         m.d.comb += [cap.trig_edge.eq(r_edge), cap.trig_level.eq(r_level),
                      cap.trig_hyst.eq(r_hyst), cap.post_delay.eq(r_post),
                      dec.log2.eq(r_decim[:4]), dec.minmax.eq(r_decim[4]), cap.dig.eq(r_decim[5]),
                      dec.dual.eq(r_decim[6]), cap.dual.eq(r_decim[6]), cap.tsel.eq(r_decim[7]),
-                     cap.fill_len.eq(r_fill), cap.fill_len_en.eq(r_fill_en)]
+                     cap.fill_len.eq(r_fill), cap.fill_len_en.eq(r_fill_en), cap.dig_cap.eq(r_digcap)]
 
         # config-domain toggle -> 2-flop sync -> one-cycle pulse in sync
         def toggle_pulse(tgl):
@@ -245,6 +247,7 @@ class Aw2Gateware(Elaboratable):
                       (R_AWG_CTRL, [r_awg.eq(data)])]
                 w += [(R_POSTDLY + 1, [r_post[8:].eq(data)]),
                       (R_FILL, [r_fill[:8].eq(data)]), (R_FILL + 1, [r_fill[8:].eq(data[:POST_BITS - 8]), r_fill_en.eq(data[7])])]
+                w += [(R_DIGCAP, [r_digcap.eq(data[:3])])]
                 w += [(R_AWG_FREQ + i, [r_freq[8 * i:8 * i + 8].eq(data)]) for i in range(4)]
             def do(v):
                 m.d[cfgd] += v
@@ -601,7 +604,7 @@ def simulate_byte():
     dg_bits = []
     for k in range(0, len(dgr) - 1, 2):
         w = dgr[k] | dgr[k + 1] << 8
-        dg_bits += [w >> 14 & 1, w >> 15 & 1] * ((w & 0x3FFF) + 1)
+        dg_bits += [w >> 14 & 1, w >> 15 & 1] * (((w & 0x7FF) + 1) << (3 * (w >> 11 & 7)))
     pat = [1 if (i // 7) % 2 else 0 for i in range(28 + len(dg_bits))]
     wp0 = res.get("dgwp", 1)
     ok_dig = (bool(res.get("dgst", 0) & 0b100) and len(dgr) == 256 and wp0 % 2 == 0 and len(dg_bits) > 100
@@ -741,7 +744,7 @@ def simulate_ring(depth=RING_DEPTH):
         bits = []
         for k in range(j0, depth - 1, 2):
             w = lin[k] | lin[k + 1] << 8
-            bits += [w >> 14 & 1, w >> 15 & 1] * ((w & 0x3FFF) + 1)
+            bits += [w >> 14 & 1, w >> 15 & 1] * (((w & 0x7FF) + 1) << (3 * (w >> 11 & 7)))
         pat = [1 if (i // 7) % 2 else 0 for i in range(28 + len(bits))]
         ok = len(bits) > (depth - j0 - 6) and wp % 2 == 0 and any(pat[q:q + len(bits)] == bits for q in range(0, 28, 2))
         allok &= ok

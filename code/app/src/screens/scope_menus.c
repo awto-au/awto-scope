@@ -16,7 +16,7 @@
 /* Menu hides after this long without a key, like the stock softkey bar: the bar is the measurement area. */
 #define IDLE_MS 8000
 
-enum menu_page { P_NONE, P_CH_A, P_CH_B, P_TIME, P_TRIG_A, P_TRIG_B, P_ROOT, P_ROOT_B, P_MEAS, P_CUR, P_SAVE_A, P_SAVE_B,
+enum menu_page { P_NONE, P_CH_A, P_CH_B, P_TIME, P_TRIG_A, P_TRIG_B, P_ROOT, P_ROOT_B, P_MEAS, P_CUR, P_SAVE_A, P_SAVE_B, P_DIG,
 	    P_COUNT };
 
 struct item {
@@ -99,6 +99,53 @@ static void a_hpos0(void) { scope_set_hpos(0); }
 static void v_dig(char *b, size_t n) { snprintf(b, n, "%s", cfg().digital ? "On" : "Off"); }
 static void v_fam(char *b, size_t n) { snprintf(b, n, "%s", scope_dig_family_name(cfg().dig_family)); }
 static void a_fam(void) { scope_set_dig_family((cfg().dig_family + 1) % SCOPE_DIG_COUNT); }
+/* Digital page: Low / High select the threshold Up / Down edit (volts, a tenth of the V/div per press); editing sets Custom. */
+static unsigned int s_dig_sel;   /* 0 low, 1 high */
+static void v_dlo(char *b, size_t n)
+{
+	int lo, hi;
+	char t[12];
+	struct scope_cfg c = cfg();
+
+	scope_dig_mv(&c, &lo, &hi);
+	a2k_fmt_si(t, sizeof(t), (float)lo / 1000.0f, "V");
+	snprintf(b, n, "%s%s", s_dig_sel ? "" : ">", t);
+}
+static void v_dhi(char *b, size_t n)
+{
+	int lo, hi;
+	char t[12];
+	struct scope_cfg c = cfg();
+
+	scope_dig_mv(&c, &lo, &hi);
+	a2k_fmt_si(t, sizeof(t), (float)hi / 1000.0f, "V");
+	snprintf(b, n, "%s%s", s_dig_sel ? ">" : "", t);
+}
+static void a_dlo(void) { s_dig_sel = 0; }
+static void a_dhi(void) { s_dig_sel = 1; }
+static bool arrow_dig(uint8_t key);
+static void a_dup(void) { arrow_dig(KEY_UP); }
+static void a_ddn(void) { arrow_dig(KEY_DOWN); }
+static void a_to_dig(void) { s_page = P_DIG; }
+static void a_to_time(void) { s_page = P_TIME; }
+static bool arrow_dig(uint8_t key)
+{
+	struct scope_cfg c = cfg();
+	int lo, hi;
+	const int step = MAX(1, (int)scope_vdiv_mv(c.ch[0].vdiv) / 10);
+
+	if (key != KEY_UP && key != KEY_DOWN) {
+		return false;
+	}
+	scope_dig_mv(&c, &lo, &hi);
+	int *t = s_dig_sel ? &hi : &lo;
+
+	*t += key == KEY_UP ? step : -step;
+	if (lo < hi) {
+		scope_set_dig_custom(lo, hi);
+	}
+	return true;
+}
 static void a_dig(void) { scope_set_digital(!cfg().digital && fpga_has_digital()); }
 static void v_tbpos(char *b, size_t n)
 {
@@ -345,7 +392,9 @@ static const struct page pages[P_COUNT] = {
 	[P_CH_B] = { { { "Channel", v_on, a_on }, { "Invert", v_inv, a_inv }, { "Select", v_chn, a_chn },
 		       { "Back", NULL, a_ch_a } }, arrow_ch },
 	[P_TIME] = { { { "Mode", v_disp, a_disp }, { "Pos 0", v_tbpos, a_hpos0 }, { "Digital", v_dig, a_dig },
-		       { "Logic", v_fam, a_fam } }, arrow_time },
+		       { "Logic >", v_fam, a_to_dig } }, arrow_time },
+	[P_DIG] = { { { "Logic", v_fam, a_fam }, { "Low", v_dlo, a_dlo }, { "High", v_dhi, a_dhi },
+		      { "Back", NULL, a_to_time } }, arrow_dig },
 	[P_TRIG_A] = { { { "Source", v_src, a_src }, { "Slope", v_slope, a_slope }, { "Sweep", v_sweep, a_sweep },
 			 { "More", v_run, a_trig_b } }, arrow_trig },
 	[P_TRIG_B] = { { { "Force", NULL, a_force }, { "Level 50%", NULL, a_50 }, { NULL, NULL, NULL },
@@ -537,7 +586,7 @@ static int cmd_menu(const struct shell *sh, size_t argc, char **argv)
 {
 	static const struct { const char *n; void (*act)(void); void (*val)(char *, size_t); } t[] = {
 		{ "s1", a_s1, v_s1 }, { "l1", a_l1, v_l1 }, { "s2", a_s2, v_s2 }, { "l2", a_l2, v_l2 },
-		{ "wsave", a_wsave, v_wsave }, { "wload", a_wload, v_wload }, { "dig", a_dig, v_dig }, { "fam", a_fam, v_fam },
+		{ "wsave", a_wsave, v_wsave }, { "wload", a_wload, v_wload }, { "dig", a_dig, v_dig }, { "fam", a_fam, v_fam }, { "lo", a_dlo, v_dlo }, { "hi", a_dhi, v_dhi }, { "up", a_dup, v_dlo }, { "dn", a_ddn, v_dhi },
 	};
 
 	for (size_t i = 0; argc > 1 && i < ARRAY_SIZE(t); i++) {
@@ -553,5 +602,5 @@ static int cmd_menu(const struct shell *sh, size_t argc, char **argv)
 	shell_error(sh, "menu s1|l1|s2|l2|wsave|wload|dig");
 	return -EINVAL;
 }
-SHELL_CMD_ARG_REGISTER(menu, NULL, "menu <s1|l1|s2|l2|wsave|wload|dig|fam>: softkey action (Save/Recall, Time > Digital), prints the cell text", cmd_menu, 2, 0);
+SHELL_CMD_ARG_REGISTER(menu, NULL, "menu <s1|l1|s2|l2|wsave|wload|dig|fam|lo|hi|up|dn>: softkey action (Save/Recall, Time > Digital), prints the cell text", cmd_menu, 2, 0);
 #endif

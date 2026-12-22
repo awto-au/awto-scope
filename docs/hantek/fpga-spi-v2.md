@@ -68,6 +68,7 @@ a contiguous span. Reads return data starting on the byte after `ADDR_LO`.
 | `0x1C14` | decimation factor (power-of-two) + `hres_en`, `minmax_en` |
 | `0x1C18` | post-trigger delay (lo/hi) |
 | `0x1C1C` | segment count / current segment |
+| `0x1C1E` | aw2 (image >= 9): digital longest word, 2048 << (3 n) clocks, n 1..4 |
 | `0x1C20–21` | **readback window** offset (lo/hi) — decouples transferred window from capture |
 | `0x1C22–23` | readback window length (lo/hi) |
 | `0x1C24` | readback subsample / skip (thin the transfer further) |
@@ -198,12 +199,14 @@ chip-ID, pin-status and the JTAG hooks; none of it is in `aw2_gateware` yet.
 
 - `0x1C14` bit 5 = DIGITAL (set with decimation bits = 0). The ring holds run-length words instead of samples; model + sim: `rtl/scope_capture.py` (`dig_check`), `rtl/aw2_gateware.py --byte-sim`.
 - Bit stream: the trigger's Schmitt (1 above level + hyst, 0 below level - hyst, else unchanged; start 0), so the thresholds are `0x1C11` / `0x1C12` and the trigger edge `0x1C10`.
-- Word: 16 bits = ring bytes (low, high): `[15:14]` = (b, a) bit of every clock in the run, `[13:0]` = clocks - 1 (a clock = 2 samples, a first, 4 ns each).
-  - A run closes when the symbol changes, after 16384 clocks, or at a trigger-edge clock. One word per clock at worst = the raw ring's rate.
+- Word: 16 bits = ring bytes (low, high): `[15:14]` = (b, a) bit of every clock in the run, then by image:
+  - image < 9: `[13:0]` = clocks - 1 (a clock = 2 samples, a first, 4 ns each); a run closes when the symbol changes, after 16384 clocks, or at a trigger-edge clock.
+  - image >= 9: `[13:11]` = e, `[10:0]` = m, run = (m + 1) << (3 e) clocks. Runs up to 2048 clocks are exact; a longer run counts coarse units of 8^e clocks from a shared prescaler, so it is short or long by about one unit (<= 1 / 128 of the run). The run closes at the symbol change, at a trigger-edge clock, or when m = 2047 at e = `0x1C1E` (1..4, default 1 = 16384 clocks); 4 = 8.4 M clocks (67 ms). The MCU picks the cap by timebase (`dig_cap` in `scope_acq.c`) so a screen's flat stretches stay near 256 words.
+  - Why not a longer word: the 16 bits are all used (symbol 2 + count 14) and the decoder walks words backwards from the trigger word, so words stay fixed size; the exponent form costs +24 LUT4 (1086 -> 1110 of 1280).
   - Decoder: `code/lib/src/dsp/dig_decode.c` (host test `test_dig_decode.c`); shell `fpga capture ... dig`, `fpga dig on|off` (scope backend).
   - Both channels on (image >= 8, `0x1C14` bits 5 + 6): one sample per clock (8 ns); symbol bit 1 = CH1 (ring slice b), bit 0 = CH2; `0x1C14` bit 7 selects the trigger channel. Scope backend: `aw2_capture_dual_dig`, `a2k_dig_stream_init_dual`; trigger word centred, `:TRIG:EDG:SOUR` picks the channel (awto-2000#380).
 - Trigger: the word opened by the trigger clock is named by `0x1C04` (even byte index = word start); it is written when its run ends. `0x1C18` post counts ring bytes, 2 per word, even.
-  Fill hold-off counts words: a flat signal fills the 128-word ring in 128 x 131 us at most.
+  Fill hold-off counts words: a flat signal fills the 128-word ring in 128 x (cap word time) at most.
 - Not carried over from `rtl/capture/dig_enc.py`: LIT windows and the 16-bit-count RUN word (18 bits); the one 16-bit word format needs no window logic at 2 samples per clock.
   Compression is below the 18-bit RUN/LIT scheme (a transition inside a run costs two words, 4 B).
 

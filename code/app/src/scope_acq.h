@@ -15,8 +15,9 @@
 #define SCOPE_ACQ_HYST      8u
 #define SCOPE_ACQ_MINMAX_DECIM 2   /* aw2 decim at and above: min/max per window, not subsampled A (no aliasing) */
 #define SCOPE_ACQ_DIG_POST_WORDS 32   /* aw2 digital mode: run-length words kept after the trigger word */
-#define SCOPE_ACQ_DIG_PRE_WORDS 128   /* ... and required before it (edge words; flat stretches add their 16384-clock words) */
-#define DIG_SHIFT_MAX 22   /* keeps (column << shift) inside int32 */
+#define SCOPE_ACQ_DIG_PRE_WORDS 128   /* ... and required before it (edge words; flat stretches add their cap-length words) */
+#define SCOPE_ACQ_DIG_SLOW_PRE_WORDS 8   /* ... on screens slower than 2 ms/div (image >= 9) */
+#define DIG_SHIFT_MAX 26   /* 4 ns << 26 per column: 17 s of screen, 1 s/div needs 24 */
 #define SCOPE_ACQ_LEVEL_MIN SCOPE_ACQ_HYST
 #define SCOPE_ACQ_LEVEL_MAX (255u - SCOPE_ACQ_HYST)
 

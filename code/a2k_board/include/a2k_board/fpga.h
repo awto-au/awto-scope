@@ -21,6 +21,7 @@
 #define FPGA_DECIM_TSEL_B   BIT(7)    /* dual: trigger on the channel of ring slice b (odd bytes) */
 #define FPGA_DECIM_MINMAX   BIT(4)    /* ring holds (min, max) per window of 2^n clocks instead of subsampled A */
 #define FPGA_REG_POSTDLY    0x1C18u   /* samples captured after the trigger, 2 bytes LE from image version 5 (1 before) */
+#define FPGA_REG_DIGCAP     0x1C1Eu   /* digital: longest run word = 2048 << (3 n) clocks, n 1..4; default 1 (image version >= 9) */
 #define FPGA_REG_PRE        0x1C1Au   /* ring bytes written before a trigger counts, 2 bytes LE [12:0], bit 15 enables; 0 = whole ring (image version >= 6) */
 #define FPGA_PRE_EN         BIT(15)
 #define FPGA_REG_FORCE      0x1C08u   /* bit0: forced trigger, fires once the ring is full (EFB image) */
@@ -72,6 +73,7 @@ struct fpga_trigger {
 	bool    minmax;  /* decim >= 1: (min, max) pairs; needs fpga_has_minmax() */
 	bool    dual;    /* both ADC halves are separate channels (no FAST); needs fpga_has_dual() */
 	bool    tsel_b;  /* dual: trigger on slice b (odd ring bytes) */
+	uint8_t dig_cap; /* digital word cap exponent n (image >= 9, fpga_has_digcap()); 0 = 1: longest word 16384 clocks */
 	bool    digital; /* run-length words (a2k/dsp/dig_decode.h), post = bytes after the trigger word's first, even; needs fpga_has_digital() */
 };
 
@@ -87,6 +89,10 @@ bool             fpga_has_digital(void);
 bool             fpga_has_pre(void);
 /* Loaded image implements FPGA_DECIM_DUAL (version >= 8). */
 bool             fpga_has_dual(void);
+/* Digital words are exponent + mantissa and the cap is settable (image version >= 9). */
+bool             fpga_has_digcap(void);
+/* Longest digital word of trig, in ns (131072 for image < 9). */
+uint64_t         fpga_dig_word_ns(const struct fpga_trigger *trig);
 bool             fpga_has_awg_table(void);
 /* Live readback of the gateware ident (FPGA_REG_IDENT) and image version (FPGA_REG_VER) over SPI.
  * -ENODEV if nothing answers or the ident is not "AW2G"; else the SPI error. ident is NUL terminated. */

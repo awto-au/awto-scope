@@ -74,6 +74,7 @@ class ScopeCapture(Elaboratable):
         self.force      = Signal()         # level: trigger on the next pair once the ring has filled (auto/forced)
         self.fill_len   = Signal(pbits)    # fill_len_en: pre-trigger bytes + post before a trigger counts (default: depth - 2, whole ring)
         self.fill_len_en = Signal()
+        self.dig_cap    = Signal(3, init=1)   # digital: longest word = 2048 << (3 * dig_cap) clocks, 1..4
         # status registers
         self.armed      = Signal()
         self.triggered  = Signal()
@@ -181,19 +182,37 @@ class ScopeCapture(Elaboratable):
         # One stage behind the raw path (registered symbol and edge flag), so the run logic stays short.
         v1d = Signal(); s0d = Signal(); s1d = Signal(); te = Signal()
         m.d.sync += [v1d.eq(v1b), s0d.eq(s0r), s1d.eq(s1r), te.eq(ea | eb | self.force)]
-        cur = Signal(2); cnt = Signal(14); full = Signal(); vrun = Signal(); tmark = Signal()
+        # Word = {sym[1:0], e[2:0], m[10:0]}: clocks ~ (m + 1) << (3 e). The run counts clocks in m at e = 0 (exact up to 2048);
+        # when m fills, e steps up and m falls back by 8 (m = 255): from then m counts coarse units (8 ** e clocks) taken from a
+        # shared free-running prescaler, so the first unit after a step is short by up to a unit (<= 1 / 256 of the run). The run is cut
+        # at m = 2047 of e = dig_cap (MCU-set by timebase, 1..4): a word is at most 2048 << (3 dig_cap) clocks.
+        cur = Signal(2); mc = Signal(11); ec = Signal(3); full = Signal(); vrun = Signal(); tmark = Signal()
         chg = Signal(); emit = Signal()
+        ps = Signal(12)                      # prescaler, free running per clock
+        tick = Signal(); tick_n = Signal()   # tick: registered; tick_n: the prescaler pattern of the current exponent
+        with m.Switch(ec):
+            for k in range(0, 5):
+                with m.Case(k):
+                    m.d.comb += tick_n.eq(1 if k == 0 else ps[:3 * k].all())
+            with m.Default():
+                m.d.comb += tick_n.eq(0)
         m.d.comb += chg.eq((Cat(s0d, s1d) != cur) | full | te)
         m.d.comb += emit.eq(v1d & chg & vrun)
+        with m.If(v1d):
+            m.d.sync += [ps.eq(ps + 1), tick.eq(tick_n)]
         with m.If(arm_q):
             m.d.sync += [vrun.eq(0), full.eq(0), tmark.eq(0)]
         with m.Elif(v1d):
             with m.If(chg | ~vrun):
-                m.d.sync += [cur.eq(Cat(s0d, s1d)), cnt.eq(0), full.eq(0), tmark.eq(te), vrun.eq(1)]
-            with m.Else():
-                m.d.sync += [cnt.eq(cnt + 1), full.eq(cnt == 0x3FFE)]
+                m.d.sync += [cur.eq(Cat(s0d, s1d)), mc.eq(0), ec.eq(0), full.eq(0), tmark.eq(te), vrun.eq(1), tick.eq(1)]
+            with m.Elif(tick):
+                with m.If(mc == 2047):
+                    with m.If(ec != self.dig_cap):
+                        m.d.sync += [ec.eq(ec + 1), mc.eq(255)]
+                with m.Else():
+                    m.d.sync += [mc.eq(mc + 1), full.eq((mc == 2046) & (ec == self.dig_cap))]
         with m.If(self.dig):
-            m.d.sync += [a2.eq(cnt[:8]), b2.eq(Cat(cnt[8:], cur)), v2.eq(emit),
+            m.d.sync += [a2.eq(mc[:8]), b2.eq(Cat(mc[8:], ec, cur)), v2.eq(emit),
                          fire.eq(emit & tmark), ev0.eq(emit & tmark)]
 
         # ── ring write ─────────────────────────────────────────────────────
@@ -433,13 +452,13 @@ def dig_decode(ring):
     bits, starts = [], []
     for k in range(0, len(ring), 2):
         w = ring[k] | ring[k + 1] << 8
-        n = (w & 0x3FFF) + 1
+        n = ((w & 0x7FF) + 1) << (3 * (w >> 11 & 7))
         starts.append(len(bits) // 2)
         bits += [w >> 14 & 1, w >> 15 & 1] * n
     return bits, starts
 
 
-def run_dig(xs, post, edge=EDGE_RISING, depth=256, force=False, dual=False, tsel=0):
+def run_dig(xs, post, edge=EDGE_RISING, depth=256, force=False, dual=False, tsel=0, dig_cap=1, fill=None):
     """Digital mode: feed pairs of xs, freeze, decode the ring. Returns dict with ring, wp, bits, word starts."""
     dut = ScopeCapture(depth=depth)
     res = {}
@@ -447,7 +466,9 @@ def run_dig(xs, post, edge=EDGE_RISING, depth=256, force=False, dual=False, tsel
     async def tb(ctx):
         ctx.set(dut.dual, int(dual)); ctx.set(dut.tsel, tsel)
         ctx.set(dut.trig_level, 128); ctx.set(dut.trig_hyst, 8)
-        ctx.set(dut.trig_edge, edge); ctx.set(dut.post_delay, post); ctx.set(dut.dig, 1); ctx.set(dut.force, int(force))
+        ctx.set(dut.trig_edge, edge); ctx.set(dut.post_delay, post); ctx.set(dut.dig, 1); ctx.set(dut.force, int(force)); ctx.set(dut.dig_cap, dig_cap)
+        if fill:
+            ctx.set(dut.fill_len, fill); ctx.set(dut.fill_len_en, 1)
         ctx.set(dut.a, xs[0]); ctx.set(dut.b, xs[1])
         ctx.set(dut.stb, 0)
         for _ in range(4): await ctx.tick()
@@ -467,8 +488,34 @@ def run_dig(xs, post, edge=EDGE_RISING, depth=256, force=False, dual=False, tsel
         res["ring"] = ring
 
     s = Simulator(dut); s.add_clock(8e-9); s.add_testbench(tb); s.run()
-    res["bits"], res["starts"] = dig_decode(res["ring"])
+    ring = res["ring"][depth - fill:] if fill else res["ring"]   # only the filled tail is this capture's
+    res["bits"], res["starts"] = dig_decode(ring)
+    res["fill"] = fill
     return res
+
+
+def run_list(bits):
+    """Clock bit pairs -> [(sym, clocks)] merged runs."""
+    out = []
+    for i in range(0, len(bits) - 1, 2):
+        sym = (bits[i], bits[i + 1])
+        if out and out[-1][0] == sym:
+            out[-1][1] += 1
+        else:
+            out.append([sym, 1])
+    return out
+
+
+def runs_match(ref, bits):
+    """Clock offset of the decoded run list in the reference (interior runs equal, lengths within 1/256 + 4 clocks per word), else None."""
+    rr, dr = run_list(ref), run_list(bits)
+    starts, p = [], 0
+    for _, n in rr:
+        starts.append(p); p += n
+    for i in range(len(rr) - len(dr) + 1):
+        if all(rr[i + j][0] == dr[j][0] and (j in (0, len(dr) - 1) or abs(rr[i + j][1] - dr[j][1]) <= dr[j][1] // 128 + 4) for j in range(len(dr))):
+            return 2 * (starts[i] + (rr[i][1] - dr[0][1]))
+    return None
 
 
 def dig_stimulus(rng, n, plateau=(4, 300), glitch=0.15, long_every=0):
@@ -491,30 +538,40 @@ def dig_check(out, lines):
     ok = True
     cases = [("random 4..300", dict(), 30, EDGE_RISING), ("falling", dict(), 30, EDGE_FALLING), ("any edge", dict(), 30, EDGE_ANY),
              ("fast 2..6", dict(plateau=(2, 6)), 20, EDGE_RISING), ("post 0", dict(), 0, EDGE_RISING),
-             ("long runs", dict(long_every=25), 4, EDGE_RISING)]
+             ("long runs", dict(long_every=25), 4, EDGE_RISING),
+             ("long cap 2", dict(plateau=(150000, 800000), glitch=0.0, cap=2), 0, EDGE_RISING)]   # cap 2 = 131072 clocks per word
     for name, kw, post, edge in cases:
-        xs = dig_stimulus(rng, 300000 if "long" in name else 20000, **kw)
+        cap = kw.pop("cap", 1)
+        xs = dig_stimulus(rng, 300000 if name == "long runs" else 3000000 if "cap" in name else 20000, **kw)
         ref = schmitt_bits(xs)
-        r = run_dig(xs, post, edge)
+        r = run_dig(xs, post, edge, dig_cap=cap, fill=8 if cap > 1 else None)
         bits = r["bits"]
         off = None
-        for o in range(0, 2 * len(xs) // 2 - len(bits) + 1, 2):   # decoded stream starts on a clock boundary
-            if ref[o:o + len(bits)] == bits:
-                off = o
-                break
+        if "long" in name:   # words over 2048 clocks are rounded: compare run lengths, 1 / 128 + 4 clocks per word
+            off = runs_match(ref, bits)
+        else:
+            for o in range(0, 2 * len(xs) // 2 - len(bits) + 1, 2):   # decoded stream starts on a clock boundary
+                if ref[o:o + len(bits)] == bits:
+                    off = o
+                    break
+        if off is None and "long" in name:
+            out(f"    decoded runs {run_list(bits)}\n    ref runs {run_list(ref)[:20]}")
         wp = r["wp"]
-        k_tr = ((wp - r["oldest"]) % 256) // 2                 # word index of the trigger word
+        k_tr = ((wp - r["oldest"]) % 256 - (256 - r["fill"] if r["fill"] else 0)) // 2   # word index of the trigger word in the decoded tail
         t_clk = r["starts"][k_tr] if off is not None else None
         sel = {EDGE_RISING: (1,), EDGE_FALLING: (0,), EDGE_ANY: (0, 1)}[edge]
         edge_here = False
-        if off is not None:
+        if off is not None and "long" in name:   # lossy word lengths: the decoded stream itself must change symbol at the trigger word
+            i = 2 * t_clk
+            edge_here = i >= 2 and bits[i - 2:i] != bits[i:i + 2] and any(bits[i + j] != bits[i + j - 2] and bits[i + j] in sel for j in (0, 1))
+        elif off is not None:
             c = off + 2 * t_clk
             prev = ref[c - 1] if c else 0
             edge_here = any(ref[c + j] != (ref[c + j - 1] if c + j else 0) and ref[c + j] in sel for j in (0, 1))
-        ok_case = r["frozen"] and off is not None and edge_here and (wp & 1) == 0 and k_tr == 127 - post // 2
+        ok_case = r["frozen"] and off is not None and edge_here and (wp & 1) == 0 and k_tr == (r["fill"] // 2 if r["fill"] else 128) - 1 - post // 2
         ok &= ok_case
         out(f"  digital {name:14s} post {post:2d}: words 128, decoded {len(bits) // 2} clocks match at clock {None if off is None else off // 2}, "
-            f"trigger word {k_tr} starts on an edge {edge_here}  {'PASS' if ok_case else 'FAIL'}")
+            f"trigger word {k_tr} starts on an edge {edge_here}, frozen {r['frozen']} wp {wp}  {'PASS' if ok_case else 'FAIL'}")
     return ok
 
 
