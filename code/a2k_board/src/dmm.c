@@ -156,11 +156,11 @@ static int front_init(void)
  * - SR1 b4:1 = CS7721 MEA4:1, b6 = SELECT button (active low); SR2 = 3 opto signals, role unknown.
  * - No REL/RANGE lines exist; HOLD and REL are done in software by the UI. */
 
-enum { OP_SR1, OP_SR2, OP_SELECT, OP_SELECT_IF };
+enum { OP_SR1, OP_SR2, OP_SELECT, OP_SELECT_IF, OP_SELECT_OHM };
 
 struct sr_step {
 	uint8_t op;
-	uint8_t val;   /* OP_SR1/2: byte; OP_SELECT_IF: frame[0] bit mask that needs a SELECT */
+	uint8_t val;   /* OP_SR1/2: byte; OP_SELECT_IF: frame[0] bit mask that needs a SELECT; OP_SELECT_OHM: target position */
 	uint16_t ms;   /* wait after the step: SELECT presses only; the optos switch in us (awto-2000#313) */
 };
 
@@ -177,9 +177,9 @@ static const struct {
 	[DMM_FN_DCV]   = SEQ({ OP_SR1, 0xF5, 0 }, { OP_SR2, 0xCF, 0 }, { OP_SR2, 0xC1, 0 }),
 	[DMM_FN_ACV]   = SEQ({ OP_SR1, 0xF3, 0 }, { OP_SR2, 0xCF, 0 }, { OP_SR2, 0xC1, 0 }),
 	[DMM_FN_MV]    = SEQ({ OP_SR1, 0xF7, 0 }, { OP_SR2, 0xCF, 0 }, { OP_SR2, 0x3F, 0 }),
-	[DMM_FN_OHM]   = SEQ(OHM_BASE),
-	[DMM_FN_DIODE] = SEQ(OHM_BASE, { OP_SELECT, 0, 0 }),
-	[DMM_FN_CONT]  = SEQ(OHM_BASE, { OP_SELECT, 0, 100 }, { OP_SELECT, 0, 0 }),
+	[DMM_FN_OHM]   = SEQ(OHM_BASE, { OP_SELECT_OHM, 0, 0 }),
+	[DMM_FN_DIODE] = SEQ(OHM_BASE, { OP_SELECT_OHM, 1, 0 }),
+	[DMM_FN_CONT]  = SEQ(OHM_BASE, { OP_SELECT_OHM, 2, 0 }),
 	[DMM_FN_CAP]   = SEQ({ OP_SR1, 0xEF, 0 }, { OP_SR2, 0x31, 0 }, { OP_SR2, 0x3F, 0 }),
 	[DMM_FN_DCA]   = SEQ({ OP_SR1, 0xF1, 0 }, { OP_SELECT_IF, F0_AC, 0 }),
 	[DMM_FN_ACA]   = SEQ({ OP_SR1, 0xF1, 0 }, { OP_SELECT_IF, F0_DC, 0 }),
@@ -219,6 +219,22 @@ static void wait_amps(void)
 		AMPS_FRAMES * FRAME_MS * 5 / 4);
 }
 
+/* Ohm, Diode and Continuity share the MEA lines; SELECT cycles Ohm -> Diode -> Continuity -> Ohm, so the presses
+ * needed depend on the mode the chip is in now, read from the latest frame (other functions: Ohm after OHM_BASE). */
+static int ohm_pos(void)
+{
+	struct dmm_reading r;
+	int rc = dmm_reading_get(&r, NULL);
+
+	if ((rc && rc != -EOVERFLOW) || r.status == DMM_INVALID) {
+		return 0;
+	}
+	if (r.flags & DMM_FLAG_DIODE) {
+		return 1;
+	}
+	return r.unit == DMM_UNIT_OHM && (r.flags & DMM_FLAG_BEEP) ? 2 : 0;
+}
+
 static void run_func(enum dmm_func f)
 {
 	for (int i = 0; i < s_func_seq[f].n; i++) {
@@ -228,6 +244,11 @@ static void run_func(enum dmm_func f)
 			dmm_sr_write(st->op, st->val);
 		} else if (st->op == OP_SELECT) {
 			select_pulse();
+		} else if (st->op == OP_SELECT_OHM) {
+			for (int n = (st->val + 3 - ohm_pos()) % 3; n > 0; n--) {
+				select_pulse();
+				k_msleep(n > 1 ? 100 : 0);
+			}
 		} else {
 			wait_amps();
 			if (s_latest[0] & st->val) {

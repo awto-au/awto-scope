@@ -81,6 +81,7 @@ static scpi_result_t core_rst(scpi_t *ctx)
 	scope_setup_default(&d);
 	scope_setup_apply(&d);
 	scope_acq_start();
+	port(ctx)->raw = false;   /* :WAV:MODE is per port and not a scope setting */
 	return SCPI_CoreRst(ctx);
 }
 

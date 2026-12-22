@@ -691,15 +691,23 @@ static struct aw2_plan aw2_plan_dual_d(uint64_t ns, uint8_t d256, uint8_t d)
 	return (struct aw2_plan){ .decim = mm ? d : (uint8_t)(d - 1), .k = (uint8_t)k, .deff = d, .mm = mm };
 }
 
+/* Finest decimation whose depth-sample record spans the screen; the deepest when none does (-1 is not "fastest"). */
+static uint8_t tb_decim_deepest(uint64_t ns, uint16_t depth)
+{
+	const int d = a2k_tb_decim(ns, depth);
+
+	return d < 0 ? A2K_DECIM_MAX : (uint8_t)d;
+}
+
 /* The coarsest-free choice: the finest decimation whose ring covers the screen and holds the trigger at the set position. */
 static struct aw2_plan aw2_plan_dual(uint8_t tb)
 {
 	const uint64_t ns = a2k_tb_ns[tb];
-	const uint8_t d256 = (uint8_t)MAX(a2k_tb_decim(ns, FPGA_CAPTURE_DEPTH), 0);
+	const uint8_t d256 = tb_decim_deepest(ns, FPGA_CAPTURE_DEPTH);
 	uint8_t d = d256;
 
 	if (d256 >= SCOPE_ACQ_MINMAX_DECIM && fpga_ring_depth() > FPGA_CAPTURE_DEPTH) {
-		d = (uint8_t)MAX(a2k_tb_decim(ns, AW2_DUAL_USABLE), 0);
+		d = tb_decim_deepest(ns, AW2_DUAL_USABLE);
 	}
 	struct aw2_plan p = aw2_plan_dual_d(ns, d256, d);
 

@@ -39,6 +39,7 @@ Full code-traced spec: awto-au/awto-2000#240. Driver: `code/a2k_board/src/dmm.c`
 | PB15 | TIM1 CH3N ~110.6 kHz, 54 % high, started at first DMM entry (code-proven). "Powers the isolated DMM side" is a guess, not benched ([gpio-pinout.md](gpio-pinout.md)) |
 
 - Pace: 100 µs per clock phase, 200 µs latch; at 1 µs no frames arrive (optocouplers).
+- Ohm, Diode and Continuity share the MEA lines; SELECT cycles Ohm -> Diode -> Continuity -> Ohm, so the presses follow the mode in the latest frame.
 - SR1 b4:1 = MEA4:1; SR1 b6 = SELECT button, active low; SR1 b7 pulsed once at first entry (role unknown).
 - SR2 = 3 optocoupled signals: b7:6, b5:4 (complement of b7:6), b3:1. Not MEA; role unknown. Reproduce stock values.
 - No HOLD, REL or RANGE lines: the meter only auto-ranges; HOLD/REL are software.
