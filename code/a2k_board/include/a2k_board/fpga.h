@@ -133,6 +133,10 @@ void             fpga_awg_volts(int32_t peak_mv, int32_t off_mv, uint16_t *amp, 
  * code = round((off - sample * amp / 32767) / 16), clamped to the 12-bit DAC range. Skipped when the table already holds
  * these amp/off and force (shape changed) is false; the cache clears on every image load. -ENOTSUP before image version 7. */
 int              fpga_awg_table(int16_t (*sample)(void *ctx, unsigned int i), void *ctx, uint16_t amp, uint16_t off, bool force);
+/* Samples [first, first + count) of the table, get(ctx, i) for i < count, scaled as above. first == 0 also holds the output
+ * (frequency 0). Invalidates the fpga_awg_table cache. Streamed, so no copy of the samples is kept. */
+int              fpga_awg_table_part(unsigned int first, unsigned int count, int16_t (*get)(void *ctx, unsigned int i),
+				     void *ctx, uint16_t amp, uint16_t off);
 int              fpga_awg_set(uint32_t hz, bool pin60, unsigned int p61);
 /* Offset PWM word for channel 0/1 (EFB image): pad high fraction = 1 - word / 65536. Channel 1 also
  * enables its output pad. */

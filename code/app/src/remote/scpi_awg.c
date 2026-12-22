@@ -25,6 +25,10 @@ static const scpi_choice_def_t s_funcs[] = {
 };
 static const char *const s_short[A2K_AWG_TYPES] = { "SQU", "RAMP", "SIN", "TRAP", "ARB1", "ARB2", "ARB3", "ARB4" };
 
+#ifndef SCPI_ERROR_ARB_UPLOAD
+#define SCPI_ERROR_ARB_UPLOAD (-300)   /* text in a2k_scpi_errors.h */
+#endif
+
 #ifndef SCPI_ERROR_DATA_CORRUPT
 #define SCPI_ERROR_DATA_CORRUPT (-230)   /* not in the reduced error list */
 #endif
@@ -34,7 +38,7 @@ static scpi_result_t res(scpi_t *ctx, int rc)
 	if (rc == 0) {
 		return SCPI_RES_OK;
 	}
-	SCPI_ErrorPush(ctx, rc == -ERANGE ? SCPI_ERROR_DATA_OUT_OF_RANGE :
+	SCPI_ErrorPush(ctx, rc == -ENODATA ? SCPI_ERROR_ARB_UPLOAD : rc == -ERANGE ? SCPI_ERROR_DATA_OUT_OF_RANGE :
 			    rc == -ENOTSUP ? SCPI_ERROR_SETTINGS_CONFLICT :
 			    rc == -ENOENT ? SCPI_ERROR_DATA_CORRUPT : SCPI_ERROR_HARDWARE_ERROR);
 	return SCPI_RES_ERR;
@@ -116,7 +120,7 @@ scpi_result_t scpi_awg_func_q(scpi_t *ctx)
 }
 
 /* SOURce:ARB<n>:DATA <#nLLL block of int16 LE>: 1..A2K_AWG_PTS points, held to the table length.
- * RAM only. */
+ * Scaled with the current amplitude/offset and streamed into the FPGA table; selects ARB<n> (awto-2000#403). */
 struct arb_src {
 	const char *blk;
 	size_t n;   /* samples in blk */

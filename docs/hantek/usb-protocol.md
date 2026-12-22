@@ -37,7 +37,7 @@ Code: `code/a2k_board/src/usb_scope.c` (transport), `code/app/src/remote/hantek_
 | 0 read `0x00`-`0x14`, `0x15`, `0x16`, `0x17` | served; run, timebase and trigger are read live |
 | 1 set mode 0-10, 1 read status | applied / served |
 | 2 set type/freq/amp/offset/duty/trapezoid/output | applied via the awg API (all 8 types) |
-| 2 set arb upload `7` | applied to RAM slot (not flash) |
+| 2 set arb upload `7` | scaled with the current amplitude/offset, streamed into the FPGA table (#403) |
 | 2 read tags 0-6 | served from the stored set; tag 6 returns the fall fraction (stock returns low) |
 | 3 set `0` function, `5` remote | stored (no UI switch) |
 | 3 set `1`, `0x0d` | ignored, as stock |
@@ -48,7 +48,7 @@ Code: `code/a2k_board/src/usb_scope.c` (transport), `code/app/src/remote/hantek_
 | bank > 3, flag > 1 | ignored |
 
 **Where aw2 differs from stock**
-- Arb upload (bank 2 cmd 7): 512 samples stored to the RAM slot only; stock also writes flash; ours never does (arb slots are RAM only, #310).
+- Arb upload (bank 2 cmd 7): 512 samples scaled and streamed into the FPGA table, no copy kept; stock also writes flash; ours never does (#310, #403). The upload selects ARB<slot>. Amplitude/offset changes on the loaded arb and AWG_TYPE for another arb are refused (counted as refused, logged "upload from PC"): send amplitude/offset before the data.
 - Hpos maps to scope_cfg as `(150 - value) * 2` in 1/50 div, clamped to +-250.
 - Unhandled reads re-send the previous reply; with none sent yet, nothing.
 - `0x16` data: both channels interleaved (CH1 first) when both enabled; total = `[5:7] + [7:9]` bytes, at most 6144, 64 per request. Capture depth is 256 samples per channel: windows up to 256 samples per channel are the centre slice; a larger window ends at the record (256 or 512 B), nothing is repeated. When that is a multiple of 64, the request after the last full packet is answered with a zero length packet. A window that is not larger than the cursor restarts at 0 (stock underflows). First call stops the scope, the last restarts it. An enabled channel without a capture, or no capture newer than the request while running, gives the 12 byte not-ready reply (never 0 V).

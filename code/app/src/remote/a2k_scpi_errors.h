@@ -9,6 +9,7 @@
 	X(A2K_ERR_SETTINGS_CONFLICT,   -221, "Settings conflict") \
 	X(A2K_ERR_DATA_OUT_OF_RANGE,   -222, "Data out of range") \
 	X(A2K_ERR_DATA_CORRUPT,        -230, "Data corrupt or stale") \
+	X(A2K_ERR_ARB_UPLOAD,          -300, "Arb not loaded: upload from PC") \
 	X(A2K_ERR_HARDWARE_ERROR,      -240, "Hardware error") \
 	X(A2K_ERR_HARDWARE_MISSING,    -241, "Hardware missing")
 

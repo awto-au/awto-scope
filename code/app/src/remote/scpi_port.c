@@ -1,5 +1,6 @@
 /* SCPI transports: USB CDC ACM (cdc_acm_uart0) and the `scpi` shell command. */
 #include "remote/scpi_port.h"
+#include "remote/scpi_feed.h"
 #include "a2k_board/unit_id.h"
 #include "fw_version.h"
 #include "a2k_board/usb_cdc_stats.h"
@@ -69,6 +70,7 @@ void scpi_port_init(struct scpi_port *p, void (*out)(void *arg, const char *data
 static const struct device *const s_cdc = DEVICE_DT_GET(DT_NODELABEL(cdc_acm_uart0));
 static struct scpi_port s_usb;
 static char s_usb_in[SCPI_PORT_INPUT_LEN];
+static struct scpi_feed s_feed;
 static struct usb_cdc_stats s_st;
 RING_BUF_DECLARE(s_rx, RX_RING_SIZE);
 RING_BUF_DECLARE(s_scpi_tx, TX_RING_SIZE);
@@ -163,29 +165,6 @@ static void usb_irq(const struct device *dev, void *user_data)
 	}
 }
 
-/* After an input-buffer overrun the parser has lost the line start: drop input up to the next LF
- * so the tail is not parsed as commands (-101 / -350 cascade). */
-static void feed_usb(char *buf, uint32_t n)
-{
-	static bool discard;
-	scpi_buffer_t *b = &s_usb.ctx.buffer;
-
-	if (discard) {
-		char *lf = memchr(buf, '\n', n);
-
-		if (!lf) {
-			return;
-		}
-		n -= lf + 1 - buf;
-		buf = lf + 1;
-		discard = false;
-	}
-	if (n > 0) {
-		discard = n > b->length - b->position - 1;   /* SCPI_Input pushes -363 and resets */
-		SCPI_Input(&s_usb.ctx, buf, (int)n);
-	}
-}
-
 static void usb_thread(void *a, void *b, void *c)
 {
 	ARG_UNUSED(a); ARG_UNUSED(b); ARG_UNUSED(c);
@@ -196,7 +175,7 @@ static void usb_thread(void *a, void *b, void *c)
 		uint32_t n;
 
 		while ((n = ring_buf_get(&s_rx, (uint8_t *)buf, sizeof(buf))) > 0) {
-			feed_usb(buf, n);
+			scpi_feed(&s_usb.ctx, &s_feed, buf, n);
 			if (s_rx_throttled) {   /* ring has room again: resume, the callback picks up what the CDC ring held */
 				s_rx_throttled = false;
 				uart_irq_rx_enable(s_cdc);

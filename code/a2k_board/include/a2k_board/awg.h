@@ -43,16 +43,15 @@ int  awg_defaults(void);                          /* sine, 1 V peak, 0 V, duty 5
 uint32_t awg_freq_word(uint32_t freq_hz);
 /* Running frequency: configured frequency while the output is on, else 0. */
 uint32_t awg_freq_get(void);
-/* Logical sample 0..511 of the current shape (+ = positive; arb: stored slot, 0 if empty), for previews. */
+/* Logical sample 0..511 of the current shape (+ = positive; arb: 0, no copy is kept), for previews. */
 int16_t  awg_sample(unsigned idx);
 
-/* Arb slots 0..3, 512 logical int16 each, held in RAM only, lost at power-off.
- * Upload: awg_arb_load writes get(ctx, i) straight into the slot from `first` (the slot is invalid from first == 0
- * until awg_arb_commit; no staging copy), then awg_arb_commit makes it valid and reloads the table if live. */
+/* Arb data is not kept (awto-2000#403): an upload is scaled with the current amplitude/offset and streamed into the
+ * FPGA table. awg_arb_load writes get(ctx, i), i < count, at `first` (the table is invalid from first == 0 until
+ * awg_arb_commit; the output is held); commit makes slot the loaded arb and selects it. Only the loaded arb can be
+ * selected, and amplitude/offset changes on it return -ENODATA (upload from PC). */
 int  awg_arb_load(unsigned slot, unsigned first, unsigned count, int16_t (*get)(void *ctx, unsigned i), void *ctx);
 int  awg_arb_commit(unsigned slot);
-bool awg_arb_valid(unsigned slot);
-int  awg_arb_read(unsigned slot, int16_t samples[A2K_AWG_PTS]);
-int  awg_arb_crc(unsigned slot, uint32_t *crc);   /* shell `awg crc <n>` */
+bool awg_arb_valid(unsigned slot);   /* slot is the table the FPGA holds */
 
 #endif /* A2K_BOARD_AWG_H */

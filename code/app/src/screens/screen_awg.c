@@ -118,16 +118,17 @@ static void row_text(unsigned f, const char **name, char *b, size_t n)
 static void rebuild_preview(void)
 {
 	const struct awg_cfg *c = awg_cfg();
-	const bool empty = A2K_AWG_IS_ARB(c->type) && !awg_arb_valid(c->type - A2K_AWG_ARB1);
+	const bool arb = A2K_AWG_IS_ARB(c->type);   /* the arb data lives on the PC: no preview */
 
 	for (int i = 0; i < PV_N; i++) {
-		const int v = empty ? 0 : awg_sample(i * A2K_AWG_PTS / PV_N);
+		const int v = arb ? 0 : awg_sample(i * A2K_AWG_PTS / PV_N);
 
 		s_pts[i].x = (lv_value_precise_t)(i * (PV_W - 1) / (PV_N - 1));
 		s_pts[i].y = (lv_value_precise_t)(PV_H / 2 - v * (PV_H / 2 - 2) / A2K_AWG_FULL);
 	}
 	lv_line_set_points(s_line, s_pts, PV_N);
-	scr_set_text(s_pvmsg, empty ? "slot empty" : "");
+	lv_obj_set_hidden(s_line, arb);
+	scr_set_text(s_pvmsg, arb ? (awg_arb_valid(c->type - A2K_AWG_ARB1) ? "arb from PC" : "upload from PC") : "");
 	s_pv_dirty = false;
 }
 
@@ -233,6 +234,18 @@ static void note(int rc)
 static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 
 /* One arrow press on the selected row. */
+/* Next type in dir, skipping the arbs the FPGA does not hold. */
+static unsigned next_type(unsigned t, int dir)
+{
+	for (unsigned i = 0; i < A2K_AWG_TYPES; i++) {
+		t = (t + A2K_AWG_TYPES + dir) % A2K_AWG_TYPES;
+		if (!A2K_AWG_IS_ARB(t) || awg_arb_valid(t - A2K_AWG_ARB1)) {
+			break;
+		}
+	}
+	return t;
+}
+
 static int edit(int dir)
 {
 	const struct awg_cfg *c = awg_cfg();
@@ -241,7 +254,7 @@ static int edit(int dir)
 
 	switch (s_sel) {
 	case F_TYPE:
-		return awg_set_type((c->type + A2K_AWG_TYPES + dir) % A2K_AWG_TYPES);
+		return awg_set_type(next_type(c->type, dir));
 	case F_FREQ:
 		return awg_set_freq(a2k_awg_freq_move(c->type, c->freq_hz, dir, m));
 	case F_AMP:
@@ -281,7 +294,7 @@ void screen_awg_key(void *ctx, uint8_t key)
 	case KEY_UP:    rc = edit(1); s_pv_dirty = true; break;
 	case KEY_DOWN:  rc = edit(-1); s_pv_dirty = true; break;
 	case KEY_F1:
-		rc = awg_set_type((awg_cfg()->type + 1) % A2K_AWG_TYPES);
+		rc = awg_set_type(next_type(awg_cfg()->type, 1));
 		s_pv_dirty = true;
 		break;
 	case KEY_ENTER:

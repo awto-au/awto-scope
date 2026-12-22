@@ -28,8 +28,9 @@ K_MUTEX_DEFINE(cm_io);
 static K_MUTEX_DEFINE(s_rlock);
 static struct k_thread s_thread;
 static volatile bool s_quit;   /* the worker leaves its loop (can_close) */
-/* Worker exit after close: it wakes within POLL_MS (+ one tick) and has nothing else to finish; x1.25 + tick. */
-#define EXIT_WAIT_MS 5
+/* Worker exit after close, 1.25 x worst: bench/results/waits_bench/20261223-020705.json. Expiry: arena_end logs the
+ * limit and elapsed time, the next take joins it again. */
+#define EXIT_WAIT_US 305
 
 struct can_mem *cm_mem;   /* the arena block while open */
 BUILD_ASSERT(sizeof(struct can_mem) <= ARENA_SIZE, "CAN mode memory exceeds the shared arena");
@@ -394,7 +395,7 @@ void can_close(void)
 	k_mutex_lock(&s_rlock, K_FOREVER);
 	cm_mem = NULL;   /* the ring and snapshot go with the block */
 	k_mutex_unlock(&s_rlock);
-	(void)arena_end(K_MSEC(EXIT_WAIT_MS));   /* worker exits; if not, the next take joins it again */
+	(void)arena_end(K_USEC(EXIT_WAIT_US));   /* worker exits; if not, the next take joins it again */
 	scope_acq_cal_end();
 	if (s_was_running) {
 		scope_acq_start();

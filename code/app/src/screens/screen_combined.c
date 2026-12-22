@@ -219,6 +219,11 @@ static void update_awg_ui(void)
 {
 	bool on = awg_shown();
 
+#if defined(CONFIG_AW2_AWG)
+	const bool arb = A2K_AWG_IS_ARB(awg_cfg()->type);   /* arb data is not kept: nothing to draw */
+#else
+	const bool arb = false;
+#endif
 	if (on) {
 #if defined(CONFIG_AW2_AWG)
 		char f[12], b[24], d[12];
@@ -232,7 +237,7 @@ static void update_awg_ui(void)
 		place_marker(s_mkA, (int)(GH / 2 - AWG_OFF_DIV * GH / A2K_VDIV));
 	}
 	if (s_trace_awg) {
-		if (on) {
+		if (on && !arb) {
 			lv_obj_set_hidden(s_trace_awg, false);
 		} else {
 			lv_obj_set_hidden(s_trace_awg, true);

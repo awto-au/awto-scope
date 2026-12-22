@@ -424,6 +424,13 @@ static int cmd_menu(const struct shell *sh, size_t argc, char **argv)
 		{ "wsave", mn_a_wsave, mn_v_wsave }, { "wload", mn_a_wload, mn_v_wload }, { "dig", a_dig, v_dig }, { "fam", a_fam, v_fam }, { "lo", a_dlo, v_dlo }, { "hi", a_dhi, v_dhi }, { "up", a_dup, v_dlo }, { "dn", a_ddn, v_dhi },
 	};
 
+	if (argc > 1 && !strcmp(argv[1], "wstat")) {
+		uint32_t n, max_us, exp;
+
+		mn_wload_stat(&n, &max_us, &exp);
+		shell_print(sh, "menu wload n %u max %u us expired %u", n, max_us, exp);
+		return 0;
+	}
 	for (size_t i = 0; argc > 1 && i < ARRAY_SIZE(t); i++) {
 		if (!strcmp(argv[1], t[i].n)) {
 			char v[16];

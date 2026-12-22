@@ -32,6 +32,7 @@ void mn_v_wsave(char *b, size_t n);
 void mn_a_wsave(void);
 void mn_v_wload(char *b, size_t n);
 void mn_a_wload(void);
+void mn_wload_stat(uint32_t *n, uint32_t *max_us, uint32_t *expired);
 void mn_v_s1(char *b, size_t n);
 void mn_a_s1(void);
 void mn_v_l1(char *b, size_t n);

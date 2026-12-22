@@ -3,6 +3,9 @@
 #include <errno.h>
 #include <stdio.h>
 #include <zephyr/kernel.h>
+#include <zephyr/logging/log.h>
+
+LOG_MODULE_REGISTER(wload, LOG_LEVEL_INF);
 
 static unsigned int s_slot;          /* wave slot being edited */
 static struct scope_frame *s_frame;   /* the screen's frame; a recall loads straight into it, on the UI thread only */
@@ -10,9 +13,10 @@ static bool s_recall_pending;
 static k_tid_t s_ui;                  /* the thread that renders: set by scope_menus_take_recall */
 static volatile bool s_wload_req;     /* a shell-thread recall waiting for the UI thread */
 static K_SEM_DEFINE(s_wload_done, 0, 1);
-/* The UI thread reaches take_recall once per supervisor loop. Expiry: the recall reports -ETIMEDOUT (the scope
- * screen is not the active one). Basis: awto-2000#400. */
-#define WLOAD_WAIT_MS 100
+static uint32_t s_wl_n, s_wl_max_us, s_wl_exp;   /* shell-thread recall latency, for the bench (`menu wstat`) */
+/* The UI thread reaches take_recall once per supervisor loop: 1.25 x worst, bench/results/waits_bench/20261223-021457.json.
+ * Expiry: the recall reports -ETIMEDOUT (the scope screen is not the active one) and logs limit and elapsed time. */
+#define WLOAD_WAIT_US 21640
 
 void scope_menus_set_frame(struct scope_frame *f)
 {
@@ -99,10 +103,25 @@ void mn_a_wload(void)
 	}
 	k_sem_reset(&s_wload_done);
 	s_wload_req = true;   /* the frame is the UI thread's: it loads on its next render */
-	if (k_sem_take(&s_wload_done, K_MSEC(WLOAD_WAIT_MS)) != 0) {
+	const uint32_t c0 = k_cycle_get_32();
+	const int rc = k_sem_take(&s_wload_done, K_USEC(WLOAD_WAIT_US));
+	const uint32_t us = k_cyc_to_us_floor32(k_cycle_get_32() - c0);
+
+	if (rc != 0) {
 		s_wload_req = false;
+		s_wl_exp++;
+		LOG_WRN("wload: UI thread did not take the recall: limit %d us, elapsed %u us", WLOAD_WAIT_US, us);
 		fb_set(mn_a_wload, -ETIMEDOUT);
+	} else {
+		s_wl_n++;
+		s_wl_max_us = MAX(s_wl_max_us, us);
 	}
+}
+void mn_wload_stat(uint32_t *n, uint32_t *max_us, uint32_t *expired)
+{
+	*n = s_wl_n;
+	*max_us = s_wl_max_us;
+	*expired = s_wl_exp;
 }
 void mn_a_s1(void);
 void mn_a_l1(void);

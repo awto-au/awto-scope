@@ -49,7 +49,7 @@ def stage_host(F: Findings):
             continue
         for test, srcs in host_tests.TESTS.items():
             exe = work / f"{Path(test).stem}.{cc}"
-            argv = [cc, *san, *inc, str(lib / "tests" / test), *(str(lib / s) for s in srcs),
+            argv = [cc, *san, *host_tests.extra_flags(test), *inc, str(lib / "tests" / test), *(str(lib / s) for s in srcs),
                     "-lm", "-o", str(exe)]
             rc, lines = run(argv, f"host {cc} build {test}", LIMIT_S["host"])
             F.parse("host-build", lines, ours_only=False)

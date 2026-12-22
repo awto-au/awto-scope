@@ -27,6 +27,14 @@ TESTS = {
     "test_dig_decode.c": ["src/dsp/dig_decode.c"],
     "test_can_parse.c": ["src/dsp/can_parse.c"],
     "test_ring_reduce.c": ["src/dsp/ring_reduce.c", "src/dsp/dig_decode.c"],
+    "test_scpi_feed.c": ["../app/src/remote/scpi_feed.c", *(f"../third_party/scpi-parser/libscpi/src/{n}.c" for n in
+                         ("error", "expression", "fifo", "ieee488", "lexer", "minimal", "parser", "units", "utils"))],
+}
+# Per-test extra flags: the vendored SCPI parser as the app builds it (app/CMakeLists.txt).
+EXTRA = {
+    "test_scpi_feed.c": ["-I{app}/src", "-I{scpi}/inc", "-DUSE_FULL_ERROR_LIST=0", "-DUSE_USER_ERROR_LIST=1",
+                         "-DSCPI_FLOAT_TO_STR=a2k_scpi_real_to_str", "-include", "{app}/src/remote/a2k_scpi_errors.h",
+                         "-Wno-error", "-w"],
 }
 CFLAGS = ["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-D_DEFAULT_SOURCE"]
 # Compile + run of one test: well under 1 s each; 3x a cold gcc run as the backstop.
@@ -57,6 +65,11 @@ WORK = REPO / "tmp" / "host_tests"
 LOG = REPO / "tmp" / "logs" / "host_tests.log"
 
 
+def extra_flags(test: str) -> list:
+    return [f.format(app=REPO / "code/app", scpi=REPO / "code/third_party/scpi-parser/libscpi")
+            for f in EXTRA.get(test, [])]
+
+
 def main() -> int:
     WORK.mkdir(parents=True, exist_ok=True)
     LOG.parent.mkdir(parents=True, exist_ok=True)
@@ -68,7 +81,8 @@ def main() -> int:
 
         for test, srcs in TESTS.items():
             exe = WORK / Path(test).stem
-            cc = ["cc", *CFLAGS, f"-I{LIB / 'include'}", str(LIB / "tests" / test),
+            extra = extra_flags(test)
+            cc = ["cc", *CFLAGS, *extra, f"-I{LIB / 'include'}", str(LIB / "tests" / test),
                   *(str(LIB / s) for s in srcs), "-lm", "-o", str(exe)]
             for argv in (cc, [str(exe)]):
                 try:

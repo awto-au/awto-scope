@@ -152,8 +152,8 @@ static int16_t arb_get(void *ctx, unsigned i)
 	return (int16_t)((d[2 * i] << 8) | d[2 * i + 1]);
 }
 
-/* Stock: samples are int16 big endian, packet byte 1 is the total length, data from byte 6. Written straight
- * into the slot (invalid until the last packet commits it). */
+/* Stock: samples are int16 big endian, packet byte 1 is the total length, data from byte 6. Scaled and streamed
+ * into the FPGA table; the last packet commits it and selects the slot (#403). */
 static void arb_upload(const struct ht_req *r)
 {
 	const unsigned int slot = ht_d8(r, 0);
@@ -165,13 +165,22 @@ static void arb_upload(const struct ht_req *r)
 	}
 	const size_t pairs = MIN(n / 2, (ARB_BYTES - s_arb_n) / 2);
 
-	if (pairs && awg_arb_load(slot - 1, s_arb_n / 2, pairs, arb_get, (void *)&r->d[1]) == 0) {
+	if (pairs) {
+		const int rc = awg_arb_load(slot - 1, s_arb_n / 2, pairs, arb_get, (void *)&r->d[1]);
+
+		if (rc) {   /* table half written: drop the upload, the PC must send it again */
+			s_arb_n = 0;
+			hantek_st.refused++;
+			LOG_WRN("arb %u upload failed (%d)", slot, rc);
+			return;
+		}
 		s_arb_n += 2 * pairs;
 	}
 	if (s_arb_n >= ARB_BYTES) {
 		s_arb_n = 0;
-		if (awg_arb_commit(slot - 1) == 0 && slot == 1) {
-			awg_set_type(A2K_AWG_ARB1);
+		if (awg_arb_commit(slot - 1)) {
+			hantek_st.refused++;
+			LOG_WRN("arb %u upload refused: amplitude changed mid-upload", slot);
 		}
 	}
 }
@@ -232,7 +241,7 @@ static void awg_set(const struct ht_req *r)
 	}
 	if (err) {
 		hantek_st.refused++;
-		LOG_WRN("awg %02x rejected (%d)", r->cmd, err);
+		LOG_WRN("awg %02x rejected (%d)%s", r->cmd, err, err == -ENODATA ? ": upload from PC" : "");
 	}
 }
 

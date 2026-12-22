@@ -7,7 +7,6 @@
 #include <string.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/shell/shell.h>
-#include <zephyr/sys/crc.h>
 #include "a2k/util/hexarg.h"
 #include "a2k_board/drv.h"
 #include "a2k_board/awg.h"
@@ -29,62 +28,42 @@ static struct awg_cfg s_cfg = {
 };
 static bool s_table_ok;   /* the FPGA holds the table for the current shape */
 
-#define ARB_BYTES   (A2K_AWG_PTS * 2u)
+/* Arb data is never kept: an upload is scaled and streamed into the FPGA table (awto-2000#403). */
+static int s_arb_slot = -1;   /* slot the FPGA table holds, -1 = none (a shape or nothing) */
+static int32_t s_up_peak, s_up_off;   /* amplitude/offset the upload in flight was scaled with */
 
-/* Arb slots live in RAM only and are lost at power-off (awto-2000#310). */
-static int16_t s_arb_ram[A2K_AWG_SLOTS][A2K_AWG_PTS];
-static bool s_arb_ok[A2K_AWG_SLOTS];
+#define ARB_SLOT(t) ((int)(t) - A2K_AWG_ARB1)
 
 bool awg_arb_valid(unsigned slot)
 {
-	return slot < A2K_AWG_SLOTS && s_arb_ok[slot];
-}
-
-int awg_arb_read(unsigned slot, int16_t samples[A2K_AWG_PTS])
-{
-	if (slot >= A2K_AWG_SLOTS) {
-		return -EINVAL;
-	}
-	if (!s_arb_ok[slot]) {
-		return -ENOENT;
-	}
-	k_mutex_lock(&s_lock, K_FOREVER);
-	memcpy(samples, s_arb_ram[slot], ARB_BYTES);
-	k_mutex_unlock(&s_lock);
-	return 0;
-}
-
-/* CRC32 (IEEE) of the slot's 512 int16 as stored, for bench readback checks. */
-int awg_arb_crc(unsigned slot, uint32_t *crc)
-{
-	if (slot >= A2K_AWG_SLOTS) {
-		return -EINVAL;
-	}
-	if (!s_arb_ok[slot]) {
-		return -ENOENT;
-	}
-	k_mutex_lock(&s_lock, K_FOREVER);
-	*crc = crc32_ieee((const uint8_t *)s_arb_ram[slot], ARB_BYTES);
-	k_mutex_unlock(&s_lock);
-	return 0;
+	return slot < A2K_AWG_SLOTS && s_arb_slot == (int)slot;
 }
 
 static int awg_apply(bool table);
+static void touch(void);
 
 int awg_arb_load(unsigned slot, unsigned first, unsigned count, int16_t (*get)(void *ctx, unsigned i), void *ctx)
 {
+	uint16_t amp, off;
+	int rc;
+
 	if (slot >= A2K_AWG_SLOTS || first + count > A2K_AWG_PTS) {
 		return -EINVAL;
 	}
+	if (unit_id_awg_present() == 0) {
+		return -ENODEV;
+	}
 	k_mutex_lock(&s_lock, K_FOREVER);
 	if (first == 0) {
-		s_arb_ok[slot] = false;   /* invalid until awg_arb_commit */
+		s_arb_slot = -1;   /* the table is half-written until awg_arb_commit */
+		s_table_ok = false;
+		s_up_peak = s_cfg.peak_mv;
+		s_up_off = s_cfg.off_mv;
 	}
-	for (unsigned i = 0; i < count; i++) {
-		s_arb_ram[slot][first + i] = get(ctx, i);
-	}
+	fpga_awg_volts(s_up_peak, s_up_off, &amp, &off);
+	rc = fpga_awg_table_part(first, count, get, ctx, amp, off);
 	k_mutex_unlock(&s_lock);
-	return 0;
+	return rc;
 }
 
 int awg_arb_commit(unsigned slot)
@@ -95,20 +74,19 @@ int awg_arb_commit(unsigned slot)
 		return -EINVAL;
 	}
 	k_mutex_lock(&s_lock, K_FOREVER);
-	s_arb_ok[slot] = true;
-	if (A2K_AWG_IS_ARB(s_cfg.type) && s_cfg.type - A2K_AWG_ARB1 == slot) {
-		s_table_ok = false;
-		rc = s_cfg.on ? awg_apply(true) : 0;
+	if (s_cfg.peak_mv != s_up_peak || s_cfg.off_mv != s_up_off) {
+		rc = -ENODATA;   /* amplitude changed mid-upload: the table is scaled wrongly */
+	} else {
+		s_arb_slot = slot;
+		s_table_ok = true;
+		s_cfg.type = A2K_AWG_ARB1 + slot;
+		s_cfg.freq_hz = MIN(s_cfg.freq_hz, a2k_awg_freq_max(s_cfg.type));
+		rc = s_cfg.on ? fpga_awg_set(s_cfg.freq_hz, true, 0) : 0;
+		touch();
 	}
 	atomic_inc(&s_gen);   /* after the hardware write: frames before it show the old output */
 	k_mutex_unlock(&s_lock);
 	return rc;
-}
-
-/* Caller holds s_lock. */
-static int16_t arb_sample(unsigned slot, unsigned i)
-{
-	return s_arb_ok[slot] ? s_arb_ram[slot][i] : 0;
 }
 
 static struct a2k_awg_shape shape_of(const struct awg_cfg *c)
@@ -128,7 +106,7 @@ static int16_t cur_sample(void *ctx, unsigned i)
 {
 	ARG_UNUSED(ctx);
 	if (A2K_AWG_IS_ARB(s_cfg.type)) {
-		return arb_sample(s_cfg.type - A2K_AWG_ARB1, i);
+		return 0;   /* no copy of arb data: previews skip arb types */
 	}
 	const struct a2k_awg_shape s = shape_of(&s_cfg);
 
@@ -163,6 +141,14 @@ static int awg_apply(bool table)
 	if (!s_cfg.on) {
 		return fpga_awg_set(0, true, 0);
 	}
+	if (A2K_AWG_IS_ARB(s_cfg.type)) {   /* only the PC can rebuild an arb table */
+		if (s_arb_slot != ARB_SLOT(s_cfg.type) || !s_table_ok) {
+			fpga_awg_set(0, true, 0);
+			return -ENODATA;
+		}
+		return fpga_awg_set(s_cfg.freq_hz, true, 0);
+	}
+	s_arb_slot = -1;
 	int rc = fpga_awg_table(cur_sample, NULL, amp, off, table || !s_table_ok);   /* shape changed while off */
 
 	if (rc == 0) {
@@ -184,8 +170,9 @@ static int commit(bool shape)
 {
 	int rc = 0;
 
-	if (shape) {
+	if (shape && !A2K_AWG_IS_ARB(s_cfg.type)) {   /* an arb table is already in the FPGA, or not selectable */
 		s_table_ok = false;
+		s_arb_slot = -1;
 	}
 	if (s_cfg.on) {
 		rc = awg_apply(shape);
@@ -201,7 +188,7 @@ static int set_locked(int (*fn)(void *), void *arg)
 
 	if (rc) {
 		s_cfg = old;
-		s_table_ok = false;   /* the write may have stopped half-way */
+		s_table_ok = s_table_ok && rc == -ENODATA;   /* a hardware write may have stopped half-way; a refusal wrote nothing */
 	} else {
 		touch();
 	}
@@ -216,6 +203,9 @@ static int do_type(void *a)
 
 	if (t >= A2K_AWG_TYPES) {
 		return -ERANGE;
+	}
+	if (A2K_AWG_IS_ARB(t) && ARB_SLOT(t) != s_arb_slot) {
+		return -ENODATA;   /* not the table in the FPGA: upload from the PC */
 	}
 	s_cfg.type = t;
 	s_cfg.freq_hz = MIN(s_cfg.freq_hz, a2k_awg_freq_max(t));
@@ -237,12 +227,21 @@ static int do_freq(void *a)
 
 int awg_set_freq(uint32_t hz) { return set_locked(do_freq, &hz); }
 
+/* The FPGA table holds the playing arb scaled for the current amplitude/offset; only a new upload rescales it. */
+static bool arb_scaled(void)
+{
+	return A2K_AWG_IS_ARB(s_cfg.type) && s_arb_slot == ARB_SLOT(s_cfg.type);
+}
+
 static int do_peak(void *a)
 {
 	const int32_t mv = *(int32_t *)a;
 
 	if (mv < 0 || mv > A2K_AWG_PEAK_MAX_MV - abs(s_cfg.off_mv)) {
 		return -ERANGE;
+	}
+	if (arb_scaled() && mv != s_cfg.peak_mv) {
+		return -ENODATA;
 	}
 	s_cfg.peak_mv = mv;
 	return commit(false);
@@ -256,6 +255,9 @@ static int do_off(void *a)
 
 	if (abs(mv) > A2K_AWG_PEAK_MAX_MV - s_cfg.peak_mv) {
 		return -ERANGE;
+	}
+	if (arb_scaled() && mv != s_cfg.off_mv) {
+		return -ENODATA;
 	}
 	s_cfg.off_mv = mv;
 	return commit(false);
@@ -324,6 +326,7 @@ int awg_resync(void)
 {
 	k_mutex_lock(&s_lock, K_FOREVER);
 	s_table_ok = false;   /* the FPGA was reloaded: table and DDS word are gone */
+	s_arb_slot = -1;
 	int rc = s_cfg.on ? awg_apply(true) : 0;
 
 	atomic_inc(&s_gen);
@@ -345,7 +348,7 @@ int awg_init(void)
 {
 	s_status.enabled = true;
 	s_status.ok = true;
-	LOG_INF("awg: V07 + aw2 backends, %u RAM arb slots", A2K_AWG_SLOTS);
+	LOG_INF("awg: V07 + aw2 backends, arb uploads stream to the FPGA table");
 	return 0;
 }
 
@@ -381,18 +384,12 @@ static int cmd_awg(const struct shell *sh, size_t argc, char **argv)
 		      a2k_parse_num(argv[4], 100, &c)) ? awg_set_trap(a, b, c) : -EINVAL;
 	} else if (!strcmp(op, "on") || !strcmp(op, "off")) {
 		rc = awg_enable(op[1] == 'n');
-	} else if (argc > 2 && !strcmp(op, "crc")) {
-		uint32_t crc = 0;
-
-		rc = a2k_parse_num(argv[2], A2K_AWG_SLOTS, &a) && a ? awg_arb_crc(a - 1, &crc) : -EINVAL;
-		shell_print(sh, "arb%u crc32 %08x rc=%d", a, crc, rc);
-		return rc;
 	} else if (!strcmp(op, "failnext")) {
 		s_fail_next = true;
 	} else if (!strcmp(op, "defaults")) {
 		rc = awg_defaults();
 	} else if (strcmp(op, "show")) {
-		shell_error(sh, "awg show|type|freq|amp|offset|duty|trap|crc|on|off|defaults|failnext");
+		shell_error(sh, "awg show|type|freq|amp|offset|duty|trap|on|off|defaults|failnext");
 		return -EINVAL;
 	}
 	const struct awg_cfg *g = &s_cfg;
@@ -400,11 +397,10 @@ static int cmd_awg(const struct shell *sh, size_t argc, char **argv)
 	shell_print(sh, "awg %s %s %u Hz peak %d mV off %d mV duty sq %u ramp %u trap %u/%u/%u rc=%d",
 		    g->on ? "ON" : "off", k_names[g->type], g->freq_hz, g->peak_mv, g->off_mv, g->sq_duty,
 		    g->ramp_sym, g->trap_rise, g->trap_high, g->trap_fall, rc);
-	shell_print(sh, "arb slots valid: %d %d %d %d", awg_arb_valid(0), awg_arb_valid(1),
-		    awg_arb_valid(2), awg_arb_valid(3));
+	shell_print(sh, "arb in FPGA table: %d", s_arb_slot + 1);
 	return rc;
 }
-SHELL_CMD_ARG_REGISTER(awg, NULL, "awg [show|type|freq|amp|offset|duty|trap|crc|on|off|defaults] (awto-2000#280)",
+SHELL_CMD_ARG_REGISTER(awg, NULL, "awg [show|type|freq|amp|offset|duty|trap|on|off|defaults] (awto-2000#280)",
 		       cmd_awg, 1, 4);
 #endif
 
