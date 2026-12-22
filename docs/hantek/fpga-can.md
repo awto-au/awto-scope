@@ -63,7 +63,7 @@
 
 ## Resources (Diamond 3.14, par-cost 1)
 - 948 LUT4 (74 %), 550 FF, 480 slices (75 %), EBR: FIFO 4, snapshot 1. 125 MHz and 62.5 MHz domains meet timing; the one reported error is the ODDR component limit (104 MHz), the same note as the aw2 image.
-- Image 19,648 B in MCU flash (Test & Diag 16,579 B). Bench image with the AWG test source is larger.
+- Image 19,533 B in MCU flash (Test & Diag 16,579 B). Bench image with the AWG test source 22,037 B.
 - Flash of the product firmware with both images: see the size gate in `code/scripts/check.py`.
 
 ## Sims
@@ -71,4 +71,6 @@
 
 ## Bench source
 - The product image has no AWG. The bench image (CONFIG_AW2_CAN_TEST, shell `can play <rate> <rec_mv> <dom_mv> <nbits> <hex>`) plays a pre-stuffed frame from a 512 x 12 table at 4 samples per bit, looping; levels in mV at the AWG output. awto-2000 `scripts/can_bench.py`.
-- One AWG output: single-wire CAN-H on CH1, or diff mode with CH1 = Vdiff and CH2 open. A real two-wire bus (CAN-H and CAN-L from a transceiver) is needed to measure common mode, skew and symmetry.
+- One AWG output, wired to both inputs. A real two-wire bus (CAN-H and CAN-L) is needed for differential decode and the H / L checks.
+- AWG range is +-2.5 V at the output: single-wire levels near 2.5 V / 3.5 V are not reachable; bench levels are rec 0.3 V / dom 2.3 V with `can thr <hi_mv> <lo_mv>` (bench shell) set between them.
+- The AWG output reaches both inputs: CH1 and CH2 each decode the played frame, and a differential (CH1 - CH2) input sees no frame. Differential decode and the H / L health checks need a real two-wire bus (open in #391).

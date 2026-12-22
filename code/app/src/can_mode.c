@@ -104,7 +104,7 @@ __noinline static int apply_cfg(void)
 	int hi, lo;
 
 	if (s_input == CAN_IN_DIFF) {
-		const int k = (int)(s_mv_code[0] * 32768.0f / s_gain[0]);
+		const int k = (int)(s_mv_code[0] * s_gain[0] / 32768.0f);   /* mV per raw code, gain Q15 */
 
 		hi = s_hi_mv / k;
 		lo = s_lo_mv / k;
@@ -367,7 +367,7 @@ int can_open(void)
 		s_rate_ms = s_ts_ms = k_uptime_get();
 		default_thr();
 		rc = apply_cfg();
-	}
+		}
 	s_open = rc == 0;
 	k_mutex_unlock(&s_io);
 	if (rc) {
@@ -544,6 +544,7 @@ int can_health(struct can_health *h)
 		return h->rc = -ENODATA;
 	}
 	classify(dom);
+	h->bit_ns = s_locked ? 1000 << s_rate : -1;   /* the locked standard rate, not a measured edge spacing */
 	for (unsigned int i = 2; i < SNAP_N - 2; i++) {
 		if (dom[i - 2] != dom[i] || dom[i - 1] != dom[i] || dom[i + 1] != dom[i] || dom[i + 2] != dom[i]) {
 			continue;   /* settled samples only: no edge within two samples */
@@ -747,14 +748,17 @@ int can_test_play(const uint8_t *bits, unsigned int nbits, unsigned int rate, in
 	if (!s_open || rate > 3 || nbits * 4 > 512) {
 		return -EINVAL;
 	}
-	fpga_awg_volts(dom_mv - rec_mv, rec_mv, &amp, &off);
+	const bool low_dom = dom_mv < rec_mv;   /* dominant below recessive: swap the levels, flip the bits */
+
+	fpga_awg_volts(abs(dom_mv - rec_mv), MIN(rec_mv, dom_mv), &amp, &off);
 	k_mutex_lock(&s_io, K_FOREVER);
 	int rc = wr8(R_CMD, CMD_AWG_STOP);
 
 	for (unsigned int p = 0; p < 4 && !rc; p++) {
 		for (unsigned int i = 0; i < 128; i++) {
 			const unsigned int s = p * 128 + i, bi = s / 4;
-			const int smp = bi < nbits ? (bits[bi] ? 0 : 32767) : 0;   /* recessive past the frame */
+			const bool rec = bi >= nbits || bits[bi];   /* recessive past the frame */
+			const int smp = rec == low_dom ? 32767 : 0;
 			const int32_t d = smp * (int32_t)amp / 32767;
 			const int32_t c = ((int32_t)off - d + 8) >> 4;
 			const uint16_t code = c < 0 ? 0 : c > 4095 ? 4095 : c;
@@ -767,6 +771,17 @@ int can_test_play(const uint8_t *bits, unsigned int nbits, unsigned int rate, in
 	rc = rc ?: wr16(R_AWGLAST, 511);
 	rc = rc ?: wr16(R_AWGDIV, div[rate]);
 	rc = rc ?: wr8(R_CMD, CMD_AWG_GO);
+	k_mutex_unlock(&s_io);
+	return rc;
+}
+
+int can_test_thr(int hi_mv, int lo_mv)
+{
+	s_hi_mv = hi_mv;
+	s_lo_mv = lo_mv;
+	k_mutex_lock(&s_io, K_FOREVER);
+	int rc = apply_cfg();
+
 	k_mutex_unlock(&s_io);
 	return rc;
 }

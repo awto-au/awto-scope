@@ -56,6 +56,7 @@ int  can_find(char *msg, size_t n);
 #ifdef CONFIG_AW2_CAN_TEST
 int  can_test_play(const uint8_t *bits, unsigned int nbits, unsigned int rate, int rec_mv, int dom_mv);
 int  can_test_stop(void);
+int  can_test_thr(int hi_mv, int lo_mv);   /* decoder thresholds in mV (the AWG reaches only +-2.5 V) */
 #endif
 
 #endif

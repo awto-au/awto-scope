@@ -63,6 +63,25 @@ static int cmd_page(const struct shell *sh, size_t argc, char **argv)
 	return supervisor_post(MSG_KEYPAD, UI_CAN_PAGE);
 }
 
+static int cmd_open(const struct shell *sh, size_t argc, char **argv)
+{
+	int rc = can_open();
+
+	shell_print(sh, "open rc %d", rc);
+	return rc;
+}
+
+static int cmd_close(const struct shell *sh, size_t argc, char **argv)
+{
+	can_close();
+	return 0;
+}
+
+static int cmd_thr(const struct shell *sh, size_t argc, char **argv)
+{
+	return can_test_thr(strtol(argv[1], NULL, 0), strtol(argv[2], NULL, 0));
+}
+
 static int cmd_stop(const struct shell *sh, size_t argc, char **argv)
 {
 	return can_test_stop();
@@ -72,6 +91,9 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sub_can,
 	SHELL_CMD(status, NULL, "counters", cmd_status),
 	SHELL_CMD_ARG(dump, NULL, "[n] print new frames, candump style", cmd_dump, 1, 1),
 	SHELL_CMD_ARG(play, NULL, "<rate> <rec_mv> <dom_mv> <nbits> <hex>: AWG test source", cmd_play, 6, 0),
+	SHELL_CMD(open, NULL, "open the decoder (driver only)", cmd_open),
+	SHELL_CMD(close, NULL, "close the decoder", cmd_close),
+	SHELL_CMD_ARG(thr, NULL, "<hi_mv> <lo_mv>: decoder thresholds", cmd_thr, 3, 0),
 	SHELL_CMD(stop, NULL, "stop the test source", cmd_stop),
 	SHELL_CMD(page, NULL, "frames / health page", cmd_page),
 	SHELL_SUBCMD_SET_END);

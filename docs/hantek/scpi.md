@@ -108,7 +108,7 @@ The aw2 firmware speaks SCPI text. The commands are IEEE 488.2 common commands p
 | `:CAN:RATe R1M\|R500K\|R250K\|R125K\|AUTO`, `:CAN:INPut DIFF\|CH1\|CH2` | Bit rate (AUTO scans, locks on a CRC-good frame); DIFF = CH1 CAN-H minus CH2 CAN-L. Input change resets the thresholds to the ISO 11898-2 values. |
 | `:CAN:FRAMe?` | Next frame not yet read, candump style `(sec.usec) can0 123#1122` (`R<dlc>` for remote), error flags appended (`CRC FORM ACK STUF SHRT FD LONG`); empty string when none. |
 | `:CAN:HEALth?` | Integers: rc (0 ok, -61 no edge), input, bit ns (-1), Vdiff rec / dom mV, common mode rec / dom mV, rise, fall, skew ns, overshoot H, undershoot L mV (-1 = not measured), then value mV and result (1 PASS, 2 FAIL) per check. Limits: docs/hantek/fpga-can.md. |
-| `:CAN:FIND?` | Search input, polarity, levels, rate; replies `<rc>,"<what was found or seen>"` (rc 0 = frames decode). Up to about 10 s. |
+| `:CAN:FIND?` | Search input, polarity, levels, rate; replies `<rc>,"<what was found or seen>"` (rc 0 = frames decode). Up to about 18 s (6 input and polarity candidates x 4 rates x 700 ms). |
 
 Channel queries before any setting since boot queue -230 "Data corrupt or stale" and reply `9.9E37`. The relays latch, so their power-up state is unknown. A setting made with the shell command `fpga afe` counts as known.
 
