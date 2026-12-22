@@ -23,7 +23,7 @@ LOG_MODULE_REGISTER(scope_acq, LOG_LEVEL_INF);
 
 /* Above the UI (main 6): a render pass must not delay a capture; consumer-paced via acq_go, so it can't hog (awto-2000#289). */
 #define ACQ_PRIORITY   5
-#define ACQ_STACK_SIZE 1456   /* 1.25 x tour peak, bench/results/stack_tour/20261223-043822.json (awto-2000#404) */
+#define ACQ_STACK_SIZE 1456   /* 1.25 x tour peak, bench/results/stack_tour/20261223-063309.json (awto-2000#404) */
 
 /* Frozen ring, oldest first: oldest = wp + post + 2, trigger at DEPTH - post - 2
  * (rtl/scope_capture.py: trigger cycle writes 1 sample, POST writes post + 1). */
