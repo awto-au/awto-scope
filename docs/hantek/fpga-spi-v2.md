@@ -175,7 +175,7 @@ chip-ID, pin-status and the JTAG hooks; none of it is in `aw2_gateware` yet.
   - n = 0: pairs pass through, either mode.
   - SAMPLE: slice A of the first clock of each 2^(n-1)-clock window, two kept samples per pair (as before).
   - MINMAX: one pair (min, max) over both slices per 2^n-clock window; same time per pair as SAMPLE at the same n.
-    Ring bytes: even address = min, odd = max; the CPU orders each pair along the waveform (`scope_acq.c minmax_order`).
+    Ring bytes: even address = min, odd = max; the CPU orders each pair along the waveform (`scope_acq_stream.c minmax_order`).
 - Window counter is 15 bits (n up to 15); no shifter, adder or division on the data path. Rtl: `rtl/decimate.py` (model + sim self-check).
 - Pair order: slice A is the earlier sample. `aw2_top.v` connects DB to the core's A input; ENCB shares the DAC clock net, so the ODDR phase stays.
   Bench `scripts/enc_phase_bench.py`: DB leads DA by 4 ns before the swap, after it t_B - t_A = +3.97 ns (sd 0.08 ns, AWG sine 10 MHz).
@@ -187,7 +187,7 @@ chip-ID, pin-status and the JTAG hooks; none of it is in `aw2_gateware` yet.
 
 - Removed from the aw2 image:
   - Interleave cal (`rtl/interleave_cal.py`) and its `0x1F04` measured-offset read. The even/odd offset balance is MCU-only
-    (`scope_acq.c il_balance_apply`: per-range cal trim of the odd ring bytes (gain, offset; `persist_cal_scope.b_gain_q15 / b_add`, awto-2000#340) plus the whole-record mean difference, decim 0; MINMAX and SAMPLE decim > 0: see below).
+    (`scope_acq_stream.c il_balance_apply`: per-range cal trim of the odd ring bytes (gain, offset; `persist_cal_scope.b_gain_q15 / b_add`, awto-2000#340) plus the whole-record mean difference, decim 0; MINMAX and SAMPLE decim > 0: see below).
   - The 1024 x 8 config shadow EBR: config registers (pages `0x1C`-`0x1E`) are write-only, reads return `0xA5`.
     Firmware serves reads of them from its own copy (`fpga_frame.c`, reset to the gateware's reset values at image load); STATUS and WPTRIG stay live.
   - Debug / bench registers: `0x1F28` ring write address, `0x1D03` AFE LSB-first / invert, `0x1D04-05` AFE raw bit-bang (AfeShift keeps the ports for its own self-check).
@@ -197,11 +197,11 @@ chip-ID, pin-status and the JTAG hooks; none of it is in `aw2_gateware` yet.
 
 ## aw2 evolution, step 3: 2-wide digital mode (awto-2000#316, image version 4)
 
-- `0x1C14` bit 5 = DIGITAL (set with decimation bits = 0). The ring holds run-length words instead of samples; model + sim: `rtl/scope_capture.py` (`dig_check`), `rtl/aw2_gateware.py --byte-sim`.
+- `0x1C14` bit 5 = DIGITAL (set with decimation bits = 0). The ring holds run-length words instead of samples; model + sim: `rtl/scope_capture_sim.py` (`dig_check`), `rtl/aw2_gateware.py --byte-sim`.
 - Bit stream: the trigger's Schmitt (1 above level + hyst, 0 below level - hyst, else unchanged; start 0), so the thresholds are `0x1C11` / `0x1C12` and the trigger edge `0x1C10`.
 - Word: 16 bits = ring bytes (low, high): `[15:14]` = (b, a) bit of every clock in the run, then by image:
   - image < 9: `[13:0]` = clocks - 1 (a clock = 2 samples, a first, 4 ns each); a run closes when the symbol changes, after 16384 clocks, or at a trigger-edge clock.
-  - image >= 9: `[13:11]` = e, `[10:0]` = m, run = (m + 1) << (3 e) clocks. Runs up to 2048 clocks are exact; a longer run counts coarse units of 8^e clocks from a shared prescaler, so it is short or long by about one unit (<= 1 / 128 of the run). The run closes at the symbol change, at a trigger-edge clock, or when m = 2047 at e = `0x1C1E` (1..4, default 1 = 16384 clocks); 4 = 8.4 M clocks (67 ms). The MCU picks the cap by timebase (`dig_cap` in `scope_acq.c`) so a screen's flat stretches stay near 256 words.
+  - image >= 9: `[13:11]` = e, `[10:0]` = m, run = (m + 1) << (3 e) clocks. Runs up to 2048 clocks are exact; a longer run counts coarse units of 8^e clocks from a shared prescaler, so it is short or long by about one unit (<= 1 / 128 of the run). The run closes at the symbol change, at a trigger-edge clock, or when m = 2047 at e = `0x1C1E` (1..4, default 1 = 16384 clocks); 4 = 8.4 M clocks (67 ms). The MCU picks the cap by timebase (`dig_cap` in `scope_acq_plan.c`) so a screen's flat stretches stay near 256 words.
   - Why not a longer word: the 16 bits are all used (symbol 2 + count 14) and the decoder walks words backwards from the trigger word, so words stay fixed size; the exponent form costs +24 LUT4 (1086 -> 1110 of 1280).
   - Decoder: `code/lib/src/dsp/dig_decode.c` (host test `test_dig_decode.c`); shell `fpga capture ... dig`, `fpga dig on|off` (scope backend).
   - Both channels on (image >= 8, `0x1C14` bits 5 + 6): one sample per clock (8 ns); symbol bit 1 = CH1 (ring slice b), bit 0 = CH2; `0x1C14` bit 7 selects the trigger channel. Scope backend: `aw2_capture_dual_dig`, `a2k_dig_stream_init_dual`; trigger word centred, `:TRIG:EDG:SOUR` picks the channel (awto-2000#380).

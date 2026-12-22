@@ -76,7 +76,7 @@ Top symbols (size, name):
 
 | Bytes | Symbol | Bytes | Symbol |
 |---|---|---|---|
-| 21,280 | `awto_wordmark_px` (280x38 RGB565) | 1,820 | `powf` |
+| 10,640 | `awto_wordmark_px` (280x38 A8 mask, commit 7c0f716) | 1,820 | `powf` |
 | 15,010 | `font_dmm_pos` glyph bitmap | 1,736 | `lv_draw_sw_blend_image_to_rgb565` |
 | 11,001 | `font_dmm_neg` glyph bitmap | 1,664 | `lv_draw_label_iterate_characters` |
 | 10,986 | `aw_b16` glyph bitmap | 1,580 | `lv_obj_get_scrollbar_area` |
@@ -91,7 +91,7 @@ Top symbols (size, name):
 
 - Fonts + wordmark are 18 % and all `.rodata`; the next 100 symbols are 1-3 KB each (LVGL draw/core).
 - No printf float in the build (`CBPRINTF` integral only; SCPI lib formats floats itself). `powf` + `sinf` pull about 3.2 KB of libm.
-- Wordmark data sizes (calc from 280x38 = 10,640 px, not built): RGB565 21,280 B (now), A8 10,640 B, A4 5,320 B. White-on-red, so an A8/A4 mask over a red fill would be lossless. Needs a generator change in `scripts/wordmark_to_lvgl.py` and A8 draw support (already enabled).
+- Wordmark data sizes (calc from 280x38 = 10,640 px, not built): A8 10,640 B (now, commit 7c0f716; was RGB565 21,280 B), A4 5,320 B. White-on-red, so an A8/A4 mask over a red fill would be lossless. Needs a generator change in `scripts/wordmark_to_lvgl.py` and A8 draw support (already enabled).
 - Glyph bitmaps are 2 bpp already (`font_dmm_*`, 150 px); LVGL compressed fonts (`LV_USE_FONT_COMPRESSED`) not tried.
 
 ## 4. Config candidates (each rebuilt alone, delta vs diag 371,856 B @147a629)

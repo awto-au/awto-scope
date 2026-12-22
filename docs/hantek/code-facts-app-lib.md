@@ -19,7 +19,7 @@
 - Level thresholds: +-10 % of the swing around the midpoint.
 - Divisor table: bus clock 62.5 MHz / (div + 1) = 4 x bit rate.
 
-## code/app/src/scope_acq.c / scope_acq.h
+## code/app/src/scope_acq*.c / scope_acq.h
 - `AUTO_MIN_MS`: a 20 Hz edge still wins over the AUTO force.
 - SAMPLE channel byte = 2^(n+1) x 4 ns; n = 0 is 125 MSa/s. Dual digital: 8 ns clock, column n = 8 ns << (deff - 1), fastest 125 MSa/s.
 - Roll: ring holds 805 ms at decim 15; one sample = 4 ns << 15 = 131 us.

@@ -2,7 +2,7 @@
 
 ## Our calibration (aw2)
 
-Issue awto-2000#246. Source: `code/app/src/cal_run.c`; capture path `scope_acq_cal_*` in `scope_acq.c`.
+Issue awto-2000#246. Source: `code/app/src/cal_run.c`; capture path `scope_acq_cal_*` in `scope_acq_hw.c`.
 
 - Principle: everything is linear; measure, change once, confirm. No search, no settle-until-agree loop.
 - Setup: AWG output wired to CH1, the DMM input and, optionally, CH2. The run turns both channels on at DC coupling. The AWG plays a DC level as a 12-bit table code; the AWG cal is MCU maths only.
@@ -26,7 +26,7 @@ Issue awto-2000#246. Source: `code/app/src/cal_run.c`; capture path `scope_acq_c
   - An abort before the store leaves the previous record; the screen then shows the stored record. After the store only the verify can still be aborted.
   - Bench path: `ui cal open|run|verify|show|diff|result|abort|back` (UART shell) calls the same handlers as the keys.
 - External reference hook (#334): every reference reading goes through `ref_uv()` in `cal_run.c` (today the built-in DMM); an external DMM/source will supply it there, e.g. firmware sets the level, reports "waiting for reference", host answers `:CALibrate:REFerence <V>`.
-- ADC B (odd ring bytes) is trimmed onto A per channel and range: gain from the +-level spans, offset from the 0 V means of the same captures; stored in the scope record (`b_gain_q15`, `b_add`) and applied per sample in the MCU (`scope_acq.c`, #340). Shell `adcab` shows it, `adcab cap` measures it.
+- ADC B (odd ring bytes) is trimmed onto A per channel and range: gain from the +-level spans, offset from the 0 V means of the same captures; stored in the scope record (`b_gain_q15`, `b_add`) and applied per sample in the MCU (`scope_acq_stream.c`, #340). Shell `adcab` shows it, `adcab cap` measures it.
 - No test signal on a channel after CH1 (raw gain at 500 mV/div outside 0.5..2.0 = the stored q15 range 0x4000..0xFFFF, or the zero unreachable): that channel stays uncalibrated, the run reports `CH2 uncal: no signal`; any other CH2 failure reports `CH2 uncal: failed`. CH1 failing fails the run. Shell `cal blind <1|2|off>` plays 0 V in that channel's stage (bench test of this check).
 - Uncal flags (values run on nominal gain and offset words): `:CALibrate:VALid?` = CH1,CH2,AWG (1 = valid record covers it); `:CAL:SHOW?` lists `CHn UNCAL`; verify text ends `CH2 uncal`; scope screens mark the channel (`U` / `u`), home screen row CH1/CH2 `UNCAL`. Verify PASS/FAIL covers every calibrated channel.
 - Verify limitation (#334): the scope check uses the same AWG model and DMM the cal used, so a common error (DMM gain, AWG model) is invisible. Shown on the cal screen.

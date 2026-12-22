@@ -55,7 +55,7 @@ static void timing(const uint8_t *s, uint16_t n, float base, float amp, float mi
 {
 	/* mid-level crossings with amp / 8 hysteresis (as measure.c): noise and (min, max) pair frames */
 	const float hy = amp / 8.0f;
-	uint16_t nx;
+	uint16_t nx = 0;
 	float r1 = cross(s, n, 0, mid, hy, +1, &nx);
 	float r2 = r1 < 0 ? -1.0f : cross(s, n, (uint16_t)(r1 + 1.0f), mid, hy, +1, &nx);
 	uint16_t after_r1 = (uint16_t)(r1 < 0 ? 0 : r1 + 1.0f);
@@ -93,7 +93,7 @@ static void timing(const uint8_t *s, uint16_t n, float base, float amp, float mi
 	}
 	/* low-to-high threshold edge times, first edge of each direction */
 	float lo = base + 0.1f * amp, hi = base + 0.9f * amp;
-	uint16_t k;
+	uint16_t k = 0;
 	float a = cross(s, n, 0, lo, 0.0f, +1, &k);
 
 	if (a >= 0) {
