@@ -6,24 +6,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <zephyr/shell/shell.h>
+#include "a2k_board/supervisor.h"
 #include "can_mode.h"
+#include "screens/keys.h"
 
 static const char *const s_in[] = { "diff", "ch1", "ch2" };
 static const char *const s_rate[] = { "1M", "500k", "250k", "125k", "auto" };
-
-static int cmd_open(const struct shell *sh, size_t argc, char **argv)
-{
-	int rc = can_open();
-
-	shell_print(sh, "can: open rc %d", rc);
-	return rc;
-}
-
-static int cmd_close(const struct shell *sh, size_t argc, char **argv)
-{
-	can_close();
-	return 0;
-}
 
 static int cmd_status(const struct shell *sh, size_t argc, char **argv)
 {
@@ -70,18 +58,22 @@ static int cmd_play(const struct shell *sh, size_t argc, char **argv)
 	return rc;
 }
 
+static int cmd_page(const struct shell *sh, size_t argc, char **argv)
+{
+	return supervisor_post(MSG_KEYPAD, UI_CAN_PAGE);
+}
+
 static int cmd_stop(const struct shell *sh, size_t argc, char **argv)
 {
 	return can_test_stop();
 }
 
 SHELL_STATIC_SUBCMD_SET_CREATE(sub_can,
-	SHELL_CMD(open, NULL, "load the CAN image", cmd_open),
-	SHELL_CMD(close, NULL, "back to the scope image", cmd_close),
 	SHELL_CMD(status, NULL, "counters", cmd_status),
 	SHELL_CMD_ARG(dump, NULL, "[n] print new frames, candump style", cmd_dump, 1, 1),
 	SHELL_CMD_ARG(play, NULL, "<rate> <rec_mv> <dom_mv> <nbits> <hex>: AWG test source", cmd_play, 6, 0),
 	SHELL_CMD(stop, NULL, "stop the test source", cmd_stop),
+	SHELL_CMD(page, NULL, "frames / health page", cmd_page),
 	SHELL_SUBCMD_SET_END);
 SHELL_CMD_REGISTER(can, &sub_can, "CAN decoder mode", NULL);
 

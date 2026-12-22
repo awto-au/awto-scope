@@ -5,7 +5,9 @@
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
+#include "a2k_board/supervisor.h"
 #include "can_mode.h"
+#include "screens/keys.h"
 #include "remote/scpi_can.h"
 
 static const scpi_choice_def_t s_in[] = { { "DIFF", CAN_IN_DIFF }, { "CH1", CAN_IN_CH1 }, { "CH2", CAN_IN_CH2 }, SCPI_CHOICE_LIST_END };
@@ -19,8 +21,20 @@ static scpi_result_t res(scpi_t *ctx, int rc)
 	return rc ? SCPI_RES_ERR : SCPI_RES_OK;
 }
 
-scpi_result_t scpi_can_open(scpi_t *ctx) { return res(ctx, can_open()); }
-scpi_result_t scpi_can_close(scpi_t *ctx) { can_close(); return SCPI_RES_OK; }
+/* Same entry as Menu > CAN: the UI thread opens the screen, which loads the image (image load + 2 relay pulses + offset settle < 1 s, x3). */
+static scpi_result_t post_wait(scpi_t *ctx, uint8_t key, bool want)
+{
+	int n = 0;
+
+	supervisor_post(MSG_KEYPAD, key);
+	while (can_is_open() != want && n++ < 300) {
+		k_msleep(10);
+	}
+	return res(ctx, can_is_open() == want ? 0 : -EIO);
+}
+
+scpi_result_t scpi_can_open(scpi_t *ctx) { return post_wait(ctx, UI_CAN_OPEN, true); }
+scpi_result_t scpi_can_close(scpi_t *ctx) { return post_wait(ctx, UI_CAN_CLOSE, false); }
 
 /* Result: open, frames, ok, err, fpga_drop, ring_lost, rate index, locked. */
 scpi_result_t scpi_can_stat_q(scpi_t *ctx)
