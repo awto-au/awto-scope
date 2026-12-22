@@ -106,6 +106,19 @@ config AW2_DIAG_MODE
       Build runs the Diamond flow (fpga/hantek/scripts/td_image.py, cached by source hash).
       Exit refreshes the FPGA back to the scope image in config flash.
 
+config AW2_CAN_MODE
+    bool "CAN mode: Menu > CAN loads the CAN framer FPGA image (built from source into MCU flash); awto-2000#391"
+    depends on AW2_FPGA_LOAD && SHELL
+    help
+      Build runs the Diamond flow (fpga/hantek/scripts/can_image.py, cached by source hash).
+      Exit refreshes the FPGA back to the scope image in config flash.
+
+config AW2_CAN_TEST
+    bool "CAN bench test source: the CAN image also carries an AWG that plays an MCU-written CAN frame (shell can play)"
+    depends on AW2_CAN_MODE
+    help
+      Bench builds only: +2.2 KB image and ~1 KB code. The product image has no AWG.
+
 config AW2_FPGA_CFG_WRITE
     bool "MachXO2 config-flash (CFG sector only) programmer shell: fpga cfg erase|wr|crc|done; awto-2000#336"
     depends on AW2_UFM && SPI && SHELL

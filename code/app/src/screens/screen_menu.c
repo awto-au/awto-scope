@@ -12,6 +12,9 @@
 #ifdef CONFIG_AW2_DIAG_MODE
 #include "screens/screen_diag.h"
 #endif
+#ifdef CONFIG_AW2_CAN_MODE
+#include "screens/screen_can.h"
+#endif
 #include "a2k/ui/screen_mgr.h"
 #include "a2k_board/backlight.h"
 #include "a2k_board/persist.h"
@@ -27,6 +30,9 @@ enum { R_BACKLIGHT, R_DIM, R_OFF, R_SOUND, R_BOOT, R_USB, R_LANG, R_CAL,
 #endif
 #ifdef CONFIG_AW2_DIAG_MODE
        R_DIAG,
+#endif
+#ifdef CONFIG_AW2_CAN_MODE
+       R_CAN,
 #endif
        R_INFO, N_ROWS };
 
@@ -47,6 +53,9 @@ static const char *const s_name[N_ROWS] = {
 #endif
 #ifdef CONFIG_AW2_DIAG_MODE
 	"Diag",
+#endif
+#ifdef CONFIG_AW2_CAN_MODE
+	"CAN",
 #endif
 	"System info",
 };
@@ -236,6 +245,12 @@ void screen_menu_key(void *ctx, uint8_t key)
 #ifdef CONFIG_AW2_DIAG_MODE
 		if (s_cur == R_DIAG) {
 			screen_diag_open();
+			return;
+		}
+#endif
+#ifdef CONFIG_AW2_CAN_MODE
+		if (s_cur == R_CAN) {
+			screen_can_open();
 			return;
 		}
 #endif

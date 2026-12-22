@@ -11,6 +11,9 @@
 #ifdef CONFIG_AW2_DIAG_MODE
 #include "screens/screen_diag.h"
 #endif
+#ifdef CONFIG_AW2_CAN_MODE
+#include "screens/screen_can.h"
+#endif
 #include "screens/screen_home.h"
 #include "screens/screen_splash.h"
 #include "screens/screen_waveform.h"
@@ -56,6 +59,12 @@ static bool app_key(uint8_t key)
 #ifdef CONFIG_AW2_DIAG_MODE
 	if (key == UI_DIAG_OPEN) {
 		screen_diag_open();
+		return true;
+	}
+#endif
+#ifdef CONFIG_AW2_CAN_MODE
+	if (key == UI_CAN_OPEN) {
+		screen_can_open();
 		return true;
 	}
 #endif

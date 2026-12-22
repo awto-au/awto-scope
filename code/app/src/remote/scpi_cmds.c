@@ -3,6 +3,7 @@
 #include "remote/scpi_port.h"
 #include "remote/scpi_dmm.h"
 #include "remote/scpi_awg.h"
+#include "remote/scpi_can.h"
 #include "remote/scpi_scope.h"
 #include "remote/scpi_misc.h"
 
@@ -450,6 +451,7 @@ const scpi_command_t scpi_cmds[] = {
 	{ .pattern = "WAVeform:DATA?", .callback = wav_data_q },
 	SCPI_SCOPE_COMMANDS
 	SCPI_MISC_COMMANDS
+	SCPI_CAN_COMMANDS
 #if defined(CONFIG_AW2_DMM)
 	{ .pattern = "DMM:FUNCtion", .callback = scpi_dmm_func },
 	{ .pattern = "DMM:FUNCtion?", .callback = scpi_dmm_func_q },

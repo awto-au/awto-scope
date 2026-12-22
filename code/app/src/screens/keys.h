@@ -40,6 +40,11 @@
 #define UI_DIAG_WAVE   0xCA
 #define UI_DIAG_RATE   0xCB
 
+/* Bench shell / SCPI: same handlers as the CAN screen keys (awto-2000#391). */
+#define UI_CAN_OPEN    0xCC
+#define UI_CAN_CLOSE   0xCD
+#define UI_CAN_PAGE    0xCE
+
 /* Virtual keys for the bench shell `screen <scope|dmm|combined|awg|menu>`: same screen switch as the panel key, no beep. */
 #define UI_SCREEN_SCOPE  0xD0
 #define UI_SCREEN_DMM    0xD1

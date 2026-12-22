@@ -24,6 +24,7 @@ TESTS = {
     "test_awg_wave.c": ["src/dsp/awg_wave.c"],
     "test_hantek.c": ["src/proto/hantek.c"],
     "test_dig_decode.c": ["src/dsp/dig_decode.c"],
+    "test_can_parse.c": ["src/dsp/can_parse.c"],
     "test_ring_reduce.c": ["src/dsp/ring_reduce.c", "src/dsp/dig_decode.c"],
 }
 CFLAGS = ["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-D_DEFAULT_SOURCE"]

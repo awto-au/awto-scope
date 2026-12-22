@@ -320,6 +320,10 @@ extern const uint8_t aw2_fpga_image[];
 INCBIN_IMAGE(aw2_diag_image, AW2_DIAG_IMAGE_FILE);
 extern const uint8_t aw2_diag_image[];
 #endif
+#ifdef AW2_CAN_IMAGE_FILE
+INCBIN_IMAGE(aw2_can_image, AW2_CAN_IMAGE_FILE);
+extern const uint8_t aw2_can_image[];
+#endif
 
 /* Whole Diamond .bit (header included: a stripped stream aborts, awto-2000#257) -> SRAM; caller holds s_lock and parks acquisition. */
 __maybe_unused static int load_image(const struct shell *sh, const uint8_t *img, uint32_t img_len, uint32_t img_crc)
@@ -462,6 +466,52 @@ int fpga_diag_exit(uint32_t *back_us)
 	if (!rc) {
 		afe_resend(NULL);
 		s_diag = false;
+	}
+	UNPARK_ACQ();
+	k_mutex_unlock(&s_lock);
+	if (back_us) {
+		*back_us = us_since(t0);
+	}
+	return rc;
+}
+#endif
+
+#ifdef AW2_CAN_IMAGE_FILE
+static bool s_can;
+
+bool fpga_can_active(void)
+{
+	return s_can;
+}
+
+int fpga_can_enter(uint32_t *load_us)
+{
+	const uint32_t t0 = k_cycle_get_32();
+
+	k_mutex_lock(&s_lock, K_FOREVER);
+	PARK_ACQ();
+	int rc = load_image(NULL, aw2_can_image, AW2_CAN_IMAGE_LEN, AW2_CAN_IMAGE_CRC);
+
+	s_can = rc == 0;
+	UNPARK_ACQ();
+	k_mutex_unlock(&s_lock);
+	if (load_us) {
+		*load_us = us_since(t0);
+	}
+	return rc;
+}
+
+int fpga_can_exit(uint32_t *back_us)
+{
+	const uint32_t t0 = k_cycle_get_32();
+
+	k_mutex_lock(&s_lock, K_FOREVER);
+	PARK_ACQ();
+	int rc = refresh_locked(NULL);
+
+	if (!rc) {
+		afe_resend(NULL);
+		s_can = false;
 	}
 	UNPARK_ACQ();
 	k_mutex_unlock(&s_lock);
