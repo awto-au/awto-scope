@@ -1148,8 +1148,7 @@ static int aw2_roll(struct scope_frame *f, atomic_val_t gen, bool dual, unsigned
 	bool forced;
 
 	scope_cfg_get(&cfg);
-	scope_acq_afe(0, &afe[0]);
-	scope_acq_afe(1, &afe[1]);
+	const int afe_rc = scope_acq_afe(0, &afe[0]) ?: scope_acq_afe(1, &afe[1]);
 	const bool reset = !f->roll_primed || s_roll_tb != f->tb || s_roll_mode != mode ||
 			   (mode != 1 && s_roll_mv[0] != afe[0].mv_per_div) || (mode != 0 && s_roll_mv[1] != afe[1].mv_per_div) ||
 			   k_uptime_get() - s_roll_last > 4 * pt_ms + 2 * (int64_t)WAIT_POLL_MS;   /* stopped for a while: the gap isn't history */
@@ -1162,7 +1161,7 @@ static int aw2_roll(struct scope_frame *f, atomic_val_t gen, bool dual, unsigned
 	}
 	const int64_t t0 = k_uptime_get();
 	const uint32_t c0 = k_cycle_get_32();
-	int rc = fast_route(dual ? -1 : (int)ch);
+	int rc = afe_rc ?: fast_route(dual ? -1 : (int)ch);
 
 	rc = rc ?: capture(&trig, gen, &wp, &forced);
 	const uint32_t c1 = k_cycle_get_32();
