@@ -28,9 +28,10 @@ K_MUTEX_DEFINE(cm_io);
 static K_MUTEX_DEFINE(s_rlock);
 static struct k_thread s_thread;
 static volatile bool s_quit;   /* the worker leaves its loop (can_close) */
-/* Worker exit after close, 1.25 x worst: bench/results/waits_bench/20261223-020705.json. Expiry: arena_end logs the
- * limit and elapsed time, the next take joins it again. */
-#define EXIT_WAIT_US 305
+static K_SEM_DEFINE(s_wake, 0, 1);   /* can_close wakes the worker out of its poll sleep */
+/* Worker exit after close: woken by can_close (no dependence on POLL_MS), 1.25 x worst, bench/results/waits_bench/20261223-023331.json.
+ * Expiry: arena_end logs the limit and elapsed time, the next take joins it again. */
+#define EXIT_WAIT_US 302
 
 struct can_mem *cm_mem;   /* the arena block while open */
 BUILD_ASSERT(sizeof(struct can_mem) <= ARENA_SIZE, "CAN mode memory exceeds the shared arena");
@@ -212,7 +213,7 @@ static void worker(void *a, void *b, void *c)
 {
 	ARG_UNUSED(a); ARG_UNUSED(b); ARG_UNUSED(c);
 	while (!s_quit) {
-		k_msleep(POLL_MS);
+		(void)k_sem_take(&s_wake, K_MSEC(POLL_MS));   /* the poll period; a give ends it early */
 		if (cm_open && k_mutex_lock(&cm_io, K_NO_WAIT) == 0) {
 			cm_poll_once();
 			k_mutex_unlock(&cm_io);
@@ -356,6 +357,7 @@ int can_open(void)
 	cm_open = rc == 0;
 	if (rc == 0) {
 		s_quit = false;
+		k_sem_reset(&s_wake);
 		k_mutex_lock(&s_rlock, K_FOREVER);
 		cm_mem = mem;
 		k_mutex_unlock(&s_rlock);
@@ -392,6 +394,7 @@ void can_close(void)
 	}
 	k_mutex_unlock(&cm_io);
 	s_quit = true;
+	k_sem_give(&s_wake);
 	k_mutex_lock(&s_rlock, K_FOREVER);
 	cm_mem = NULL;   /* the ring and snapshot go with the block */
 	k_mutex_unlock(&s_rlock);
