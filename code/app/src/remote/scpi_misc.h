@@ -28,6 +28,7 @@ scpi_result_t scpi_cal_diff_q(scpi_t *ctx);
 scpi_result_t scpi_save_wave(scpi_t *ctx);
 scpi_result_t scpi_load_wave(scpi_t *ctx);
 scpi_result_t scpi_sys_back(scpi_t *ctx);
+scpi_result_t scpi_sys_build_q(scpi_t *ctx);
 scpi_result_t scpi_sys_back_q(scpi_t *ctx);
 scpi_result_t scpi_sys_back_tim(scpi_t *ctx);
 scpi_result_t scpi_sys_back_tim_q(scpi_t *ctx);

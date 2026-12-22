@@ -64,14 +64,16 @@ target_sources_ifdef(CONFIG_AW2_KEY_TEST app PRIVATE src/screens/screen_boot.c s
 target_sources_ifdef(CONFIG_AW2_FONT_565 app PRIVATE src/screens/screen_fonts.c src/fonts/aw_rfont.c
     src/fonts/aw_fonts_gen.c src/fonts/aw_u28_565.c src/fonts/aw_b16_565.c)
 
-# Firmware id shown in System info: short commit + build date
-execute_process(COMMAND git -C ${CMAKE_CURRENT_SOURCE_DIR} describe --always --dirty
-    OUTPUT_VARIABLE AW2_GIT OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
-string(TIMESTAMP AW2_BUILD_DATE "%Y-%m-%d" UTC)
-if(NOT AW2_GIT)
-  set(AW2_GIT "nogit")
-endif()
-target_compile_definitions(app PRIVATE AW2_FW_STR="${AW2_GIT} ${AW2_BUILD_DATE}" AW2_FW_VER="${AW2_GIT}")
+# Firmware id: aw2_version.h is rewritten on every build (not at configure), so *IDN? follows commits.
+set(AW2_VERSION_H ${CMAKE_CURRENT_BINARY_DIR}/aw2_version.h)
+add_custom_target(aw2_version ALL
+    COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_CURRENT_SOURCE_DIR} -DOUT=${AW2_VERSION_H}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/gen_version.cmake
+    BYPRODUCTS ${AW2_VERSION_H}
+    COMMENT "aw2_version.h")
+add_dependencies(app aw2_version)
+target_include_directories(app PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+target_sources(app PRIVATE src/fw_version.c)
 
 # SCPI parser, vendored (third_party/scpi-parser/README.md). USE_FULL_ERROR_LIST: SYST:ERR? text.
 set(SCPI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/scpi-parser/libscpi)

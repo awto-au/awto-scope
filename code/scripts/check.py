@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """One-command build checks for the aw2 firmware: sanitizers, warnings, static analysis, gateware.
 
-- Stages (skip with --skip, or run only with --only): host, tidy, cppcheck, fw, size, zcheck, gateware.
+- Stages (skip with --skip, or run only with --only): host, health, tidy, cppcheck, fw, size, zcheck, gateware.
 - size: MCUboot sysbuild of the product config; fails (never baselined) when the signed app exceeds slot0; prints size, limit, margin every run.
 - Findings are keyed without line numbers and diffed against code/scripts/check_baseline.json;
   exit 1 only on NEW findings. --update-baseline rewrites the baseline from this run.
@@ -48,11 +48,11 @@ SELF_PID = REPO / "tmp" / "check.pid"
 BASELINE = CODE / "scripts" / "check_baseline.json"
 ZEPHYR_WS = Path(os.environ.get("AWTO_ZEPHYR", "/mnt/2tb/git/awto-zephyr"))
 OURS = ("code/app/", "code/a2k_board/", "code/lib/")
-STAGES = ["host", "fw", "size", "zcheck", "tidy", "cppcheck", "gateware"]
+STAGES = ["host", "health", "fw", "size", "zcheck", "tidy", "cppcheck", "gateware"]
 
 STALL_S = 60   # no output line for this long = hung (shared dev box rule)
 # Overall limits: 3x measured cold worst case on a loaded host (load ~8), per stage.
-LIMIT_S = {"host": 60, "tidy": 900, "cppcheck": 300, "fw": 300, "size": 600, "zcheck": 300, "gateware": 120}
+LIMIT_S = {"host": 60, "health": 30, "tidy": 900, "cppcheck": 300, "fw": 300, "size": 600, "zcheck": 300, "gateware": 120}
 
 WARN_RE = re.compile(r"^(?P<file>/?[^\s:]+):(?P<line>\d+):(?:\d+:)? (?P<sev>warning|error): (?P<msg>.*)$")
 _log = None
@@ -187,6 +187,15 @@ def stage_host(F: Findings):
                     "-Wshadow", "-Wconversion", *inc, src]
             rc, lines = run(argv, f"host warn {cc} {Path(src).name}", LIMIT_S["host"])
             F.parse("host-warn", lines)
+
+
+def stage_health(F: Findings):
+    """Structure gate: repo_health.py --check; findings beyond its own baseline are hard failures (never baselined here)."""
+    rc, lines = run([sys.executable, str(CODE / "scripts" / "repo_health.py"), "--check", "--top", "0"],
+                    "repo_health", LIMIT_S["health"])
+    out(f"[health] {lines[-1] if lines else 'no output'}")
+    if rc != 0:
+        GATE_FAILS.append(f"repo_health: {lines[-1] if lines else 'rc=' + str(rc)}")
 
 
 def signing_args():

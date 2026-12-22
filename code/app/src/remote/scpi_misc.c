@@ -17,6 +17,7 @@
 #include "a2k_board/backlight.h"
 #include "a2k_board/power.h"
 #include "a2k_board/unit_id.h"
+#include "fw_version.h"
 #include "scope_acq.h"
 #include "cal_run.h"
 #include "scope_cfg.h"
@@ -31,9 +32,6 @@
 #define SCPI_ERROR_HARDWARE_ERROR (-240)
 #endif
 
-#ifndef AW2_FW_STR
-#define AW2_FW_STR "unknown"
-#endif
 
 static scpi_result_t range_err(scpi_t *ctx)
 {
@@ -464,9 +462,21 @@ scpi_result_t scpi_sys_info_q(scpi_t *ctx)
 	}
 
 	SCPI_ResultText(ctx, unit_id_model());
-	SCPI_ResultText(ctx, "aw2 " AW2_FW_STR);
+	SCPI_ResultText(ctx, fw_ver_str);
 	SCPI_ResultText(ctx, "n/a");
 	SCPI_ResultText(ctx, fpga);
+	return SCPI_RES_OK;
+}
+
+/* :SYSTem:BUILD? "<git describe>","<date>","<slot0 SHA-256 prefix>": identity of the running image */
+scpi_result_t scpi_sys_build_q(scpi_t *ctx)
+{
+	char id[20];
+
+	fw_image_id(id, sizeof(id));
+	SCPI_ResultText(ctx, fw_ver_git);
+	SCPI_ResultText(ctx, fw_ver_date);
+	SCPI_ResultText(ctx, id);
 	return SCPI_RES_OK;
 }
 

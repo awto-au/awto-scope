@@ -421,6 +421,7 @@ const scpi_command_t scpi_cmds[] = {
 	{ .pattern = "SYSTem:ERRor[:NEXT]?", .callback = SCPI_SystemErrorNextQ },
 	{ .pattern = "SYSTem:ERRor:COUNt?", .callback = SCPI_SystemErrorCountQ },
 	{ .pattern = "SYSTem:VERSion?", .callback = SCPI_SystemVersionQ },
+	{ .pattern = "SYSTem:BUILD?", .callback = scpi_sys_build_q },
 #if defined(CONFIG_AW2_STOCK_DFU) || defined(CONFIG_AW2_BOOT_RECOVERY)
 	{ .pattern = "SYSTem:DFU", .callback = syst_dfu },
 #endif

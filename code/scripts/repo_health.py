@@ -4,6 +4,8 @@
 - `repo_health.py`            report all findings, exit 0.
 - `repo_health.py --check`    exit 1 on findings not covered by the baseline (new, or grown past baseline).
 - `repo_health.py --update-baseline`  rewrite code/scripts/repo_health_baseline.json from current findings.
+- Every entry added to the baseline gets a one-line reason in repo_health_reasons.json.
+- check.py runs `--check` as its `health` stage (hard failure).
 - Log: tmp/logs/repo_health.log.
 """
 import argparse

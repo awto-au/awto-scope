@@ -9,6 +9,7 @@
 #include "a2k_board/dmm.h"
 #include "a2k_board/fpga.h"
 #include "a2k_board/unit_id.h"
+#include "fw_version.h"
 #include "screens/dmm_text.h"
 #include <errno.h>
 #include <stdio.h>
@@ -26,9 +27,6 @@ enum { R_MODEL, R_SN, R_UID, R_FW, R_FPGA, R_DMM, R_CH, R_AWG, R_PWR, R_MCU, N_R
 static const char *const s_row_name[N_ROWS] = {
 	"Model", "Serial", "MCU UID", "Firmware", "FPGA", "DMM", "CH1/CH2", "AWG", "Battery", "MCU",
 };
-#ifndef AW2_FW_STR
-#define AW2_FW_STR "unknown"
-#endif
 #define VAL_LEN 40
 static char (*s_val)[VAL_LEN];   /* heap-allocated while the screen is open */
 static lv_obj_t *s_scr, *s_vlbl[N_ROWS];
@@ -239,7 +237,7 @@ static void fill_values(void)
 		snprintf(s_val[R_PWR], VAL_LEN, "--  %s", usb);
 	}
 	snprintf(s_val[R_FPGA], VAL_LEN, "%s", fpga_status()->ok ? "aw2_gateware" : "no aw2_gateware");
-	snprintf(s_val[R_FW], VAL_LEN, "aw2 %s", AW2_FW_STR);
+	snprintf(s_val[R_FW], VAL_LEN, "%s", fw_ver_str);
 	uint32_t s = k_uptime_seconds();
 
 	if (brc == 0) {

@@ -32,10 +32,10 @@ Full code-traced spec: awto-au/awto-2000#240. Driver: `code/a2k_board/src/dmm.c`
 
 | STM32 pin | Role |
 |---|---|
-| PE0 | 595 serial data, MSB first |
+| PE0 | DMM_SR_DATA: 595 serial data, MSB first |
 | PC4 | 595 clock, idles high, data on rising edge |
-| PE6 | SR1 latch (high pulse) |
-| PB0 | SR2 latch (high pulse) |
+| PE6 | DMM_U9_RCLK: SR1 latch (high pulse) |
+| PB0 | DMM_U600_RCLK: SR2 latch (high pulse), selects DCV/ACV/OHM/CAP via MEA lines |
 | PB15 | TIM1 CH3N ~110.6 kHz, 54 % high, started at first DMM entry (code-proven). "Powers the isolated DMM side" is a guess, not benched ([gpio-pinout.md](gpio-pinout.md)) |
 
 - Pace: 100 µs per clock phase, 200 µs latch; at 1 µs no frames arrive (optocouplers).

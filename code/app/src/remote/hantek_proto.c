@@ -14,16 +14,14 @@
 #include "a2k_board/fpga.h"
 #include "a2k_board/unit_id.h"
 #include "a2k_board/usb_scope.h"
+#include "fw_version.h"
 #include "scope_acq.h"
 #include "scope_autoset.h"
 #include "scope_cfg.h"
 
 LOG_MODULE_REGISTER(hantek, LOG_LEVEL_INF);
 
-#ifndef AW2_FW_VER
-#define AW2_FW_VER "unknown"
-#endif
-#define FW_VERSION  "aw2-" AW2_FW_VER   /* VERSION_LEN bytes on the wire: a longer build id is cut */
+#define FW_VERSION  fw_ver_idn   /* VERSION_LEN bytes on the wire: a longer build id is cut */
 #define SERIAL_LEN  35        /* stock sends 0x27 = 4 + 32 + 3 */
 #define VERSION_LEN 20
 #define WAVE_MAX    6144u     /* stock capture buffer; a longer window overruns it there */

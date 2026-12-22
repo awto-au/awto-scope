@@ -94,6 +94,7 @@ The aw2 firmware speaks SCPI text. The commands are IEEE 488.2 common commands p
 | `:SYSTem:BEEPer ON\|OFF` `[?]` | Key sound. |
 | `:SYSTem:SERial "<text>"` | Store the Hantek serial as a UFM log record (appends one record, no erase); 3..31 printable chars, no spaces, must contain `-`. Errors: -104 data type (not a string), -240 rejected or write failed. Kept across `persist_compact`. |
 | `:SYSTem:SERial?` | The serial `*IDN?` reports (the UID hex when none is stored). |
+| `:SYSTem:BUILD?` | `"<git describe --dirty>","<build date>","<slot0 SHA-256 prefix>"`: identity of the running image. Regenerated every build; the hash is the MCUboot image hash (`none` if the slot has no image header). Shell: `fwver`. `*IDN?` version field is `aw2-<git describe --dirty>`. |
 | `:SYSTem:INFO?` | `"<model>","aw2 <git> <date>","n/a","<FPGA>"`; no PCB revision is readable. FPGA is read back live: `AW2G v<image version>`, or `none` when no gateware answers. |
 | `:SYSTem:UID?` | MCU 96-bit UID, 24 hex digits (stock bank 3 read 1). |
 | `:SYSTem:USBMode SCPI\|HANTek` / `?` | USB personality (2FE3:0100 SCPI + shell, or 0483:2D42 Hantek); saved, applied by a cold reboot 100 ms after the reply. |

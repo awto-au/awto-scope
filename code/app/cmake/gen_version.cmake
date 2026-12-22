@@ -1,0 +1,15 @@
+# Run on every build (CMakeLists.txt target aw2_version): write aw2_version.h, replace it only when the text changed.
+execute_process(COMMAND git -C ${SRC} describe --always --dirty
+    OUTPUT_VARIABLE GIT OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+if(NOT GIT)
+  set(GIT "nogit")
+endif()
+string(TIMESTAMP DATE "%Y-%m-%d" UTC)
+set(TEXT "#define AW2_GIT \"${GIT}\"\n#define AW2_BUILD_DATE \"${DATE}\"\n")
+set(OLD "")
+if(EXISTS ${OUT})
+  file(READ ${OUT} OLD)
+endif()
+if(NOT OLD STREQUAL TEXT)
+  file(WRITE ${OUT} "${TEXT}")
+endif()

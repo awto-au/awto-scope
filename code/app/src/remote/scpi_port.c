@@ -1,6 +1,7 @@
 /* SCPI transports: USB CDC ACM (cdc_acm_uart0) and the `scpi` shell command. */
 #include "remote/scpi_port.h"
 #include "a2k_board/unit_id.h"
+#include "fw_version.h"
 #include "a2k_board/usb_cdc_stats.h"
 #include "a2k_board/console_usb.h"
 #include "a2k_board/usbd_dev.h"
@@ -28,10 +29,7 @@ size_t a2k_scpi_real_to_str(float v, char *s, size_t n)
 }
 
 #define IDN_MAKER   "awto"
-#ifndef AW2_FW_VER
-#define AW2_FW_VER "unknown"
-#endif
-#define IDN_VERSION "aw2-" AW2_FW_VER
+#define IDN_VERSION fw_ver_idn
 
 static size_t port_write(scpi_t *ctx, const char *data, size_t len)
 {
