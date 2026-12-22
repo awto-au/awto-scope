@@ -13,7 +13,7 @@
 #define PERSIST_VER_SCOPE  3
 #define PERSIST_VER_AWG    2
 #define PERSIST_VER_DMM    1
-#define PERSIST_VER_SET    3
+#define PERSIST_VER_SET    4
 
 #define PERSIST_STEPS   10   /* V/div steps per channel, as the stock cal */
 #define PERSIST_DMM_FN  11   /* DMM_FN_COUNT, asserted in persist.c */
@@ -71,9 +71,11 @@ struct persist_scope_settings {
 	uint8_t trig_mode;       /* caller-defined (auto / normal / single) */
 	uint8_t trig_src;        /* caller-defined */
 	int16_t hpos;            /* caller-defined horizontal position */
-	uint8_t ch_flags[2];     /* bit0 on, bit1 invert */
+	uint8_t ch_flags[2];     /* bit0 on, bit1 invert; ch 0 bit2: digital mode */
 	uint8_t ch_probe[2];     /* enum scope_probe */
 	int16_t ch_vpos[2];      /* codes */
+	uint8_t dig_family;      /* enum scope_dig_family */
+	int16_t dig_lo_mv, dig_hi_mv;   /* Custom digital thresholds */
 } __packed;
 
 /* mv_per_div == 0: channel not set. */

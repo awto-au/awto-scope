@@ -5,6 +5,8 @@
 #include "remote/scpi_scope.h"
 
 #include <errno.h>
+#include <math.h>
+#include <strings.h>
 #include <stdio.h>
 #include <string.h>
 #include <zephyr/kernel.h>
@@ -144,6 +146,97 @@ scpi_result_t scpi_acq_mdepth_q(scpi_t *ctx)
 	SCPI_ResultUInt32(ctx, FPGA_CAPTURE_DEPTH);
 	return SCPI_RES_OK;
 }
+
+/* :ACQuire:DIGital ON|OFF: acquire as 2-level run-length words (needs an FPGA image with digital mode). */
+scpi_result_t scpi_acq_digital(scpi_t *ctx)
+{
+	scpi_bool_t b;
+
+	if (!SCPI_ParamBool(ctx, &b, TRUE)) {
+		return SCPI_RES_ERR;
+	}
+	if (b && !fpga_has_digital()) {
+		SCPI_ErrorPush(ctx, SCPI_ERROR_SETTINGS_CONFLICT);
+		return SCPI_RES_ERR;
+	}
+	scope_set_digital(b);
+	return SCPI_RES_OK;
+}
+
+scpi_result_t scpi_acq_digital_q(scpi_t *ctx)
+{
+	SCPI_ResultBool(ctx, fpga_digital_wanted());
+	return SCPI_RES_OK;
+}
+
+/* :ACQuire:DIGital:FAMily V1P8|V3P3|V5|V12|CUSTom: threshold preset (also sets both V/div); CUSTom keeps the last thresholds. */
+scpi_result_t scpi_acq_dig_family(scpi_t *ctx)
+{
+	static const struct { const char *n; unsigned int fam; } t[] = {
+		{ "V1P8", SCOPE_DIG_1V8 }, { "V3P3", SCOPE_DIG_3V3 }, { "V5", SCOPE_DIG_5V }, { "V12", SCOPE_DIG_12V }, { "CUSTOM", SCOPE_DIG_CUSTOM },
+	};
+	const char *s;
+	size_t len;
+
+	if (!SCPI_ParamCharacters(ctx, &s, &len, TRUE)) {
+		return SCPI_RES_ERR;
+	}
+	for (size_t i = 0; i < ARRAY_SIZE(t); i++) {
+		if (strlen(t[i].n) == len && !strncasecmp(s, t[i].n, len)) {
+			scope_set_dig_family(t[i].fam);
+			return SCPI_RES_OK;
+		}
+	}
+	SCPI_ErrorPush(ctx, SCPI_ERROR_ILLEGAL_PARAMETER_VALUE);
+	return SCPI_RES_ERR;
+}
+
+scpi_result_t scpi_acq_dig_family_q(scpi_t *ctx)
+{
+	static const char *const nm[] = { "V1P8", "V3P3", "V5", "V12", "CUSTOM" };
+	struct scope_cfg c;
+
+	scope_cfg_get(&c);
+	SCPI_ResultMnemonic(ctx, nm[MIN(c.dig_family, SCOPE_DIG_CUSTOM)]);
+	return SCPI_RES_OK;
+}
+
+/* :ACQuire:DIGital:THReshold:LOW|HIGH <V>: sets Custom, the other threshold from the current setting. Low must stay below high. */
+static scpi_result_t dig_threshold(scpi_t *ctx, bool high)
+{
+	float v;
+	struct scope_cfg c;
+	int lo, hi;
+
+	if (!SCPI_ParamFloat(ctx, &v, TRUE)) {
+		return SCPI_RES_ERR;
+	}
+	scope_cfg_get(&c);
+	scope_dig_mv(&c, &lo, &hi);
+	*(high ? &hi : &lo) = (int)lroundf(v * 1000.0f);
+	if (lo >= hi) {
+		SCPI_ErrorPush(ctx, SCPI_ERROR_SETTINGS_CONFLICT);
+		return SCPI_RES_ERR;
+	}
+	scope_set_dig_custom(lo, hi);
+	return SCPI_RES_OK;
+}
+
+static scpi_result_t dig_threshold_q(scpi_t *ctx, bool high)
+{
+	struct scope_cfg c;
+	int lo, hi;
+
+	scope_cfg_get(&c);
+	scope_dig_mv(&c, &lo, &hi);
+	SCPI_ResultFloat(ctx, (float)(high ? hi : lo) / 1000.0f);
+	return SCPI_RES_OK;
+}
+
+scpi_result_t scpi_acq_dig_low(scpi_t *ctx) { return dig_threshold(ctx, false); }
+scpi_result_t scpi_acq_dig_low_q(scpi_t *ctx) { return dig_threshold_q(ctx, false); }
+scpi_result_t scpi_acq_dig_high(scpi_t *ctx) { return dig_threshold(ctx, true); }
+scpi_result_t scpi_acq_dig_high_q(scpi_t *ctx) { return dig_threshold_q(ctx, true); }
 
 /* ── :AUTomotive:PRESet <id> (ids as `auto list`) ────────────────────── */
 

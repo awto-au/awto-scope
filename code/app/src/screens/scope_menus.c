@@ -96,6 +96,10 @@ static bool arrow_ch(uint8_t key)
 static void v_disp(char *b, size_t n) { snprintf(b, n, "%s", cfg().disp == SCOPE_DISP_XY ? "X-Y" : "Y-T"); }
 static void a_disp(void) { scope_set_disp(cfg().disp == SCOPE_DISP_XY ? SCOPE_DISP_YT : SCOPE_DISP_XY); }
 static void a_hpos0(void) { scope_set_hpos(0); }
+static void v_dig(char *b, size_t n) { snprintf(b, n, "%s", cfg().digital ? "On" : "Off"); }
+static void v_fam(char *b, size_t n) { snprintf(b, n, "%s", scope_dig_family_name(cfg().dig_family)); }
+static void a_fam(void) { scope_set_dig_family((cfg().dig_family + 1) % SCOPE_DIG_COUNT); }
+static void a_dig(void) { scope_set_digital(!cfg().digital && fpga_has_digital()); }
 static void v_tbpos(char *b, size_t n)
 {
 	char t[12];
@@ -340,8 +344,8 @@ static const struct page pages[P_COUNT] = {
 		       { "More", v_chn, a_ch_b } }, arrow_ch },
 	[P_CH_B] = { { { "Channel", v_on, a_on }, { "Invert", v_inv, a_inv }, { "Select", v_chn, a_chn },
 		       { "Back", NULL, a_ch_a } }, arrow_ch },
-	[P_TIME] = { { { "Mode", v_disp, a_disp }, { "Pos 0", v_tbpos, a_hpos0 }, { NULL, NULL, NULL },
-		       { NULL, NULL, NULL } }, arrow_time },
+	[P_TIME] = { { { "Mode", v_disp, a_disp }, { "Pos 0", v_tbpos, a_hpos0 }, { "Digital", v_dig, a_dig },
+		       { "Logic", v_fam, a_fam } }, arrow_time },
 	[P_TRIG_A] = { { { "Source", v_src, a_src }, { "Slope", v_slope, a_slope }, { "Sweep", v_sweep, a_sweep },
 			 { "More", v_run, a_trig_b } }, arrow_trig },
 	[P_TRIG_B] = { { { "Force", NULL, a_force }, { "Level 50%", NULL, a_50 }, { NULL, NULL, NULL },
@@ -533,7 +537,7 @@ static int cmd_menu(const struct shell *sh, size_t argc, char **argv)
 {
 	static const struct { const char *n; void (*act)(void); void (*val)(char *, size_t); } t[] = {
 		{ "s1", a_s1, v_s1 }, { "l1", a_l1, v_l1 }, { "s2", a_s2, v_s2 }, { "l2", a_l2, v_l2 },
-		{ "wsave", a_wsave, v_wsave }, { "wload", a_wload, v_wload },
+		{ "wsave", a_wsave, v_wsave }, { "wload", a_wload, v_wload }, { "dig", a_dig, v_dig }, { "fam", a_fam, v_fam },
 	};
 
 	for (size_t i = 0; argc > 1 && i < ARRAY_SIZE(t); i++) {
@@ -546,8 +550,8 @@ static int cmd_menu(const struct shell *sh, size_t argc, char **argv)
 			return 0;
 		}
 	}
-	shell_error(sh, "menu s1|l1|s2|l2|wsave|wload");
+	shell_error(sh, "menu s1|l1|s2|l2|wsave|wload|dig");
 	return -EINVAL;
 }
-SHELL_CMD_ARG_REGISTER(menu, NULL, "menu <s1|l1|s2|l2|wsave|wload>: Save/Recall softkey action, prints the cell text", cmd_menu, 2, 0);
+SHELL_CMD_ARG_REGISTER(menu, NULL, "menu <s1|l1|s2|l2|wsave|wload|dig|fam>: softkey action (Save/Recall, Time > Digital), prints the cell text", cmd_menu, 2, 0);
 #endif

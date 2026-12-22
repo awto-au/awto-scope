@@ -8,6 +8,14 @@ scpi_result_t scpi_sav(scpi_t *ctx);
 scpi_result_t scpi_rcl(scpi_t *ctx);
 scpi_result_t scpi_acq_mdepth(scpi_t *ctx);
 scpi_result_t scpi_acq_mdepth_q(scpi_t *ctx);
+scpi_result_t scpi_acq_digital(scpi_t *ctx);
+scpi_result_t scpi_acq_digital_q(scpi_t *ctx);
+scpi_result_t scpi_acq_dig_family(scpi_t *ctx);
+scpi_result_t scpi_acq_dig_family_q(scpi_t *ctx);
+scpi_result_t scpi_acq_dig_low(scpi_t *ctx);
+scpi_result_t scpi_acq_dig_low_q(scpi_t *ctx);
+scpi_result_t scpi_acq_dig_high(scpi_t *ctx);
+scpi_result_t scpi_acq_dig_high_q(scpi_t *ctx);
 scpi_result_t scpi_auto_preset(scpi_t *ctx);
 scpi_result_t scpi_cal_start(scpi_t *ctx);
 scpi_result_t scpi_cal_status_q(scpi_t *ctx);
@@ -59,6 +67,14 @@ scpi_result_t scpi_curs_ixdel_q(scpi_t *ctx);
 	{ .pattern = "*RCL", .callback = scpi_rcl }, \
 	{ .pattern = "ACQuire:MDEPth", .callback = scpi_acq_mdepth }, \
 	{ .pattern = "ACQuire:MDEPth?", .callback = scpi_acq_mdepth_q }, \
+	{ .pattern = "ACQuire:DIGital", .callback = scpi_acq_digital }, \
+	{ .pattern = "ACQuire:DIGital?", .callback = scpi_acq_digital_q }, \
+	{ .pattern = "ACQuire:DIGital:FAMily", .callback = scpi_acq_dig_family }, \
+	{ .pattern = "ACQuire:DIGital:FAMily?", .callback = scpi_acq_dig_family_q }, \
+	{ .pattern = "ACQuire:DIGital:THReshold:LOW", .callback = scpi_acq_dig_low }, \
+	{ .pattern = "ACQuire:DIGital:THReshold:LOW?", .callback = scpi_acq_dig_low_q }, \
+	{ .pattern = "ACQuire:DIGital:THReshold:HIGH", .callback = scpi_acq_dig_high }, \
+	{ .pattern = "ACQuire:DIGital:THReshold:HIGH?", .callback = scpi_acq_dig_high_q }, \
 	{ .pattern = "AUTomotive:PRESet", .callback = scpi_auto_preset }, \
 	{ .pattern = "CALibrate:STARt", .callback = scpi_cal_start }, \
 	{ .pattern = "CALibrate:STATus?", .callback = scpi_cal_status_q }, \

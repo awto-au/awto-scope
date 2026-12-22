@@ -66,6 +66,7 @@ static lv_obj_t *s_tb;
 static lv_obj_t *s_ch[SCOPE_CHANNELS], *s_chtag[SCOPE_CHANNELS];
 static lv_obj_t *s_zero[SCOPE_CHANNELS];
 static lv_obj_t *s_status;
+static lv_obj_t *s_digtag;   /* DIG: the trace is 2-level run-length data, not analog */
 static lv_obj_t *s_slot[SCOPE_MEAS_SLOTS], *s_slottag[SCOPE_MEAS_SLOTS];
 static lv_obj_t *s_meter_val;
 static struct meter_stream s_meter;
@@ -342,6 +343,19 @@ static void update_trig_ui(const struct scope_cfg *c)
     uint8_t level, edge;
     char v[12], buf[24];
 
+    if (c->digital) {   /* the digital edge uses the logic thresholds, not the analog trigger level */
+        int lo, hi;
+        char vl[12], vh[12];
+
+        scope_dig_mv(c, &lo, &hi);
+        a2k_fmt_si(vl, sizeof(vl), (float)lo / 1000.0f, "V");
+        a2k_fmt_si(vh, sizeof(vh), (float)hi / 1000.0f, "V");
+        snprintf(buf, sizeof(buf), "L%s H%s", vl, vh);
+        set_text(s_tinfo, buf);
+        lv_obj_set_hidden(s_trig, true);
+        return;
+    }
+    lv_obj_set_hidden(s_trig, false);
     scope_acq_get_trigger(&level, &edge);
     unsigned int src = scope_acq_trig_src();
     uint16_t gain = src ? s_frame->gain2 : s_frame->gain;   /* sample codes are gain-corrected */
@@ -368,6 +382,7 @@ static void update_scale_ui(const struct scope_cfg *c)
         snprintf(buf, sizeof(buf), "%s%s", t, scope_acq_get_timebase() >= A2K_TB_ROLL_FIRST ? " R" : "");
         set_text(s_tb, buf);
     }
+    lv_obj_set_hidden(s_digtag, !c->digital);
     for (unsigned int ch = 0; ch < SCOPE_CHANNELS; ch++) {
         const struct scope_ch_cfg *h = &c->ch[ch];
 
@@ -503,6 +518,8 @@ void screen_waveform_enter(void *ctx)
 
     /* ── graticule ─────────────────────────────────────────────────────*/
     make_graticule(s_scr);
+    s_digtag = make_tag(s_scr, "DIG", lv_color_make(0xFF, 0xA0, 0x00), GRAT_X + 4, GRAT_Y + 4);
+    lv_obj_set_hidden(s_digtag, true);
 
     /* ── measurement bar ───────────────────────────────────────────────*/
     int meas_y = BAR_H + SEP_H + GRAT_H + SEP_H;

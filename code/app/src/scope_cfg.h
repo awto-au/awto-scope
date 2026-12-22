@@ -16,6 +16,8 @@
 enum scope_coupling { SCOPE_CPL_AC, SCOPE_CPL_DC, SCOPE_CPL_GND, SCOPE_CPL_COUNT };
 enum scope_sweep { SCOPE_SWEEP_AUTO, SCOPE_SWEEP_NORMAL, SCOPE_SWEEP_SINGLE, SCOPE_SWEEP_COUNT };
 enum scope_disp { SCOPE_DISP_YT, SCOPE_DISP_XY };
+/* Digital-mode thresholds: logic family presets (low / high input volts), CUSTOM = dig_lo_mv / dig_hi_mv. */
+enum scope_dig_family { SCOPE_DIG_1V8, SCOPE_DIG_3V3, SCOPE_DIG_5V, SCOPE_DIG_12V, SCOPE_DIG_CUSTOM, SCOPE_DIG_COUNT };
 enum scope_probe { SCOPE_PROBE_1X, SCOPE_PROBE_10X, SCOPE_PROBE_100X, SCOPE_PROBE_1000X, SCOPE_PROBE_COUNT };
 
 struct scope_ch_cfg {
@@ -33,6 +35,9 @@ struct scope_cfg {
 	uint8_t trig_src;     /* 0 CH1, 1 CH2 */
 	uint8_t sweep;        /* enum scope_sweep */
 	uint8_t disp;         /* enum scope_disp */
+	uint8_t dig_family;   /* enum scope_dig_family */
+	int16_t dig_lo_mv, dig_hi_mv;   /* CUSTOM thresholds, volts at the input in mV */
+	bool    digital;      /* acquire as 2-level run-length words (fpga_digital_wanted); the getter reads the live flag */
 	int16_t hpos;         /* trigger point delay, 1/SCOPE_HPOS_UNIT div, + = trigger moves left */
 };
 
@@ -73,6 +78,13 @@ void scope_set_trig_src(unsigned int ch);
 void scope_set_sweep(unsigned int sweep);
 void scope_set_disp(unsigned int disp);
 void scope_set_hpos(int hpos);
+void scope_set_digital(bool on);
+/* Digital thresholds of the setting (low, high mV). */
+void scope_dig_mv(const struct scope_cfg *c, int *lo_mv, int *hi_mv);
+const char *scope_dig_family_name(unsigned int fam);
+/* A family also sets both channels' V/div so the family's supply level fits the +-4 div window. */
+void scope_set_dig_family(unsigned int fam);
+void scope_set_dig_custom(int lo_mv, int hi_mv);
 
 /* Whole setup in one go: this module plus scope_acq trigger level / edge / timebase. */
 void scope_setup_get(struct scope_setup *out);
