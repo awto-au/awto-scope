@@ -137,8 +137,8 @@ int              fpga_awg_set(uint32_t hz, bool pin60, unsigned int p61);
 /* Offset PWM word for channel 0/1 (EFB image): pad high fraction = 1 - word / 65536. Channel 1 also
  * enables its output pad. */
 int              fpga_offset_set(unsigned int ch, uint16_t word);
-/* Offset PWM word step: measured at 1 V/div, 97 code step, 1 ms frames (#246 comment): inside 0.5 code from 22 ms. x1.25. */
-#define FPGA_OFFSET_SETTLE_MS 28
+/* Offset PWM word step settle, x1.25 of the bench worst case: bench/results/vpos_settle_bench/20261222-224122.json (awto-2000#319). */
+#define FPGA_OFFSET_SETTLE_MS 26
 /* Counts fpga_offset_set() calls on the channel: a change means another writer moved the word. */
 uint32_t         fpga_offset_gen(unsigned int ch);
 /* Set / clear FPGA_FAST_* bits of FPGA_REG_FAST (read-modify-write on the MCU copy; writes only on change). */
