@@ -61,7 +61,8 @@ class Aw2Gateware(Elaboratable):
         self.pll_lock    = Signal()
         self.pwm_ch1     = Signal(); self.pwm_ch2 = Signal(); self.pwm2_oe = Signal()
         self.fast_ch1    = Signal(); self.fast_ch2 = Signal()
-        self.dac_d       = Signal(12, init=0x800); self.dac_pd = Signal(init=1); self.awg_mute = Signal()
+        self.dac_d       = Signal(12, init=0x800); self.awg_mute = Signal()
+        self.dac_pd_oe = Signal(); self.dac_pd_in = Signal()   # DAC_PD pad (pin 35): drives 0 while the AWG runs, else Z and read back
         self.p61         = Signal(2)
 
     def ports(self):
@@ -69,7 +70,7 @@ class Aw2Gateware(Elaboratable):
             return [self.adc_a, self.adc_b, self.stb, self.frame_end, self.rx_valid, self.rx_data,
                     self.tx_en, self.tx_data, self.tx_pop, self.pll_lock,
                     self.pwm_ch1, self.pwm_ch2, self.pwm2_oe, self.fast_ch1, self.fast_ch2,
-                    self.dac_d, self.dac_pd, self.awg_mute, self.p61,
+                    self.dac_d, self.dac_pd_oe, self.dac_pd_in, self.awg_mute, self.p61,
                     *self.afe_ds, *self.afe_sclk, *self.afe_latch,
                     ClockSignal("bus"), ResetSignal("bus")]
         return [self.adc_a, self.adc_b, self.stb, self.sck, self.cs_n, self.mosi, self.miso,
@@ -178,11 +179,12 @@ class Aw2Gateware(Elaboratable):
         r_awg = Signal(8); r_freq = Signal(32)
         aw_lo = Signal(8, reset_less=True); aw_we = Signal(); aw_addr = Signal(9); aw_data = Signal(12)
         m.d.comb += cap.force.eq(r_force)
-        pll_s = Signal()
+        pll_s = Signal(); pd_rb = Signal()
         if bm:
             m.submodules.pll_sync = FFSynchronizer(self.pll_lock, pll_s, o_domain="bus")
+            m.submodules.pd_sync = FFSynchronizer(self.dac_pd_in, pd_rb, o_domain="bus")
         vars(rg).update(r_pwm=r_pwm, r_fast=r_fast, r_force=r_force, r_awg=r_awg, r_freq=r_freq, aw_lo=aw_lo,
-                        aw_we=aw_we, aw_addr=aw_addr, aw_data=aw_data, pll_s=pll_s)
+                        aw_we=aw_we, aw_addr=aw_addr, aw_data=aw_data, pll_s=pll_s, pd_rb=pd_rb)
 
     def _awg_pwm(self, m, rg):
         r_pwm, r_fast, r_awg, r_freq = rg.r_pwm, rg.r_fast, rg.r_awg, rg.r_freq
@@ -217,7 +219,7 @@ class Aw2Gateware(Elaboratable):
             q1 = Signal(12)
             m.d.comb += [wp.addr.eq(aw_addr), wp.data.eq(aw_data), wp.en.eq(aw_we), rp.addr.eq(acc[23:])]
             m.d.sync += [q1.eq(rp.data), q.eq(q1)]
-        m.d.sync += [self.dac_d.eq(q), self.dac_pd.eq(~run), self.awg_mute.eq(r_awg[3]), self.p61.eq(r_awg[4:6])]
+        m.d.sync += [self.dac_d.eq(q), self.dac_pd_oe.eq(run), self.awg_mute.eq(r_awg[3]), self.p61.eq(r_awg[4:6])]
 
     def _read_regs(self, m, rg):
         cap = rg.cap
@@ -267,11 +269,13 @@ class Aw2Gateware(Elaboratable):
     def _read_mux(self, m, rg, a):
         bm = self.byte_mode
         cap, is_ring, reg_byte, frmd, pll_s = rg.cap, rg.is_ring, rg.reg_byte, rg.frmd, rg.pll_s
+        pd_rb = rg.pd_rb
         m.d[frmd] += is_ring.eq(a < RING_END if bm else a[12:] == 0)
         m.d[frmd] += reg_byte.eq(0xA5)
         r = [(R_STATUS, Cat(cap.armed, cap.triggered, cap.frozen)), (R_WPTRIG, cap.wp_trig),
              (0x1FFF, 0xA5)]
         if bm:
+            r[0] = (R_STATUS, Cat(cap.armed, cap.triggered, cap.frozen, Const(0, 3), pd_rb))   # bit 6 = DAC_PD pad readback
             r += [(R_WPTRIG + 1, cap.wp_trig[8:]), (R_VER, VERSION), (R_PLL, pll_s)]
             r += [(R_IDENT + i, ch) for i, ch in enumerate(IDENT)]
         def do(v):

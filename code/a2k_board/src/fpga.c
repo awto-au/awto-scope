@@ -68,6 +68,11 @@ bool fpga_has_dual(void)
 	return s_status.ok && s_ver >= 8;
 }
 
+bool fpga_has_awg_pd(void)
+{
+	return s_status.ok && s_ver >= 10;
+}
+
 bool fpga_has_digcap(void)
 {
 	return s_status.ok && s_ver >= 9;

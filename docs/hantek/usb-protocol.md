@@ -43,7 +43,7 @@ Code: `code/a2k_board/src/usb_scope.c` (transport), `code/app/src/remote/hantek_
 | 3 set `1`, `0x0d` | ignored, as stock |
 | 3 set `2`-`4` FPGA reprogram, `6`-`0x0c`, `0x0e`/`0x0f` cal, serial, name table, factory setup | refused |
 | 3 read `0` function, `1` UID, `6` keys, `9` serial, `0x0a` version (`aw2-<git describe>`), `0x0c` gateware image version read over SPI (no reply if none answers) | served |
-| 3 read `7` AWG present | no reply while the AWG is not determined (no detection yet) |
+| 3 read `7` AWG present | no reply while the AWG is not determined (image version < 10 or the STATUS read failed) |
 | 3 read `0x0b` cal table | no reply data (stale re-send, as for a bad band) |
 | bank > 3, flag > 1 | ignored |
 

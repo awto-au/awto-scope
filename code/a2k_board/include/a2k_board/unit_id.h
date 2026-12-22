@@ -21,8 +21,8 @@ extern char unit_id_usb_sn[UNIT_SERIAL_LEN + 1];
 /* Raw Hantek serial or "" when none/invalid. */
 const char *unit_id_hantek_serial(void);
 const uint8_t *unit_id_uid(void);
-/* 1 = AWG fitted, 0 = absent, -1 = not determined. The aw2 gateware has no readable AWG-present bit yet
- * (stock reads FPGA STATUS bit 6, the DAC_PD pad); nothing assigns 0 or 1 until it does. */
+/* 1 = AWG fitted, 0 = absent, -1 = not determined: FPGA STATUS bit 6 (DAC_PD pad readback, as stock) read once at
+ * boot with the AWG stopped; images before version 10 have no such bit and stay -1. */
 int unit_id_awg_present(void);
 /* "2D82AUTO" / "2C82AUTO" from the AWG flag, "2?82AUTO" while it is not determined. */
 const char *unit_id_model(void);

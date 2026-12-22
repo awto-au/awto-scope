@@ -154,7 +154,7 @@ Distilled from ScopeFun, BitScope, LiteScope, SUMP/OLS and enxor
 - Commands: `0x02` WRITE, `0x03` READ (burst, auto-increment). Any command byte
   other than `0x02` currently behaves as READ.
 - Read: `0x0000–0x0FFF` capture ring (256 deep, address wraps mod 256),
-  `0x1C00` STATUS `{bit0 armed, bit1 triggered, bit2 frozen}`, `0x1C04` wp_trig
+  `0x1C00` STATUS `{bit0 armed, bit1 triggered, bit2 frozen, bit6 DAC_PD pad readback (version >= 10: 1 = AWG board fitted, valid while the AWG is stopped; pad 35 is bidirectional, driven 0 only while the AWG runs, pull-down as stock, 2-FF synchronised; awto-2000#387)}`, `0x1C04` wp_trig
   (8 bit), `0x1F04` interleave-cal measured offset (low byte; placeholder for the
   chip-ID slot), else `0xA5`.
 - Write: `0x1C01` (any value arms), `0x1C10` edge (0 rising, 1 falling, 2 any),
@@ -258,6 +258,7 @@ chip-ID, pin-status and the JTAG hooks; none of it is in `aw2_gateware` yet.
   Other cuts for the same closure: end-of-post compare on 4 bits plus a registered `left < 16` flag, fill counter with its own enable flop (one pair late, only more conservative), AFE step pulse registered, DDS accumulator as 2 x 16 bit with a registered carry (high half one clock late),
   data registers reset-less (reset fan-out was in the enable path of the staging registers), sine table as `pmi_rom` with the EBR output register (`rom_pmi`, Diamond build only; the Amaranth sims keep the behavioural table, iverilog `sim/tb.v` runs the PMI instance against a model and checks the sine span).
   The 5.2 ns EBR clock-to-out without the output register left 0.1-0.6 ns violations on the sine table in 2 of 3 cost tables.
+- Version 10 (STATUS bit 6, measured 2026-12-23, Diamond 3.14): LUT4 1113 / 1280, FF 1051, slices 618 / 640, EBR 7 / 7. Setup errors per `--par-cost`: 2 and 6 none, 3 / 5 / 9 four, 7 seven, 8 sixteen, 1 eighteen, 4 thirty-four (the `core/cap` CE path, 0.003-0.32 ns); the ENCB min-pulse item is present in all. Image written with cost 2.
 - Diamond 3.14, LCMXO2-1200HC (measured 2026-12-21): `--par-cost 1` to `9` all meet clkos 125 MHz except the ENCB ODDR min-pulse item; LUT4 1086 / 1280, FF 1026, slices 612 / 640 (95.6 %), EBR 7 / 7, clkos2 64-73 MHz.
   - Step 4 image: only cost 1 met 125 MHz (611 slices). Build recipe: any cost table; `diamond_summary.py` on each out dir.
   - Closure took the cuts above in turn: with the fire-path split alone, cost 1 met and 3 / 5 / 7 failed on the sine table, AFE step, DDS and decimator paths (0.1-0.6 ns each, different per cost table).

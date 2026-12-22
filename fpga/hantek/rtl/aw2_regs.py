@@ -29,7 +29,7 @@ R_VER, R_PLL       = 0x1F08, 0x1F09   # version byte, bit0 = PLL lock
 RING_END           = 0x1800           # ring reads below this address (6144 B); registers from 0x1C00
 R_IDENT            = 0x1F10           # 4 bytes "AW2G"
 IDENT = b"AW2G"
-VERSION = 9        # 9 digital words {sym, e[2:0], m[10:0]} = (m + 1) << (3 e) clocks, cap R_DIGCAP;  8 dual-channel capture (R_DECIM [7:6]);  2 MINMAX decimation; 3 no on-chip interleave cal (MCU balances A/B); 4 digital mode; 5 ring 6144 B; 6 pre-fill reg; 7 AWG plays an MCU-written 512 x 12 table
+VERSION = 10       # 10 STATUS bit 6 = DAC_PD pad readback (AWG board present, as stock);  9 digital words {sym, e[2:0], m[10:0]} = (m + 1) << (3 e) clocks, cap R_DIGCAP;  8 dual-channel capture (R_DECIM [7:6]);  2 MINMAX decimation; 3 no on-chip interleave cal (MCU balances A/B); 4 digital mode; 5 ring 6144 B; 6 pre-fill reg; 7 AWG plays an MCU-written 512 x 12 table
 RING_DEPTH = 6144  # byte-frontend ring: 4 x 1024 B + 2 x 512 x 16 bit = 6 EBR (the AWG table is the 7th)
 POST_BITS = 13
 AWG_MEM = "awg_init.mem"    # pmi_ram_dp init file (mid-scale), written next to the emitted Verilog

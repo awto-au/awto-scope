@@ -23,7 +23,7 @@ module aw2_top #(
     output wire        u7_ds, u7_rclk, u7_srclk,
     output wire        awg_mute,     // pin 60
     output wire        aux61,        // pin 61, REG1E20 bits 5:4
-    output wire        dac_pd,       // pin 35
+    inout  wire        dac_pd,       // pin 35: drives 0 while the AWG runs, else Z; read back in STATUS bit 6
     output wire        dac_clk,      // pin 54, same board net as ENCB
     output wire [11:0] dac_d
 );
@@ -79,6 +79,8 @@ module aw2_top #(
     wire rst_bus  = rst_bus_s[1];
 
     // ---- SPI front-end <-> core ----
+    wire       dac_pd_oe;
+    assign dac_pd = dac_pd_oe ? 1'b0 : 1'bz;
     wire       pwm2_v, pwm2_oe;
     assign pwm_ch2 = pwm2_oe ? pwm2_v : 1'bz;
     wire       frame_end, rx_valid, tx_en, tx_pop;
@@ -98,7 +100,7 @@ module aw2_top #(
         .frame_end(frame_end), .rx_valid(rx_valid), .rx_data(rx_data),
         .tx_en(tx_en), .tx_data(tx_data), .tx_pop(tx_pop), .pll_lock(pll_lock),
         .pwm_ch1(pwm_ch1), .pwm_ch2(pwm2_v), .pwm2_oe(pwm2_oe), .fast_ch1(fast_ch1), .fast_ch2(fast_ch2),
-        .dac_d(dac_d), .dac_pd(dac_pd), .awg_mute(awg_mute), .p61(p61),
+        .dac_d(dac_d), .dac_pd_oe(dac_pd_oe), .dac_pd_in(dac_pd), .awg_mute(awg_mute), .p61(p61),
         .u1_ds(u1_ds), .u1_rclk(u1_rclk), .u1_srclk(u1_srclk),
         .u7_ds(u7_ds), .u7_rclk(u7_rclk), .u7_srclk(u7_srclk)
     );

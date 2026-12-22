@@ -31,7 +31,7 @@ The aw2 firmware speaks SCPI text. The commands are IEEE 488.2 common commands p
 
 | Command | Reply / effect |
 |---|---|
-| `*IDN?` | `awto,<model>,<serial>,aw2-<git describe of the build>`. Model `2D82AUTO` with AWG, `2C82AUTO` without, `2?82AUTO` while the AWG is not determined (`unit_id_model()`; the aw2 gateware has no readable AWG-present bit yet, stock reads FPGA STATUS bit 6 = the DAC_PD pad); serial = Hantek serial from the UFM record `UFM_ID_SERIAL` (set by `:SYSTem:SERial` or shell `serial`), else the MCU UID in hex (`unit_id.c`; shell `id` shows both). Same string is the USB serial; a changed serial reaches USB at the next enumeration (reset). |
+| `*IDN?` | `awto,<model>,<serial>,aw2-<git describe of the build>`. Model `2D82AUTO` with AWG, `2C82AUTO` without, `2?82AUTO` while the AWG is not determined (`unit_id_model()`; FPGA STATUS bit 6 = DAC_PD pad readback as stock, read once at boot with the AWG stopped, image version >= 10; older images stay `2?`); serial = Hantek serial from the UFM record `UFM_ID_SERIAL` (set by `:SYSTem:SERial` or shell `serial`), else the MCU UID in hex (`unit_id.c`; shell `id` shows both). Same string is the USB serial; a changed serial reaches USB at the next enumeration (reset). |
 | `*RST` | Default scope setup (both channels 1 V/div DC, trigger code 128, rising, Auto sweep, 1 µs/div, position 0, Y-T), acquisition running. |
 | `*TST?` | `0` = all checks pass, else the sum of the failed ones: 1 gateware ident+version not read back, 2 UFM page 0 not readable, 4 DMM link not up at boot, 8 no valid scope cal record, 16 AWG determined absent. The AWG itself is not tested (no detection). |
 | `*CLS` `*ESE[?]` `*ESR?` `*OPC[?]` `*SRE[?]` `*STB?` `*WAI` | IEEE 488.2 (library) |

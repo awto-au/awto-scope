@@ -190,7 +190,7 @@ class ByteSim:
             await ctx.tick(); smp.append(ctx.get(dut.dac_d))
         smp = smp[300:]
         o = tab.index(smp[0])
-        res["awg_play"] = (all(v == tab[(o + k) % AWG_PTS] for k, v in enumerate(smp)), len(set(smp)), ctx.get(dut.dac_pd), ctx.get(dut.awg_mute))
+        res["awg_play"] = (all(v == tab[(o + k) % AWG_PTS] for k, v in enumerate(smp)), len(set(smp)), ctx.get(dut.dac_pd_oe), ctx.get(dut.awg_mute))
         # a half-written sample (low byte only) must not reach the table; rewrite sample 3, the odd byte commits it
         await frame(ctx, CMD_WRITE, R_AWG_TAB + 6, data=[0x11])
         await frame(ctx, CMD_WRITE, R_AWG_TAB + 6, data=[0x11, 0x0A])
@@ -208,8 +208,13 @@ class ByteSim:
         res["awg_p61"] = p61
         await frame(ctx, CMD_WRITE, 0x1E20, data=[0x00])
         await bus_tick(ctx, 4); await ctx.tick(); await ctx.tick(); await ctx.tick()
-        res["awg_off"] = (ctx.get(dut.dac_d), ctx.get(dut.dac_pd))
+        res["awg_off"] = (ctx.get(dut.dac_d), ctx.get(dut.dac_pd_oe))
         res["awg_tab0"] = tab[0]
+        pdb = []
+        for lvl in (1, 0):                              # STATUS bit 6 follows the DAC_PD pad input
+            ctx.set(dut.dac_pd_in, lvl); await bus_tick(ctx, 6)
+            pdb.append(((await frame(ctx, CMD_READ, 0x1C00, reads=1))[0] >> 6) & 1)
+        res["pd_rb"] = pdb
 
     async def tb_force_dig_afe(self, ctx):
         res, flags, hc, frame, bus_tick = self.res, self.flags, self.hc, self.bus.frame, self.bus.tick
@@ -291,8 +296,8 @@ class ByteSim:
         ok_pwm = (res.get("cfgrd") == [0xA5] * 3 and res.get("fast") == (0, 1, 1)
                   and abs(res["duty"][0] - (1 - 0x1234 / 65536)) < 0.01 and abs(res["duty"][1] - (1 - 0xABCD / 65536)) < 0.01)
         play = res.get("awg_play", (False, 0, 0, 0))
-        ok_awg = (play == (True, AWG_PTS, 0, 0) and res.get("awg_wr") is True and res.get("awg_p61") == [1, 2, 3, 0]
-                  and res.get("awg_off") == (res.get("awg_tab0"), 1))
+        ok_awg = (play == (True, AWG_PTS, 1, 0) and res.get("awg_wr") is True and res.get("awg_p61") == [1, 2, 3, 0]
+                  and res.get("awg_off") == (res.get("awg_tab0"), 0) and res.get("pd_rb") == [1, 0])
         ok_force = bool(res.get("force", 0) & 0b100) and len(res.get("ring", [])) == 256 and 80 < min(res["ring"]) and max(res["ring"]) < 100
         mm = res.get("mmring", [])
         ok_mm = bool(res.get("mmst", 0) & 0b100) and len(mm) == 256 and set(mm) == {90}

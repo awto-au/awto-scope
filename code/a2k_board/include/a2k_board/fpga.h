@@ -29,7 +29,7 @@
 #define FPGA_REG_AWG_FREQ   0x1E24u   /* 4 bytes LE, f = word * DDS clock / 2^32 */
 #define FPGA_REG_AWG_TAB    0x2000u   /* write-only table, image version >= 7: sample i = 12-bit DAC code, low byte at +2i, bits [11:8] at +2i+1 */
 #define FPGA_AWG_PTS        512u      /* table length = one period */
-#define FPGA_REG_VER        0x1F08u   /* image version byte: 2 = MINMAX decimation, 3 = no on-chip interleave cal, config regs write-only, 4 = digital mode, 5 = ring 6144 B, 13-bit wp_trig / post, 6 = pre-trigger fill register, 7 = AWG plays an MCU-written 512 x 12 table, 8 = dual-channel capture */
+#define FPGA_REG_VER        0x1F08u   /* image version byte: 2 = MINMAX decimation, 3 = no on-chip interleave cal, config regs write-only, 4 = digital mode, 5 = ring 6144 B, 13-bit wp_trig / post, 6 = pre-trigger fill register, 7 = AWG plays an MCU-written 512 x 12 table, 8 = dual-channel capture, 9 = digital words, 10 = STATUS bit 6 DAC_PD readback */
 #define FPGA_REG_PWM1       0x1D10u   /* CH1 offset PWM word, 2 bytes LE, pad 3; CH2 at +2, pad 2 */
 #define FPGA_REG_FAST       0x1D20u   /* bit0 FAST CH1, bit1 FAST CH2, bit2 drive the CH2 offset pad (EFB image) */
 #define FPGA_FAST_CH1       BIT(0)
@@ -45,6 +45,8 @@
 #define FPGA_STATUS_ARMED     BIT(0)
 #define FPGA_STATUS_TRIGGERED BIT(1)
 #define FPGA_STATUS_FROZEN    BIT(2)
+
+#define FPGA_STATUS_AWG_PD    BIT(6)   /* image version >= 10: DAC_PD pad readback, valid while the AWG is stopped; 1 = AWG board fitted (stock STATUS bit 6) */
 
 #define FPGA_EDGE_RISING  0u
 #define FPGA_EDGE_FALLING 1u
@@ -94,6 +96,8 @@ bool             fpga_has_digcap(void);
 /* Longest digital word of trig, in ns (131072 for image < 9). */
 uint64_t         fpga_dig_word_ns(const struct fpga_trigger *trig);
 bool             fpga_has_awg_table(void);
+/* Loaded image implements FPGA_STATUS_AWG_PD (version >= 10). */
+bool             fpga_has_awg_pd(void);
 /* Live readback of the gateware ident (FPGA_REG_IDENT) and image version (FPGA_REG_VER) over SPI.
  * -ENODEV if nothing answers or the ident is not "AW2G"; else the SPI error. ident is NUL terminated. */
 int              fpga_ident(char ident[FPGA_IDENT_LEN + 1], uint8_t *version);
