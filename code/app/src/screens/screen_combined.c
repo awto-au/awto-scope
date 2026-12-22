@@ -263,13 +263,14 @@ static void update_run_ui(void)
 /* Lane V/div: smallest 1-2-5 step (mV) that holds offset +- peak inside one division. */
 static float awg_lane_mv(const struct awg_cfg *c)
 {
-	const float full = (float)c->peak_mv + (float)abs(c->off_mv);
-	float mv = 10.0f;
+	static const uint16_t step[] = { 10, 20, 50, 100, 200, 500, 1000, 2000, 5000 };
+	const int full = c->peak_mv + abs(c->off_mv);
+	unsigned int i = 0;
 
-	while (mv < full) {
-		mv *= (mv < 20.0f || (mv >= 100.0f && mv < 200.0f) || (mv >= 1000.0f && mv < 2000.0f)) ? 2.0f : 2.5f;
+	while (i < ARRAY_SIZE(step) - 1 && step[i] < full) {
+		i++;
 	}
-	return mv;
+	return (float)step[i];
 }
 #endif
 
