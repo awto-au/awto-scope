@@ -195,12 +195,13 @@ static void select_pulse(void)
 	dmm_sr_write(0, s_sr[0] | BIT(6)); k_msleep(50);
 }
 
-/* Current mode: SELECT is needed only if the chip came up in the other AC/DC state, so read a frame taken after
- * the SR1 write. Limit: AMPS_FRAMES conversions x FRAME_MS x 1.25; on expiry use the latest frame and log. */
+/* Current mode: SELECT is needed only if the chip came up in the other AC/DC state, so read a frame of the new range
+ * (mA or A prefix, newer than the SR1 write: a conversion in flight still shows the old range). Limit: AMPS_FRAMES
+ * conversions x FRAME_MS x 1.25; on expiry use the latest frame and log. */
 #define AMPS_FRAMES 4
 #define FRAME_MS      250   /* ~4 frames/s */
 #define FRAME_POLL_MS 50    /* poll step, a fraction of FRAME_MS; not a timeout */
-static void wait_amps(void)
+static void wait_amps(bool milli)
 {
 	struct dmm_reading r;
 	uint32_t first, seq;
@@ -210,7 +211,7 @@ static void wait_amps(void)
 	while (k_uptime_get() - t0 < AMPS_FRAMES * FRAME_MS * 5 / 4) {
 		int rc = dmm_reading_get(&r, &seq);
 
-		if ((!rc || rc == -EOVERFLOW) && seq != first && r.unit == DMM_UNIT_AMPERE) {
+		if ((!rc || rc == -EOVERFLOW) && seq != first && r.unit == DMM_UNIT_AMPERE && (r.prefix_exp10 == -3) == milli) {
 			return;
 		}
 		k_msleep(FRAME_POLL_MS);
@@ -250,7 +251,7 @@ static void run_func(enum dmm_func f)
 				k_msleep(n > 1 ? 100 : 0);
 			}
 		} else {
-			wait_amps();
+			wait_amps(f == DMM_FN_DCMA || f == DMM_FN_ACMA);
 			if (s_latest[0] & st->val) {
 				select_pulse();
 			}
