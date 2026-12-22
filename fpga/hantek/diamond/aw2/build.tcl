@@ -6,7 +6,8 @@ file delete -force $outdir/impl $outdir/aw2.ldf $outdir/aw2.sty
 cd $outdir
 
 prj_project new -name aw2 -impl impl -dev LCMXO2-1200HC-4TG100C -synthesis [expr {[info exists ::env(AW2_SYNTHESIS)] ? $::env(AW2_SYNTHESIS) : "lse"}]
-set fh [open $here/aw2_top.v r]; set text [read $fh]; close $fh
+set topsrc [expr {[info exists ::env(AW2_TOP_V)] ? $::env(AW2_TOP_V) : "$here/aw2_top.v"}]
+set fh [open $topsrc r]; set text [read $fh]; close $fh
 if {[info exists ::env(AW2_BUS_FROM_PLL)]} {
     regsub {parameter BUS_FROM_PLL = [01]} $text "parameter BUS_FROM_PLL = $::env(AW2_BUS_FROM_PLL)" text
 }
