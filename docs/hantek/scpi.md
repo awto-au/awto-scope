@@ -103,7 +103,11 @@ The aw2 firmware speaks SCPI text. The commands are IEEE 488.2 common commands p
 | `:CURSor:MANual:SOURce CHAN1\|CHAN2` `[?]`, `:TYPE VOLTage\|TIME` `[?]` | Cursor channel and axis shown. |
 | `:CURSor:MANual:CAY\|CBY <V>` `[?]`, `:CAX\|CBX <s>` `[?]` | Cursor A / B on each axis, at the shown scale (volts include probe, time includes trigger delay). 256 positions across the graticule; off the graticule gives -222. |
 | `:CURSor:MANual:YDELta?` `XDELta?` `IXDELta?` | B - A in volts, B - A in seconds, 1 / XDELta (`9.9E37` if zero). |
-| `:CAN:OPEN` / `:CAN:CLOSe` | CAN mode (CONFIG_AW2_CAN_MODE, docs/hantek/fpga-can.md): same as Menu > CAN; open loads the CAN image and parks the scope; close restores it. Returns after the state changed (limit 3 s). |
+| `:FPGA:IMAGe:BEGin DIAG\|CAN,<length>,<crc32>` | Start a host upload of the Diag or CAN FPGA image (RAM buffer 22,528 B, one image, a new BEGin drops the old). -222 length 0 / too large. |
+| `:FPGA:IMAGe:DATA #<block>` | Append bytes, at most about 1,000 per line (SCPI input line 1,056 B). -222 more than begun, -221 no BEGin. |
+| `:FPGA:IMAGe:END` | Check length and zlib CRC32; -230 on mismatch (image dropped). Shell equivalent: `fpga img begin <diag\|can> <len> <crc hex>`, `put <hex>` (100 B per line), `end`, `info`. |
+| `:FPGA:IMAGe?` | `"DIAG"\|"CAN"\|"NONE",<length>,<crc32>`: the held image. Host tool: awto-2000 `scripts/fpga_image_tool.py`. |
+| `:CAN:OPEN` / `:CAN:CLOSe` | CAN mode (CONFIG_AW2_CAN_MODE, docs/hantek/fpga-can.md): same as Menu > CAN; open loads the uploaded CAN image (none held: error -241 at once) and parks the scope; close restores it. Returns after the state changed (limit 3 s). |
 | `:CAN:STATus?` | `open,frames,ok,err,fpga_drop,ring_lost,rate,locked` (rate 0..3 = 1M 500k 250k 125k). `fpga_drop` = frames the FIFO could not store, `ring_lost` = frames overwritten before `:CAN:FRAMe?` read them. |
 | `:CAN:RATe R1M\|R500K\|R250K\|R125K\|AUTO`, `:CAN:INPut DIFF\|CH1\|CH2` | Bit rate (AUTO scans, locks on a CRC-good frame); DIFF = CH1 CAN-H minus CH2 CAN-L. Input change resets the thresholds to the ISO 11898-2 values. |
 | `:CAN:FRAMe?` | Next frame not yet read, candump style `(sec.usec) can0 123#1122` (`R<dlc>` for remote), error flags appended (`CRC FORM ACK STUF SHRT FD LONG`); empty string when none. |

@@ -2,7 +2,8 @@
 
 - Purpose: decode CAN 2.0A/B frames from CH1 / CH2, show them on screen, stream them over SCPI, check the bus voltages. Decision and scope: awto-au/awto-2000#391.
 - Loadable image like Test & Diag: Menu > CAN (CONFIG_AW2_CAN_MODE) parks acquisition, loads the image into FPGA SRAM, exit REFRESHes the scope image from config flash. Config flash is never written.
-- Image: `fpga/hantek/scripts/can_image.py` (Diamond, cached by source hash, `.incbin` into the app). Never committed. `can_test_build.py` builds a bench firmware (CONFIG_AW2_CAN_TEST: AWG test source, `can` shell, Diag off).
+- Image: `fpga/hantek/scripts/can_image.py [--awg]` (Diamond, cached by source hash). Never committed, not in the firmware: the host uploads it (`awto-2000 scripts/fpga_image_tool.py open can`, SCPI `:FPGA:IMAGe:*`, shell `fpga img`); it sits in a RAM buffer (CONFIG_AW2_FPGA_IMG_BUF, 22,528 B) until reset. Menu > CAN or `:CAN:OPEN` without it: `needs PC: load CAN image` / SCPI error -241.
+- `can_test_build.py` builds a bench firmware (CONFIG_AW2_CAN_TEST: `can` shell with the AWG test source, Diag off); upload the `--awg` image to it.
 
 ## Split FPGA / MCU
 - FPGA (`fpga/hantek/rtl/can/`): Schmitt compare of the ADC samples (diff A-B, or A, or B; polarity bit), bit timing, de-stuffing, frame boundaries, FIFO of destuffed frames, 24-bit microsecond timestamp, snapshot RAM.
@@ -63,7 +64,7 @@
 
 ## Resources (Diamond 3.14, par-cost 1)
 - 948 LUT4 (74 %), 550 FF, 480 slices (75 %), EBR: FIFO 4, snapshot 1. 125 MHz and 62.5 MHz domains meet timing; the one reported error is the ODDR component limit (104 MHz), the same note as the aw2 image.
-- Image 19,533 B in MCU flash (Test & Diag 16,579 B). Bench image with the AWG test source 22,037 B.
+- Image 19,533 B (Test & Diag 16,579 B); bench image with the AWG test source 22,037 B. All three go through the 22,528 B RAM buffer; none is in MCU flash (firmware size margin 31.7 KB at the move).
 - Flash of the product firmware with both images: see the size gate in `code/scripts/check.py`.
 
 ## Sims

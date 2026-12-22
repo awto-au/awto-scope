@@ -10,7 +10,7 @@
 - Removed (git history, commit `65c674a`): SPI link test (frame sync plus real transfers test the link), FPGA meter, entry-list AWG (HOLD / RAMP / JUMP / END).
 
 ## Diag mode (Menu > Diag, CONFIG_AW2_DIAG_MODE)
-- Image: built from source at configure time by `fpga/hantek/scripts/td_image.py` (Diamond flow above), linked into the app with `.incbin`. Cache `~/.cache/awto-scope/td_image/td_<hash>.bit`, key = sha256 of the RTL, Diamond / Amaranth versions. No bitstream is committed.
+- Image: built from source by `fpga/hantek/scripts/td_image.py` (Diamond flow above; cache `~/.cache/awto-scope/td_image/td_<hash>.bit`, key = sha256 of the RTL, Diamond / Amaranth versions). Not in the firmware: the host uploads it (`awto-2000 scripts/fpga_image_tool.py upload diag`, SCPI `:FPGA:IMAGe:*`, shell `fpga img`; RAM only, lost at reset). Menu > Diag without it shows `needs PC: load Diag image`. No bitstream is committed.
 - Reproducible: the `.bit` header date is set to a fixed string; two independent builds are byte-identical.
 - Enter (`screen_diag.c`): `scope_acq_cal_begin()` parks acquisition, `fpga_diag_enter()` loads the image (same loader as `fpga load sram`), the screen shows the live `td_measure()` stats and an AWG player.
 - Exit (any key that leaves the screen): AWG stop, `fpga_diag_exit()` = REFRESH from config flash + front-end resend, `awg_resync()`, `scope_cfg_touch()`, acquisition resumes if it ran.
