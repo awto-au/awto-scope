@@ -10,6 +10,7 @@
 #include "a2k_board/td.h"
 #include "scope_acq.h"
 #include "scope_cfg.h"
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 #include <zephyr/kernel.h>
@@ -65,7 +66,7 @@ static void draw(void)
 
 	set_text(s_l[0], "Diag: Test & Diag image");
 	if (!s_loaded) {
-		snprintf(b, sizeof(b), "Load failed (%d), scope image restored", s_err);
+		snprintf(b, sizeof(b), s_err == -ENOEXEC ? "needs PC: load Diag image" : "Load failed (%d), scope image restored", s_err);
 		set_text(s_l[1], b);
 		return;
 	}

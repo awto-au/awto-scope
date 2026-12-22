@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the signed CAN bench firmware (code/app/can_test.conf: AWG test source + `can` shell, Diag off) for awto-2000#391.
+"""Build the signed CAN bench firmware (code/app/can_test.conf: `can` shell with AWG test source, Diag off) for awto-2000#391. The CAN image is uploaded by the host (--awg build).
 
   can_test_build.py [--out DIR] [--kill]
 Output: DIR/app/zephyr/zephyr.signed.bin (default tmp/can-test). Log: tmp/logs/can_test_build.log (stall guard 60 s).
@@ -16,7 +16,7 @@ REPO = Path(__file__).resolve().parents[2]
 ZEPHYR_WS = Path(os.environ.get("AWTO_ZEPHYR", "/mnt/2tb/git/awto-zephyr"))
 LOG = REPO / "tmp/logs/can_test_build.log"
 STALL_S = 60            # no output line this long = hung (cold LTO link prints within ~40 s)
-TOTAL_S = 900           # 3x a cold build incl. the Diamond CAN image (~2 min)
+TOTAL_S = 900           # 3x a cold firmware build
 
 
 def main() -> int:

@@ -20,6 +20,7 @@ TESTS = {
     "test_acq_limit.c": ["src/dsp/acq_limit.c"],
     "test_fs9721.c": ["src/dsp/fs9721.c"],
     "test_hexarg.c": ["src/util/hexarg.c"],
+    "test_img_upload.c": ["src/util/img_upload.c"],
     "test_fmt_real.c": ["src/util/fmt_real.c"],
     "test_awg_wave.c": ["src/dsp/awg_wave.c"],
     "test_hantek.c": ["src/proto/hantek.c"],

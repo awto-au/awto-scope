@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "a2k_board/supervisor.h"
+#include "a2k_board/fpga_image.h"
 #include "can_mode.h"
 #include "screens/keys.h"
 #include "remote/scpi_can.h"
@@ -33,7 +34,14 @@ static scpi_result_t post_wait(scpi_t *ctx, uint8_t key, bool want)
 	return res(ctx, can_is_open() == want ? 0 : -EIO);
 }
 
-scpi_result_t scpi_can_open(scpi_t *ctx) { return post_wait(ctx, UI_CAN_OPEN, true); }
+scpi_result_t scpi_can_open(scpi_t *ctx)
+{
+	if (!can_is_open() && !fpga_img_info(FPGA_IMG_CAN, NULL, NULL)) {   /* no image: fail now, not after the 3 s wait */
+		SCPI_ErrorPush(ctx, A2K_ERR_HARDWARE_MISSING);
+		return SCPI_RES_ERR;
+	}
+	return post_wait(ctx, UI_CAN_OPEN, true);
+}
 scpi_result_t scpi_can_close(scpi_t *ctx) { return post_wait(ctx, UI_CAN_CLOSE, false); }
 
 /* Result: open, frames, ok, err, fpga_drop, ring_lost, rate index, locked. */

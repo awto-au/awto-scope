@@ -4,6 +4,7 @@
 #include "remote/scpi_dmm.h"
 #include "remote/scpi_awg.h"
 #include "remote/scpi_can.h"
+#include "remote/scpi_img.h"
 #include "remote/scpi_scope.h"
 #include "remote/scpi_misc.h"
 
@@ -452,6 +453,7 @@ const scpi_command_t scpi_cmds[] = {
 	SCPI_SCOPE_COMMANDS
 	SCPI_MISC_COMMANDS
 	SCPI_CAN_COMMANDS
+	SCPI_IMG_COMMANDS
 #if defined(CONFIG_AW2_DMM)
 	{ .pattern = "DMM:FUNCtion", .callback = scpi_dmm_func },
 	{ .pattern = "DMM:FUNCtion?", .callback = scpi_dmm_func_q },

@@ -16,6 +16,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include "a2k/util/hexarg.h"
+#include "a2k/util/img_upload.h"
+#include "a2k_board/fpga_image.h"
 #include "a2k_board/machxo2_sspi.h"
 #include "a2k_board/fpga.h"
 #ifdef CONFIG_AW2_FPGA
@@ -316,13 +318,70 @@ static int cmd_refresh(const struct shell *sh, size_t argc, char **argv)
 INCBIN_IMAGE(aw2_fpga_image, AW2_FPGA_IMAGE_FILE);
 extern const uint8_t aw2_fpga_image[];
 #endif
-#ifdef AW2_DIAG_IMAGE_FILE
-INCBIN_IMAGE(aw2_diag_image, AW2_DIAG_IMAGE_FILE);
-extern const uint8_t aw2_diag_image[];
-#endif
-#ifdef AW2_CAN_IMAGE_FILE
-INCBIN_IMAGE(aw2_can_image, AW2_CAN_IMAGE_FILE);
-extern const uint8_t aw2_can_image[];
+#if defined(CONFIG_AW2_DIAG_MODE) || defined(CONFIG_AW2_CAN_MODE)
+static int load_image(const struct shell *sh, const uint8_t *img, uint32_t img_len, uint32_t img_crc);
+
+/* Diag / CAN images are uploaded by the host (fpga_image.h); one buffer, the last upload wins. */
+static uint8_t s_img_buf[CONFIG_AW2_FPGA_IMG_BUF];
+static struct a2k_img s_img = { .buf = s_img_buf, .cap = sizeof(s_img_buf) };
+
+static uint32_t img_crc(const uint8_t *d, size_t n)
+{
+	return crc32_ieee(d, n);
+}
+
+int fpga_img_begin(uint8_t kind, uint32_t len, uint32_t crc)
+{
+	k_mutex_lock(&s_lock, K_FOREVER);
+	int rc = a2k_img_begin(&s_img, kind, len, crc);
+
+	k_mutex_unlock(&s_lock);
+	return rc;
+}
+
+int fpga_img_put(const uint8_t *d, size_t n)
+{
+	k_mutex_lock(&s_lock, K_FOREVER);
+	int rc = a2k_img_put(&s_img, d, n);
+
+	k_mutex_unlock(&s_lock);
+	return rc;
+}
+
+int fpga_img_end(void)
+{
+	k_mutex_lock(&s_lock, K_FOREVER);
+	int rc = a2k_img_end(&s_img, img_crc);
+
+	k_mutex_unlock(&s_lock);
+	return rc;
+}
+
+bool fpga_img_info(uint8_t kind, uint32_t *len, uint32_t *crc)
+{
+	uint32_t l, c;
+
+	k_mutex_lock(&s_lock, K_FOREVER);
+	const bool ok = a2k_img_get(&s_img, kind, &l, &c) != NULL;
+
+	k_mutex_unlock(&s_lock);
+	if (ok && len) {
+		*len = l;
+	}
+	if (ok && crc) {
+		*crc = c;
+	}
+	return ok;
+}
+
+/* Caller holds s_lock. -ENOEXEC: no uploaded image of this kind, the FPGA is untouched. */
+static int load_uploaded(uint8_t kind)
+{
+	uint32_t len, crc;
+	const uint8_t *img = a2k_img_get(&s_img, kind, &len, &crc);
+
+	return img ? load_image(NULL, img, len, crc) : -ENOEXEC;
+}
 #endif
 
 /* Whole Diamond .bit (header included: a stripped stream aborts, awto-2000#257) -> SRAM; caller holds s_lock and parks acquisition. */
@@ -430,7 +489,7 @@ static int load_sram(const struct shell *sh)
 #endif
 }
 
-#ifdef AW2_DIAG_IMAGE_FILE
+#ifdef CONFIG_AW2_DIAG_MODE
 static bool s_diag;
 
 bool fpga_diag_active(void)
@@ -444,7 +503,7 @@ int fpga_diag_enter(uint32_t *load_us)
 
 	k_mutex_lock(&s_lock, K_FOREVER);
 	PARK_ACQ();
-	int rc = load_image(NULL, aw2_diag_image, AW2_DIAG_IMAGE_LEN, AW2_DIAG_IMAGE_CRC);
+	int rc = load_uploaded(FPGA_IMG_DIAG);
 
 	s_diag = rc == 0;
 	UNPARK_ACQ();
@@ -476,7 +535,7 @@ int fpga_diag_exit(uint32_t *back_us)
 }
 #endif
 
-#ifdef AW2_CAN_IMAGE_FILE
+#ifdef CONFIG_AW2_CAN_MODE
 static bool s_can;
 
 bool fpga_can_active(void)
@@ -490,7 +549,7 @@ int fpga_can_enter(uint32_t *load_us)
 
 	k_mutex_lock(&s_lock, K_FOREVER);
 	PARK_ACQ();
-	int rc = load_image(NULL, aw2_can_image, AW2_CAN_IMAGE_LEN, AW2_CAN_IMAGE_CRC);
+	int rc = load_uploaded(FPGA_IMG_CAN);
 
 	s_can = rc == 0;
 	UNPARK_ACQ();
@@ -664,6 +723,71 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sub_fpga_load,
 	SHELL_CMD_ARG(v07-refresh, NULL, "REFRESH: reload V07 from CF", cmd_load_v07, 1, 0),
 	SHELL_CMD_ARG(sram, NULL, "sram --yes: load the linked image into config SRAM", cmd_load_sram, 1, 1),
 	SHELL_SUBCMD_SET_END);
+#if defined(CONFIG_AW2_DIAG_MODE) || defined(CONFIG_AW2_CAN_MODE)
+static int img_kind(const char *n)
+{
+	return !strcmp(n, "diag") ? FPGA_IMG_DIAG : !strcmp(n, "can") ? FPGA_IMG_CAN : 0;
+}
+
+static int cmd_img_begin(const struct shell *sh, size_t argc, char **argv)
+{
+	const int kind = img_kind(argv[1]);
+	int rc = kind ? fpga_img_begin(kind, strtoul(argv[2], NULL, 0), strtoul(argv[3], NULL, 16)) : -EINVAL;
+
+	shell_print(sh, "img begin rc %d", rc);
+	return rc;
+}
+
+/* put <hex bytes>: up to 100 bytes per line (shell line limit) */
+static int cmd_img_put(const struct shell *sh, size_t argc, char **argv)
+{
+	uint8_t b[100];
+	const size_t hl = strlen(argv[1]);
+	int rc = hl % 2 || hl / 2 > sizeof(b) ? -EINVAL : 0;
+
+	for (size_t i = 0; !rc && i < hl / 2; i++) {
+		char t[3] = { argv[1][2 * i], argv[1][2 * i + 1], 0 };
+		char *e;
+
+		b[i] = strtoul(t, &e, 16);
+		rc = *e ? -EINVAL : 0;
+	}
+	rc = rc ?: fpga_img_put(b, hl / 2);
+	shell_print(sh, "img put rc %d", rc);
+	return rc;
+}
+
+static int cmd_img_end(const struct shell *sh, size_t argc, char **argv)
+{
+	int rc = fpga_img_end();
+
+	shell_print(sh, "img end rc %d", rc);
+	return rc;
+}
+
+static int cmd_img_info(const struct shell *sh, size_t argc, char **argv)
+{
+	uint32_t len, crc;
+
+	for (unsigned int k = FPGA_IMG_DIAG; k <= FPGA_IMG_CAN; k++) {
+		if (fpga_img_info(k, &len, &crc)) {
+			shell_print(sh, "img %s: %u B crc32 %08x", k == FPGA_IMG_CAN ? "can" : "diag", len, crc);
+			return 0;
+		}
+	}
+	shell_print(sh, "img: none loaded");
+	return 0;
+}
+
+SHELL_STATIC_SUBCMD_SET_CREATE(sub_fpga_img,
+	SHELL_CMD_ARG(begin, NULL, "begin <diag|can> <len> <crc32 hex>: start an image upload", cmd_img_begin, 4, 0),
+	SHELL_CMD_ARG(put, NULL, "put <hex>: append bytes (max 100)", cmd_img_put, 2, 0),
+	SHELL_CMD(end, NULL, "end: check length + CRC32, make the image loadable", cmd_img_end),
+	SHELL_CMD(info, NULL, "info: the uploaded image", cmd_img_info),
+	SHELL_SUBCMD_SET_END);
+SHELL_SUBCMD_ADD((fpga), img, &sub_fpga_img, "host image upload for Diag / CAN: begin | put | end | info", NULL, 1, 0);
+#endif
+
 SHELL_STATIC_SUBCMD_SET_CREATE(sub_fpga_probe,
 	SHELL_CMD_ARG(rd, NULL, "rd <reg hex> [n]: probe image read", cmd_probe_rd, 2, 1),
 	SHELL_CMD_ARG(wr, NULL, "wr <reg hex> <byte hex>...: probe image write", cmd_probe_wr, 3, 31),

@@ -100,24 +100,32 @@ config AW2_FPGA_LOAD
       -DAW2_FPGA_IMAGE_PATH=<Diamond .bit> (never committed, not part of the default build).
 
 config AW2_DIAG_MODE
-    bool "Diag mode: Menu > Diag loads the Test & Diag FPGA image (built from source into MCU flash); awto-2000#328"
+    bool "Diag mode: Menu > Diag loads the Test & Diag FPGA image uploaded by the host; awto-2000#328"
     depends on AW2_FPGA_LOAD && SHELL
     help
-      Build runs the Diamond flow (fpga/hantek/scripts/td_image.py, cached by source hash).
+      The image is built and uploaded by awto-2000 scripts/fpga_image_tool.py (fpga_image.h).
       Exit refreshes the FPGA back to the scope image in config flash.
 
 config AW2_CAN_MODE
-    bool "CAN mode: Menu > CAN loads the CAN framer FPGA image (built from source into MCU flash); awto-2000#391"
+    bool "CAN mode: Menu > CAN loads the CAN framer FPGA image uploaded by the host; awto-2000#391"
     depends on AW2_FPGA_LOAD && SHELL
     help
-      Build runs the Diamond flow (fpga/hantek/scripts/can_image.py, cached by source hash).
+      The image is built and uploaded by awto-2000 scripts/fpga_image_tool.py (fpga_image.h).
       Exit refreshes the FPGA back to the scope image in config flash.
 
+config AW2_FPGA_IMG_BUF
+    int "RAM buffer for a host-uploaded Diag / CAN image, bytes"
+    default 22528
+    depends on AW2_DIAG_MODE || AW2_CAN_MODE
+    help
+      Largest image: CAN bench image with the AWG test source 22,037 B (product CAN 19,533 B, Diag 16,579 B).
+      Overflowing RAM fails the link; an upload longer than this is rejected.
+
 config AW2_CAN_TEST
-    bool "CAN bench test source: the CAN image also carries an AWG that plays an MCU-written CAN frame (shell can play)"
+    bool "CAN bench test source: shell can play drives the AWG of the --awg CAN image (the host must upload that build)"
     depends on AW2_CAN_MODE
     help
-      Bench builds only: +2.2 KB image and ~1 KB code. The product image has no AWG.
+      Bench builds only: ~1 KB code. The product CAN image has no AWG.
 
 config AW2_FPGA_CFG_WRITE
     bool "MachXO2 config-flash (CFG sector only) programmer shell: fpga cfg erase|wr|crc|done; awto-2000#336"

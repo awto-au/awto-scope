@@ -4,6 +4,7 @@
 #include "screens/keys.h"
 #include "a2k/ui/screen_mgr.h"
 #include "can_mode.h"
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 #include <zephyr/kernel.h>
@@ -86,7 +87,7 @@ static void draw_health(void)
 static void draw(void)
 {
 	if (s_err) {
-		snprintf(s_msg, sizeof(s_msg), "load failed (%d)", s_err);
+		snprintf(s_msg, sizeof(s_msg), s_err == -ENOEXEC ? "needs PC: load CAN image" : "load failed (%d)", s_err);
 		set_text(s_l[0], s_msg);
 		return;
 	}

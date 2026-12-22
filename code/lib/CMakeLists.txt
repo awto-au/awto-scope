@@ -20,6 +20,7 @@ zephyr_library_sources(
     src/dsp/ring_reduce.c
     src/proto/hantek.c
     src/util/hexarg.c
+    src/util/img_upload.c
     src/util/fmt_real.c
     stm32/src/dma_fill.c
     stm32/src/fsmc.c
