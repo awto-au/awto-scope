@@ -103,6 +103,12 @@ The aw2 firmware speaks SCPI text. The commands are IEEE 488.2 common commands p
 | `:CURSor:MANual:SOURce CHAN1\|CHAN2` `[?]`, `:TYPE VOLTage\|TIME` `[?]` | Cursor channel and axis shown. |
 | `:CURSor:MANual:CAY\|CBY <V>` `[?]`, `:CAX\|CBX <s>` `[?]` | Cursor A / B on each axis, at the shown scale (volts include probe, time includes trigger delay). 256 positions across the graticule; off the graticule gives -222. |
 | `:CURSor:MANual:YDELta?` `XDELta?` `IXDELta?` | B - A in volts, B - A in seconds, 1 / XDELta (`9.9E37` if zero). |
+| `:CAN:OPEN` / `:CAN:CLOSe` | CAN mode (CONFIG_AW2_CAN_MODE, docs/hantek/fpga-can.md): same as Menu > CAN; open loads the CAN image and parks the scope; close restores it. Returns after the state changed (limit 3 s). |
+| `:CAN:STATus?` | `open,frames,ok,err,fpga_drop,ring_lost,rate,locked` (rate 0..3 = 1M 500k 250k 125k). `fpga_drop` = frames the FIFO could not store, `ring_lost` = frames overwritten before `:CAN:FRAMe?` read them. |
+| `:CAN:RATe R1M\|R500K\|R250K\|R125K\|AUTO`, `:CAN:INPut DIFF\|CH1\|CH2` | Bit rate (AUTO scans, locks on a CRC-good frame); DIFF = CH1 CAN-H minus CH2 CAN-L. Input change resets the thresholds to the ISO 11898-2 values. |
+| `:CAN:FRAMe?` | Next frame not yet read, candump style `(sec.usec) can0 123#1122` (`R<dlc>` for remote), error flags appended (`CRC FORM ACK STUF SHRT FD LONG`); empty string when none. |
+| `:CAN:HEALth?` | Integers: rc (0 ok, -61 no edge), input, bit ns (-1), Vdiff rec / dom mV, common mode rec / dom mV, rise, fall, skew ns, overshoot H, undershoot L mV (-1 = not measured), then value mV and result (1 PASS, 2 FAIL) per check. Limits: docs/hantek/fpga-can.md. |
+| `:CAN:FIND?` | Search input, polarity, levels, rate; replies `<rc>,"<what was found or seen>"` (rc 0 = frames decode). Up to about 10 s. |
 
 Channel queries before any setting since boot queue -230 "Data corrupt or stale" and reply `9.9E37`. The relays latch, so their power-up state is unknown. A setting made with the shell command `fpga afe` counts as known.
 
