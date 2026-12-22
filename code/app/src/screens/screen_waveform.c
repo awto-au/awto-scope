@@ -350,8 +350,9 @@ static void update_trig_ui(const struct scope_cfg *c)
         scope_dig_mv(c, &lo, &hi);
         a2k_fmt_si(vl, sizeof(vl), (float)lo / 1000.0f, "V");
         a2k_fmt_si(vh, sizeof(vh), (float)hi / 1000.0f, "V");
-        snprintf(buf, sizeof(buf), "L%s H%s", vl, vh);
-        set_text(s_tinfo, buf);
+        snprintf(buf, sizeof(buf), "DIG L%s H%s", vl, vh);
+        set_text(s_digtag, buf);
+        set_text(s_tinfo, "");
         lv_obj_set_hidden(s_trig, true);
         return;
     }

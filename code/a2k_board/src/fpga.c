@@ -110,6 +110,14 @@ bool fpga_has_pre(void)
 
 int fpga_write_pre(const struct fpga_trigger *t)
 {
+	if (t->digital && fpga_has_digcap()) {   /* the digital word cap rides with the arm sequence of both capture paths */
+		const uint8_t cap = CLAMP(t->dig_cap, 1u, 4u);
+		const int rc = fpga_write(FPGA_REG_DIGCAP, &cap, 1);
+
+		if (rc) {
+			return rc;
+		}
+	}
 	/* register = ring bytes before the trigger counts, post included */
 	const uint16_t w = t->pre ? (uint16_t)(MIN(t->pre + t->post, FPGA_RING_DEPTH - 2) | FPGA_PRE_EN) : 0;
 	const uint8_t b[2] = { w, w >> 8 };
@@ -219,11 +227,6 @@ int fpga_capture(const struct fpga_trigger *trig, uint16_t *wp_trig)
 	rc = rc ?: fpga_write(FPGA_REG_TEDGE, tcfg, sizeof(tcfg));
 	rc = rc ?: fpga_write(FPGA_REG_DECIM, &decim, 1);
 	rc = rc ?: fpga_write(FPGA_REG_POSTDLY, post, pn);
-	if (rc == 0 && trig->digital && fpga_has_digcap()) {
-		const uint8_t cap = CLAMP(trig->dig_cap, 1u, 4u);
-
-		rc = fpga_write(FPGA_REG_DIGCAP, &cap, 1);
-	}
 	rc = rc ?: fpga_write_pre(trig);
 	rc = rc ?: fpga_write(FPGA_REG_CTRL, &arm, 1);
 	for (int i = 0; rc == 0 && (i < CAPTURE_POLLS || k_uptime_get() < end); i++) {
