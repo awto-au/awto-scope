@@ -220,6 +220,13 @@ static void wait_amps(bool milli)
 		AMPS_FRAMES * FRAME_MS * 5 / 4);
 }
 
+/* Fixed settle (Dan, awto-2000#313): frame 1 after the sequence may straddle the input change, frame 2
+ * is a whole conversion with the new inputs. Autorange stepping after that is the operator's to judge.
+ * Cap: 1 frame (the next comes only when a capacitor charges). Limit: measured slowest frame 2 x1.25. */
+#define SETTLE_FLUSH_FRAMES 2
+#define FLUSH_WORST_MS      1403   /* Diode, awto-2000#313 */
+#define SETTLE_MAX_MS       (FLUSH_WORST_MS * 5 / 4)
+
 /* Ohm, Diode and Continuity share the MEA lines; SELECT cycles Ohm -> Diode -> Continuity -> Ohm, so the presses
  * needed depend on the mode the chip is in now, read from the latest frame (other functions: Ohm after OHM_BASE). */
 static int ohm_pos(void)
@@ -236,6 +243,39 @@ static int ohm_pos(void)
 	return r.unit == DMM_UNIT_OHM && (r.flags & DMM_FLAG_BEEP) ? 2 : 0;
 }
 
+/* Press SELECT until the latest frame shows the target mode: a press can be lost, and the frame is the only
+ * readback. A press is checked after SETTLE_FLUSH_FRAMES new frames (limit SETTLE_MAX_MS); OHM_ATTEMPTS presses in all. */
+#define OHM_ATTEMPTS 2
+static void select_ohm(int target)
+{
+	for (int a = 0; a < OHM_ATTEMPTS; a++) {
+		const int n = (target + 3 - ohm_pos()) % 3;
+
+		if (n == 0) {
+			return;
+		}
+		for (int i = n; i > 0; i--) {
+			select_pulse();
+			k_msleep(i > 1 ? 100 : 0);
+		}
+		struct dmm_reading r;
+		uint32_t first, seq, got = 0;
+		const int64_t t0 = k_uptime_get();
+
+		dmm_reading_get(&r, &first);
+		while (got < SETTLE_FLUSH_FRAMES && k_uptime_get() - t0 < SETTLE_MAX_MS) {
+			if (dmm_reading_get(&r, &seq) != -EAGAIN && seq != first) {
+				first = seq;
+				got++;
+			}
+			k_msleep(FRAME_POLL_MS);
+		}
+	}
+	if (ohm_pos() != target) {
+		LOG_WRN("dmm: meter not in ohm-family mode %d after %d presses", target, OHM_ATTEMPTS);
+	}
+}
+
 static void run_func(enum dmm_func f)
 {
 	for (int i = 0; i < s_func_seq[f].n; i++) {
@@ -246,10 +286,7 @@ static void run_func(enum dmm_func f)
 		} else if (st->op == OP_SELECT) {
 			select_pulse();
 		} else if (st->op == OP_SELECT_OHM) {
-			for (int n = (st->val + 3 - ohm_pos()) % 3; n > 0; n--) {
-				select_pulse();
-				k_msleep(n > 1 ? 100 : 0);
-			}
+			select_ohm(st->val);
 		} else {
 			wait_amps(f == DMM_FN_DCMA || f == DMM_FN_ACMA);
 			if (s_latest[0] & st->val) {
@@ -327,13 +364,6 @@ static int32_t reading_mv(const struct dmm_reading *r)
 	}
 	return v > INT32_MAX ? INT32_MAX : (int32_t)v;
 }
-
-/* Fixed settle (Dan, awto-2000#313): frame 1 after the sequence may straddle the input change, frame 2
- * is a whole conversion with the new inputs. Autorange stepping after that is the operator's to judge.
- * Cap: 1 frame (the next comes only when a capacitor charges). Limit: measured slowest frame 2 x1.25. */
-#define SETTLE_FLUSH_FRAMES 2
-#define FLUSH_WORST_MS      1403   /* Diode, awto-2000#313 */
-#define SETTLE_MAX_MS       (FLUSH_WORST_MS * 5 / 4)
 
 /* Blocks the dmm_front queue for SETTLE_FLUSH_FRAMES new frames, expiry, or a superseding request. */
 static void settle_flush(enum dmm_func f, int64_t t0)
@@ -547,10 +577,11 @@ int dmm_func_set(enum dmm_func f)
 	return 0;
 }
 
-/* Longest sequence: CONT = OHM_BASE 500 + two SELECT pulses (200 each) + 100 ms.
+/* Longest sequence: CONT = OHM_BASE 500 + two SELECT pulses (200 each) + 100 ms + the frame check, twice (select_ohm).
  * Worst switch: into A/mA = two guard probes (sequence + GUARD_WAIT_MS each) + the target sequence + settle. */
 #define SEQ_MAX_MS      1000
-#define SWITCH_WORST_MS (2 * (SEQ_MAX_MS + GUARD_WAIT_MS) + SEQ_MAX_MS + SETTLE_MAX_MS)
+#define OHM_SEQ_MAX_MS  (500 + OHM_ATTEMPTS * (2 * 200 + 100 + SETTLE_MAX_MS))
+#define SWITCH_WORST_MS (2 * (SEQ_MAX_MS + GUARD_WAIT_MS) + OHM_SEQ_MAX_MS + SETTLE_MAX_MS)
 
 bool dmm_settling(void)
 {
