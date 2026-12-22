@@ -14,6 +14,10 @@
 #include "a2k_board/power.h"
 #include "a2k_board/unit_id.h"
 #include "fw_version.h"
+#include "scope_arena.h"
+#ifdef CONFIG_AW2_ISR_STACK_WATCH
+#include "a2k_board/isr_stack_watch.h"
+#endif
 
 #ifndef SCPI_ERROR_DATA_OUT_OF_RANGE
 #define SCPI_ERROR_DATA_OUT_OF_RANGE (-222)
@@ -203,6 +207,45 @@ scpi_result_t scpi_sys_usbmode_q(scpi_t *ctx)
 
 	SCPI_ChoiceToName(s_usbmode, persist_usb_mode_get(), &name);
 	SCPI_ResultMnemonic(ctx, name);
+	return SCPI_RES_OK;
+}
+
+/* :SYSTem:STACks?: one "<name>,<size>,<unused>" text per thread stack (INIT_STACKS fill), plus "isr" and the last
+ * arena owner (cal, can). Bench: scripts/stack_tour.py, awto-2000#404. */
+static void stack_row(scpi_t *ctx, const char *name, size_t size, size_t unused)
+{
+	char row[40];
+
+	snprintf(row, sizeof(row), "%s,%u,%u", name, (unsigned int)size, (unsigned int)unused);
+	SCPI_ResultText(ctx, row);
+}
+
+static void stack_thread(const struct k_thread *t, void *user)
+{
+	size_t unused;
+	const char *name = k_thread_name_get((k_tid_t)t);
+
+	if (t == arena_last_owner() || k_thread_stack_space_get(t, &unused) != 0) {
+		return;
+	}
+	stack_row(user, name ? name : "?", t->stack_info.size, unused);
+}
+
+scpi_result_t scpi_sys_stacks_q(scpi_t *ctx)
+{
+	const struct k_thread *a = arena_last_owner();
+	size_t unused;
+
+	k_thread_foreach_unlocked(stack_thread, ctx);
+	if (a && k_thread_stack_space_get(a, &unused) == 0) {
+		stack_row(ctx, k_thread_name_get((k_tid_t)a), a->stack_info.size, unused);
+	}
+#ifdef CONFIG_AW2_ISR_STACK_WATCH
+	size_t size;
+
+	unused = isr_stack_unused(&size);
+	stack_row(ctx, "isr", size, unused);
+#endif
 	return SCPI_RES_OK;
 }
 

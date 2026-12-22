@@ -45,6 +45,7 @@ scpi_result_t scpi_cal_valid_q(scpi_t *ctx);
 scpi_result_t scpi_sys_usbmode(scpi_t *ctx);
 scpi_result_t scpi_sys_usbmode_q(scpi_t *ctx);
 scpi_result_t scpi_sys_uid_q(scpi_t *ctx);
+scpi_result_t scpi_sys_stacks_q(scpi_t *ctx);
 scpi_result_t scpi_curs_mode(scpi_t *ctx);
 scpi_result_t scpi_curs_mode_q(scpi_t *ctx);
 scpi_result_t scpi_curs_source(scpi_t *ctx);
@@ -102,6 +103,7 @@ scpi_result_t scpi_curs_ixdel_q(scpi_t *ctx);
 	{ .pattern = "SYSTem:SERial?", .callback = scpi_sys_serial_q }, \
 	{ .pattern = "SYSTem:BATTery?", .callback = scpi_sys_batt_q }, \
 	{ .pattern = "SYSTem:UID?", .callback = scpi_sys_uid_q }, \
+	{ .pattern = "SYSTem:STACks?", .callback = scpi_sys_stacks_q }, \
 	{ .pattern = "SYSTem:USBMode", .callback = scpi_sys_usbmode }, \
 	{ .pattern = "SYSTem:USBMode?", .callback = scpi_sys_usbmode_q }, \
 	{ .pattern = "CURSor:MODE", .callback = scpi_curs_mode }, \

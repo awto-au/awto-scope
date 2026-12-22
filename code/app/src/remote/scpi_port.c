@@ -56,7 +56,7 @@ void scpi_port_init(struct scpi_port *p, void (*out)(void *arg, const char *data
 
 /* ── USB CDC ACM ─────────────────────────────────────────────────────── */
 
-#define USB_STACK_SIZE 1680   /* 1.25 x measured peak, awto-2000#292 */
+#define USB_STACK_SIZE 1728   /* 1.25 x tour peak, bench/results/stack_tour/20261223-043822.json (awto-2000#404) */
 /* Above capture (5) and the UI (main 6): replies never wait out a render (awto-2000#289) */
 #define USB_PRIORITY   4
 

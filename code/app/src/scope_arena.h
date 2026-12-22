@@ -16,4 +16,7 @@ void arena_give(void);
 /* Owner thread was told to exit: waits up to wait for it, then hands the block back. False = still running. */
 bool arena_end(k_timeout_t wait);
 
+/* Last thread that ran on the block, or NULL after a data user: for the stack peak query (:SYSTem:STACks?). */
+struct k_thread *arena_last_owner(void);
+
 #endif /* SCOPE_ARENA_H */

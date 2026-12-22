@@ -225,7 +225,7 @@ static K_WORK_DEFINE(s_front_work, front_work_fn);
 
 /* Own queue: the sequences sleep for seconds and sysworkq also runs the USB CDC ACM work (SCPI).
  * Low priority: the ~1 s sequences must not starve the UI or capture threads. */
-#define FRONT_STACK 928   /* 1.25 x the tour peak, bench/results/stack_tour/20261223-005607.json (awto-2000#400) */
+#define FRONT_STACK 928   /* 1.25 x tour peak, bench/results/stack_tour/20261223-043822.json (awto-2000#404) */
 #define FRONT_PRIO  10     /* with the other background threads */
 static K_THREAD_STACK_DEFINE(s_front_stack, FRONT_STACK);
 static struct k_work_q s_front_q;

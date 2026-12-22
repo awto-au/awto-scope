@@ -15,6 +15,7 @@
 #include "screens/screen_can.h"
 #endif
 #include "screens/screen_home.h"
+#include "screens/screen_auto.h"
 #include "screens/screen_splash.h"
 #include "screens/screen_waveform.h"
 #include "screens/screen_dmm.h"
@@ -48,7 +49,16 @@ static void go(const a2k_screen_ops_t *ops)
  * key and return by themselves; bench commands post DIAG_KEY_SHOW for the log. */
 static bool app_key(uint8_t key)
 {
-	switch (key) {   /* bench shell `screen`: map to the panel key, so the screen logic stays in one place */
+	switch (key) {   /* bench shell `screen`: pages without a panel key, then the panel keys */
+#if defined(CONFIG_AW2_KEY_TEST)
+	case UI_SCREEN_HOME:    go(&screen_home_ops); return true;
+	case UI_SCREEN_KEYTEST: go(&screen_boot_ops); return true;
+	case UI_SCREEN_REGS:    go(&screen_diagpage_ops); return true;
+#endif
+	case UI_SCREEN_AUTO:    go(&screen_auto_ops); return true;
+	default: break;
+	}
+	switch (key) {   /* map to the panel key, so the screen logic stays in one place */
 	case UI_SCREEN_SCOPE: key = KEY_SCOPE; break;
 	case UI_SCREEN_DMM:   key = KEY_DMM; break;
 	case UI_SCREEN_COMB:  key = KEY_HEAD; break;
@@ -115,7 +125,10 @@ static int cmd_screen(const struct shell *sh, size_t argc, char **argv)
 {
 	static const struct { const char *n; uint8_t key; } t[] = {
 		{ "scope", UI_SCREEN_SCOPE }, { "dmm", UI_SCREEN_DMM }, { "combined", UI_SCREEN_COMB },
-		{ "awg", UI_SCREEN_AWG }, { "menu", UI_SCREEN_MENU },
+		{ "awg", UI_SCREEN_AWG }, { "menu", UI_SCREEN_MENU }, { "auto", UI_SCREEN_AUTO },
+#if defined(CONFIG_AW2_KEY_TEST)
+		{ "home", UI_SCREEN_HOME }, { "keytest", UI_SCREEN_KEYTEST }, { "regs", UI_SCREEN_REGS },
+#endif
 	};
 
 	for (size_t i = 0; argc > 1 && i < ARRAY_SIZE(t); i++) {
@@ -123,10 +136,10 @@ static int cmd_screen(const struct shell *sh, size_t argc, char **argv)
 			return supervisor_post(MSG_KEYPAD, t[i].key);
 		}
 	}
-	shell_error(sh, "screen scope|dmm|combined|awg|menu");
+	shell_error(sh, "screen scope|dmm|combined|awg|menu|auto|home|keytest|regs");
 	return -EINVAL;
 }
-SHELL_CMD_ARG_REGISTER(screen, NULL, "screen <scope|dmm|combined|awg|menu>: switch mode screen", cmd_screen, 2, 0);
+SHELL_CMD_ARG_REGISTER(screen, NULL, "screen <scope|dmm|combined|awg|menu|auto|home|keytest|regs>: switch screen", cmd_screen, 2, 0);
 #endif
 
 int main(void)

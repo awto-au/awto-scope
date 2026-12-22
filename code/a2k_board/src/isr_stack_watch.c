@@ -2,6 +2,7 @@
 #include <zephyr/kernel.h>
 #include <zephyr/init.h>
 #include <zephyr/logging/log.h>
+#include "a2k_board/isr_stack_watch.h"
 
 LOG_MODULE_REGISTER(isr_watch, LOG_LEVEL_INF);
 
@@ -13,15 +14,23 @@ LOG_MODULE_REGISTER(isr_watch, LOG_LEVEL_INF);
 
 K_KERNEL_STACK_ARRAY_DECLARE(z_interrupt_stacks, CONFIG_MP_MAX_NUM_CPUS, CONFIG_ISR_STACK_SIZE);
 
-static void watch_fn(struct k_work *w)
+size_t isr_stack_unused(size_t *size)
 {
 	const volatile uint8_t *buf = K_KERNEL_STACK_BUFFER(z_interrupt_stacks[0]);
-	size_t size = K_KERNEL_STACK_SIZEOF(z_interrupt_stacks[0]);
 	size_t unused = 0;
 
-	while (unused < size && buf[unused] == 0xaa) {
+	*size = K_KERNEL_STACK_SIZEOF(z_interrupt_stacks[0]);
+	while (unused < *size && buf[unused] == 0xaa) {
 		unused++;
 	}
+	return unused;
+}
+
+static void watch_fn(struct k_work *w)
+{
+	size_t size;
+	const size_t unused = isr_stack_unused(&size);
+
 	if (unused < FLOOR_B) {
 		LOG_ERR("ISR stack headroom %u of %u B", (unsigned int)unused, (unsigned int)size);
 		k_panic();

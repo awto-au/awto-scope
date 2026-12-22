@@ -10,6 +10,7 @@
 #include "screens/screen_common.h"
 #include "a2k/ui/screen_mgr.h"
 #include "a2k_board/awg.h"
+#include "a2k_board/supervisor.h"
 #include "fonts/aw_font_syms.h"
 #include <errno.h>
 #include <stdio.h>
@@ -340,9 +341,8 @@ static int cmd_awgscreen(const struct shell *sh, size_t argc, char **argv)
 {
 	ARG_UNUSED(argc);
 	ARG_UNUSED(argv);
-	a2k_screen_set_root(&screen_awg_ops, NULL);
 	shell_print(sh, "AWG screen");
-	return 0;
+	return supervisor_post(MSG_KEYPAD, UI_SCREEN_AWG);   /* the main thread owns LVGL */
 }
 SHELL_CMD_REGISTER(awgscreen, NULL, "open the AWG screen", cmd_awgscreen);
 

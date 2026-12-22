@@ -15,6 +15,7 @@ static K_THREAD_STACK_DEFINE(s_arena, ARENA_SIZE);
 static K_MUTEX_DEFINE(s_mtx);
 static bool s_held;
 static struct k_thread *s_owner;
+static struct k_thread *s_last;   /* last thread owner: its stack stays readable until a data user takes the block */
 
 /* Worst waits seen, for the bench (`arena stat`): join of an owner that had finished / arena_end waits. */
 static struct { uint32_t join_n, join_max_us, join_exp, end_n, end_max_us, end_exp; } s_st;
@@ -61,10 +62,16 @@ void *arena_take(struct k_thread *owner)
 	if (!s_held) {
 		s_held = true;
 		s_owner = owner;
+		s_last = owner;
 		p = block();
 	}
 	k_mutex_unlock(&s_mtx);
 	return p;
+}
+
+struct k_thread *arena_last_owner(void)
+{
+	return s_last;
 }
 
 void arena_give(void)

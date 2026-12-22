@@ -52,4 +52,10 @@
 #define UI_SCREEN_AWG    0xD3
 #define UI_SCREEN_MENU   0xD4
 
+/* `screen auto|home|keytest|regs`: the pages reached only through Menu keys otherwise. */
+#define UI_SCREEN_HOME    0xD5
+#define UI_SCREEN_KEYTEST 0xD6
+#define UI_SCREEN_REGS    0xD7
+#define UI_SCREEN_AUTO    0xD8
+
 #endif /* AW2_SCREENS_KEYS_H */
