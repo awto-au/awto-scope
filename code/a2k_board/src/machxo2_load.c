@@ -14,6 +14,7 @@
 #include <zephyr/logging/log.h>
 #include <zephyr/shell/shell.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 #include "a2k/util/hexarg.h"
 #include "a2k_board/machxo2_sspi.h"
@@ -611,5 +612,512 @@ SHELL_SUBCMD_ADD((fpga), status, NULL, "SSPI: IDCODE, USERCODE, TraceID, status"
 SHELL_SUBCMD_ADD((fpga), refresh, NULL, "REFRESH (reload from CF), then IDs", cmd_refresh, 1, 0);
 SHELL_SUBCMD_ADD((fpga), load, &sub_fpga_load, "SRAM load: v07-refresh | sram --yes", NULL, 1, 0);
 SHELL_SUBCMD_ADD((fpga), probe, &sub_fpga_probe, "probe image runtime SPI: rd | wr | hb", NULL, 1, 0);
+
+/* ---- scratch: pinlink MCU<->FPGA continuity test (awto-2000#238), not for main ---- */
+#define PLB "/mnt/2tb/git/pluribus/tmp/aw2_probes/pin_link_"
+#define PL_INC(sym, name)                                                                         \
+	__asm__(".section .rodata." #sym ",\"a\"\n.balign 4\n.global " #sym "\n" #sym ":\n.incbin \"" PLB name "/impl1/probe_impl1.bit\"\n.global " #sym "_end\n" #sym "_end:\n.previous\n")
+PL_INC(pl_img0, "nopull");
+PL_INC(pl_img1, "up");
+PL_INC(pl_img2, "down");
+extern const uint8_t pl_img0[], pl_img0_end[], pl_img1[], pl_img1_end[], pl_img2[], pl_img2_end[];
+
+static const uint32_t pl_gb[5] = { 0x40010800, 0x40010C00, 0x40011000, 0x40011400, 0x40011800 };
+#define GREG(p, off) (*(volatile uint32_t *)(pl_gb[p] + (off)))
+struct plpin { uint8_t port, pin; };
+static const struct plpin pl_cand[] = {
+	{0,1},{0,2},{0,15},{1,1},{1,2},{1,3},{1,9},{1,10},{1,11},{2,0},{2,2},{2,8},{2,9},{2,10},{2,11},{2,12},
+	{2,13},{2,14},{3,2},{3,6},{4,2},{4,4},
+};
+#define PL_N ARRAY_SIZE(pl_cand)
+
+static uint32_t pl_getnib(int p, int pin)
+{
+	return (GREG(p, pin < 8 ? 0 : 4) >> ((pin & 7) * 4)) & 0xF;
+}
+
+static void pl_setnib(int p, int pin, uint32_t nib)
+{
+	volatile uint32_t *r = &GREG(p, pin < 8 ? 0 : 4);
+	int sh = (pin & 7) * 4;
+
+	*r = (*r & ~(0xFu << sh)) | (nib << sh);
+}
+
+static void pl_odr(int p, int pin, int v)
+{
+	GREG(p, 0x10) = v ? BIT(pin) : BIT(pin + 16);
+}
+
+static void pl_idr(uint16_t o[5])
+{
+	for (int p = 0; p < 5; p++) {
+		o[p] = GREG(p, 8);
+	}
+}
+
+static const uint8_t *pl_img(int v, uint32_t *len)
+{
+	static const uint8_t *const b[3] = { pl_img0, pl_img1, pl_img2 };
+	static const uint8_t *const e[3] = { pl_img0_end, pl_img1_end, pl_img2_end };
+
+	*len = e[v] - b[v];
+	return b[v];
+}
+
+static int pl_rd(uint8_t reg, uint8_t *dst, size_t n)
+{
+	uint8_t tx[2 + PROBE_MAX_DUMMY + 16], rx[sizeof(tx)];
+	size_t total = 2 + PROBE_MAX_DUMMY + n;
+
+	memset(tx, 0xFF, total);
+	tx[0] = 0xA0;
+	tx[1] = reg;
+	const struct spi_buf tb = { .buf = tx, .len = total }, rb = { .buf = rx, .len = total };
+	const struct spi_buf_set txs = { .buffers = &tb, .count = 1 }, rxs = { .buffers = &rb, .count = 1 };
+	int rc = aw2_spi1_transceive(&s_rt, &txs, &rxs);
+
+	if (rc) {
+		return rc;
+	}
+	int mi = a2k_probe_marker(rx, PROBE_MAX_DUMMY);
+
+	if (mi < 0) {
+		return -ENODEV;
+	}
+	memcpy(dst, &rx[mi + 1], n);
+	return 0;
+}
+
+static int pl_wr(uint8_t reg, const uint8_t *d, size_t n)
+{
+	uint8_t tx[2 + 16];
+
+	tx[0] = 0xA8;
+	tx[1] = reg;
+	memcpy(&tx[2], d, n);
+	const struct spi_buf tb = { .buf = tx, .len = 2 + n };
+	const struct spi_buf_set txs = { .buffers = &tb, .count = 1 };
+
+	return aw2_spi1_write(&s_rt, &txs);
+}
+
+static void pl_hex(char *o, const uint8_t *d, size_t n)
+{
+	for (size_t i = 0; i < n; i++) {
+		sprintf(o + 2 * i, "%02x", d[i]);
+	}
+}
+
+static void pl_afio(const struct shell *sh)
+{
+	volatile uint32_t *apb2 = (volatile uint32_t *)0x40021018;
+	volatile uint32_t *mapr = (volatile uint32_t *)0x40010004;
+
+	*apb2 |= BIT(0);
+	uint32_t m = *mapr;
+
+	if (((m >> 24) & 7) != 2) {
+		*mapr = (m & ~(7u << 24)) | (2u << 24);
+	}
+	shell_print(sh, "PL afio mapr 0x%08x -> 0x%08x", m, *mapr);
+}
+
+static int pl_lock(void)
+{
+	k_mutex_lock(&s_lock, K_FOREVER);
+	PARK_ACQ();
+	return 0;
+}
+
+static void pl_unlock(void)
+{
+	UNPARK_ACQ();
+	k_mutex_unlock(&s_lock);
+}
+
+static int cmd_pl_load(const struct shell *sh, size_t argc, char **argv)
+{
+	int v = strtoul(argv[1], NULL, 0);
+	uint32_t len;
+
+	if (v < 0 || v > 2) {
+		return -EINVAL;
+	}
+	const uint8_t *img = pl_img(v, &len);
+
+	pl_lock();
+	int rc = load_image(sh, img, len, crc32_ieee(img, len));
+
+	pl_unlock();
+	shell_print(sh, "PL load v%d len %u rc %d", v, len, rc);
+	return rc;
+}
+
+static void pl_save_all(uint32_t *nib, uint16_t *odr)
+{
+	for (unsigned i = 0; i < PL_N; i++) {
+		nib[i] = pl_getnib(pl_cand[i].port, pl_cand[i].pin);
+		odr[i] = !!(GREG(pl_cand[i].port, 0xC) & BIT(pl_cand[i].pin));
+	}
+}
+
+static void pl_restore_all(const uint32_t *nib, const uint16_t *odr)
+{
+	for (unsigned i = 0; i < PL_N; i++) {
+		pl_odr(pl_cand[i].port, pl_cand[i].pin, odr[i]);
+		pl_setnib(pl_cand[i].port, pl_cand[i].pin, nib[i]);
+	}
+}
+
+static int cmd_pl_idr(const struct shell *sh, size_t argc, char **argv)
+{
+	uint16_t v[5];
+
+	pl_afio(sh);
+	pl_idr(v);
+	shell_print(sh, "PL idr A %04x B %04x C %04x D %04x E %04x", v[0], v[1], v[2], v[3], v[4]);
+	for (unsigned i = 0; i < PL_N; i++) {
+		shell_print(sh, "PL cfg P%c%d nib %x odr %d", 'A' + pl_cand[i].port, pl_cand[i].pin,
+			    pl_getnib(pl_cand[i].port, pl_cand[i].pin),
+			    !!(GREG(pl_cand[i].port, 0xC) & BIT(pl_cand[i].pin)));
+	}
+	return 0;
+}
+
+/* MCU pin -> FPGA pad: each candidate pin driven 1,0,1,1,0,0,1,0 (others untouched), pad levels read after each step. */
+static int cmd_pl_fwd(const struct shell *sh, size_t argc, char **argv)
+{
+	static const uint8_t pat[8] = { 1, 0, 1, 1, 0, 0, 1, 0 };
+	uint8_t b[9], rd[8][9];
+	char hx[8 * 9 * 2 + 1];
+
+	pl_afio(sh);
+	pl_lock();
+	if (pl_rd(0x20, b, 9)) {
+		pl_unlock();
+		shell_error(sh, "PL fwd: no probe image");
+		return -ENODEV;
+	}
+	pl_hex(hx, b, 9);
+	shell_print(sh, "PL base %s", hx);
+	for (unsigned i = 0; i < PL_N; i++) {
+		int p = pl_cand[i].port, pin = pl_cand[i].pin, rc = 0;
+		uint32_t nib = pl_getnib(p, pin);
+		int odr = !!(GREG(p, 0xC) & BIT(pin));
+
+		int ok = 0;
+
+		pl_setnib(p, pin, 0x2);
+		for (int s = 0; s < 8 && !rc; s++) {
+			uint16_t id[5];
+
+			pl_odr(p, pin, pat[s]);
+			k_busy_wait(3);
+			pl_idr(id);
+			ok += ((id[p] >> pin) & 1) == pat[s];
+			rc = pl_rd(0x20, rd[s], 9);
+		}
+		pl_odr(p, pin, odr);
+		pl_setnib(p, pin, nib);
+		for (int s = 0; s < 8; s++) {
+			pl_hex(hx + s * 18, rd[s], 9);
+		}
+		shell_print(sh, "PL fwd P%c%d rc %d drv %d/8 %s", 'A' + p, pin, rc, ok, hx);
+	}
+	pl_unlock();
+	return 0;
+}
+
+/* FPGA pad -> MCU pin: pad driven 1,0,0,1,0,1 by the probe image (one at a time, mask), all candidate MCU pins read as inputs with a pull. */
+static int cmd_pl_rev(const struct shell *sh, size_t argc, char **argv)
+{
+	static const uint8_t pat[6] = { 1, 0, 0, 1, 0, 1 };
+	int up = !strcmp(argv[1], "up");
+	uint32_t mask = strtoul(argv[2], NULL, 16);
+	uint32_t nib[PL_N];
+	uint16_t odr[PL_N], v[6][5];
+	uint8_t w[8], chk[4];
+
+	pl_afio(sh);
+	pl_lock();
+	if (pl_rd(0x14, chk, 4)) {
+		pl_unlock();
+		shell_error(sh, "PL rev: no probe image");
+		return -ENODEV;
+	}
+	pl_save_all(nib, odr);
+	for (unsigned i = 0; i < PL_N; i++) {
+		pl_odr(pl_cand[i].port, pl_cand[i].pin, up);
+		pl_setnib(pl_cand[i].port, pl_cand[i].pin, 0x8);
+	}
+	k_busy_wait(50);
+	pl_idr(v[0]);
+	shell_print(sh, "PL rev %s base %04x %04x %04x %04x %04x", argv[1], v[0][0], v[0][1], v[0][2], v[0][3], v[0][4]);
+	for (int i = 0; i < 22; i++) {
+		if (!(mask & BIT(i))) {
+			continue;
+		}
+		int fok = 0;
+
+		for (int s = 0; s < 6; s++) {
+			uint32_t oe = BIT(i), out = pat[s] ? BIT(i) : 0;
+			uint8_t self[3];
+
+			sys_put_le32(oe, w);
+			sys_put_le32(out, w + 4);
+			int wrc = pl_wr(0x14, w, 8);
+
+			k_busy_wait(20);
+			pl_idr(v[s]);
+			if (s == 0) {
+				uint8_t rb[8] = { 0 };
+				int rrc = pl_rd(0x14, rb, 8);
+
+				shell_print(sh, "PL dbg pad %d wr rc %d rd rc %d regs %02x%02x%02x%02x %02x%02x%02x%02x", i, wrc, rrc,
+					    rb[0], rb[1], rb[2], rb[3], rb[4], rb[5], rb[6], rb[7]);
+			}
+			if (!pl_rd(0x20, self, 3)) {
+				fok += ((sys_get_le24(self) >> i) & 1) == pat[s];
+			}
+		}
+		memset(w, 0, 8);
+		pl_wr(0x14, w, 8);
+		shell_print(sh, "PL rev %s pad %d self %d/6 %04x%04x%04x%04x%04x %04x%04x%04x%04x%04x %04x%04x%04x%04x%04x %04x%04x%04x%04x%04x %04x%04x%04x%04x%04x %04x%04x%04x%04x%04x",
+			    argv[1], i, fok, v[0][0], v[0][1], v[0][2], v[0][3], v[0][4], v[1][0], v[1][1], v[1][2], v[1][3], v[1][4],
+			    v[2][0], v[2][1], v[2][2], v[2][3], v[2][4], v[3][0], v[3][1], v[3][2], v[3][3], v[3][4],
+			    v[4][0], v[4][1], v[4][2], v[4][3], v[4][4], v[5][0], v[5][1], v[5][2], v[5][3], v[5][4]);
+	}
+	pl_restore_all(nib, odr);
+	pl_unlock();
+	return 0;
+}
+
+/* Pulse each candidate pin low 200 us with the probe image loaded; USERCODE != probe afterwards = FPGA reconfigured (PROGRAMN-like). */
+static int cmd_pl_pgn(const struct shell *sh, size_t argc, char **argv)
+{
+	int v = strtoul(argv[1], NULL, 0);
+	uint32_t len, uc, st;
+	const uint8_t *img = pl_img(v, &len);
+
+	pl_afio(sh);
+	pl_lock();
+	for (unsigned i = 0; i < PL_N; i++) {
+		int p = pl_cand[i].port, pin = pl_cand[i].pin;
+		uint32_t nib = pl_getnib(p, pin);
+		int odr = !!(GREG(p, 0xC) & BIT(pin));
+
+		if (read32(F_USERCODE, &uc) || uc != UC_PROBE) {
+			load_image(NULL, img, len, crc32_ieee(img, len));
+		}
+		pl_odr(p, pin, 0);
+		pl_setnib(p, pin, 0x2);
+		k_busy_wait(200);
+		pl_odr(p, pin, odr);
+		pl_setnib(p, pin, nib);
+		k_busy_wait(4000);
+		int r1 = read32(F_USERCODE, &uc), r2 = read32(F_STATUS, &st);
+
+		shell_print(sh, "PL pgn P%c%d uc 0x%08x st 0x%08x rc %d %d %s", 'A' + p, pin, uc, st, r1, r2,
+			    uc == UC_PROBE ? "no-effect" : "RECONFIGURED");
+	}
+	load_image(NULL, img, len, crc32_ieee(img, len));
+	pl_unlock();
+	return 0;
+}
+
+/* REFRESH while all candidate MCU pins are pulled inputs: log every change of their levels (INITN / DONE / pads going Z). */
+static int cmd_pl_refresh(const struct shell *sh, size_t argc, char **argv)
+{
+	int up = !strcmp(argv[1], "up");
+	uint32_t nib[PL_N], mask[5] = { 0 }, ev_t[40];
+	uint16_t odr[PL_N], ev[40][5], last[5], cur[5];
+	int n = 0;
+
+	pl_afio(sh);
+	for (unsigned i = 0; i < PL_N; i++) {
+		mask[pl_cand[i].port] |= BIT(pl_cand[i].pin);
+	}
+	pl_lock();
+	pl_save_all(nib, odr);
+	for (unsigned i = 0; i < PL_N; i++) {
+		pl_odr(pl_cand[i].port, pl_cand[i].pin, up);
+		pl_setnib(pl_cand[i].port, pl_cand[i].pin, 0x8);
+	}
+	k_busy_wait(50);
+	pl_idr(last);
+	for (int p = 0; p < 5; p++) {
+		last[p] &= mask[p];
+	}
+	(void)xfer(F_REFRESH, NULL, 0);
+	uint32_t t0 = k_cycle_get_32();
+
+	while (us_since(t0) < 3000) {
+		pl_idr(cur);
+		bool ch = false;
+
+		for (int p = 0; p < 5; p++) {
+			cur[p] &= mask[p];
+			ch |= cur[p] != last[p];
+		}
+		if (ch && n < 40) {
+			ev_t[n] = us_since(t0);
+			memcpy(ev[n], cur, sizeof(cur));
+			memcpy(last, cur, sizeof(cur));
+			n++;
+		}
+	}
+	pl_restore_all(nib, odr);
+	pl_unlock();
+	shell_print(sh, "PL refresh %s events %d", argv[1], n);
+	for (int i = 0; i < n; i++) {
+		shell_print(sh, "PL ev t=%u us A %04x B %04x C %04x D %04x E %04x", ev_t[i], ev[i][0], ev[i][1], ev[i][2], ev[i][3], ev[i][4]);
+	}
+	return 0;
+}
+
+/* PE1 low for <us>; probe levels sampled mid-low, SSPI IDCODE/USERCODE/STATUS polled before, during and after. */
+static int cmd_pl_pe1(const struct shell *sh, size_t argc, char **argv)
+{
+	uint32_t low_us = strtoul(argv[1], NULL, 0), id, uc, st, t_hi;
+	uint8_t lv0[9] = { 0 }, lv1[9] = { 0 }, lv2[9] = { 0 };
+	char h0[19], h1[19], h2[19];
+	int rl0, rl1 = -1, rl2;
+
+	pl_lock();
+	read32(F_IDCODE, &id);
+	read32(F_USERCODE, &uc);
+	read32(F_STATUS, &st);
+	rl0 = pl_rd(0x20, lv0, 9);
+	shell_print(sh, "PL pe1 pre id 0x%08x uc 0x%08x st 0x%08x lv rc %d", id, uc, st, rl0);
+	uint32_t t0 = k_cycle_get_32();
+
+	GREG(4, 0x10) = BIT(17);   /* PE1 low */
+	if (low_us >= 400) {
+		k_busy_wait(low_us / 2);
+		rl1 = pl_rd(0x20, lv1, 9);
+		uint32_t i2 = 0, u2 = 0, s2 = 0;
+
+		read32(F_IDCODE, &i2);
+		read32(F_USERCODE, &u2);
+		read32(F_STATUS, &s2);
+		shell_print(sh, "PL pe1 mid id 0x%08x uc 0x%08x st 0x%08x lv rc %d (at %u us)", i2, u2, s2, rl1, us_since(t0));
+	}
+	while (us_since(t0) < low_us) {
+	}
+	GREG(4, 0x10) = BIT(1);    /* PE1 high */
+	t_hi = k_cycle_get_32();
+	uint32_t pid = 0xdeadbeef, puc = 0xdeadbeef, pst = 0xdeadbeef;
+	int ev = 0;
+
+	while (us_since(t_hi) < 120000 && ev < 14) {
+		read32(F_IDCODE, &id);
+		read32(F_USERCODE, &uc);
+		read32(F_STATUS, &st);
+		if (id != pid || uc != puc || (st & 0x3300) != (pst & 0x3300)) {
+			shell_print(sh, "PL pe1 +%u us id 0x%08x uc 0x%08x st 0x%08x", us_since(t_hi), id, uc, st);
+			pid = id; puc = uc; pst = st;
+			ev++;
+		}
+		k_busy_wait(100);
+	}
+	k_busy_wait(2000);
+	rl2 = pl_rd(0x20, lv2, 9);
+	pl_hex(h0, lv0, 9); pl_hex(h1, lv1, 9); pl_hex(h2, lv2, 9);
+	shell_print(sh, "PL pe1 lv pre %s(rc %d) mid %s(rc %d) post %s(rc %d)", h0, rl0, h1, rl1, h2, rl2);
+	pl_unlock();
+	return 0;
+}
+
+/* PE1 low for <ms>, then high: poll SSPI id/usercode/status + probe pad levels every ~1 ms, print on change. */
+static int cmd_pl_pe1l(const struct shell *sh, size_t argc, char **argv)
+{
+	uint32_t low_us = strtoul(argv[1], NULL, 0) * 1000U, post_us = strtoul(argv[2], NULL, 0) * 1000U;
+	uint32_t id, uc, st, pid = 1, puc = 1, pst = 1;
+	uint8_t lv[9], plv[9] = { 0 };
+	int rc, prc = 99, ev = 0;
+	char h[19];
+
+	bool quiet = argc > 3;
+
+	pl_lock();
+	uint32_t t0 = k_cycle_get_32();
+	bool high = false;
+
+	GREG(4, 0x10) = BIT(17);
+	for (;;) {
+		uint32_t t = us_since(t0);
+
+		if (!high && t >= low_us) {
+			GREG(4, 0x10) = BIT(1);
+			high = true;
+			ev = 0;
+			pid = puc = pst = 1;
+			shell_print(sh, "PL pe1l PE1 high at %u us", t);
+		}
+		if (t >= low_us + post_us) {
+			break;
+		}
+		if (high && quiet) {
+			k_busy_wait(1000);
+			continue;
+		}
+		id = uc = st = 0;
+		read32(F_IDCODE, &id);
+		read32(F_USERCODE, &uc);
+		read32(F_STATUS, &st);
+		memset(lv, 0, sizeof(lv));
+		rc = pl_rd(0x20, lv, 9);
+		if ((id != pid || uc != puc || (st & 0x3300) != (pst & 0x3300) || rc != prc || memcmp(lv, plv, 9)) && ev < 24) {
+			pl_hex(h, lv, 9);
+			shell_print(sh, "PL pe1l t=%u us %s id 0x%08x uc 0x%08x st 0x%08x lv rc %d %s", t, high ? "hi" : "LO", id, uc, st, rc, h);
+			pid = id; puc = uc; pst = st; prc = rc; memcpy(plv, lv, 9);
+			ev++;
+		}
+		k_busy_wait(500);
+	}
+	GREG(4, 0x10) = BIT(1);
+	if (quiet) {
+		id = uc = st = 0;
+		read32(F_IDCODE, &id);
+		read32(F_USERCODE, &uc);
+		read32(F_STATUS, &st);
+		shell_print(sh, "PL pe1l quiet end id 0x%08x uc 0x%08x st 0x%08x", id, uc, st);
+	}
+	pl_unlock();
+	return 0;
+}
+
+static int cmd_pl_drv(const struct shell *sh, size_t argc, char **argv)
+{
+	int p = argv[1][0] - 'a', pin = strtoul(argv[2], NULL, 0);
+	uint32_t nib = pl_getnib(p, pin);
+	int odr = !!(GREG(p, 0xC) & BIT(pin));
+
+	pl_afio(sh);
+	pl_setnib(p, pin, 0x2);
+	for (int v = 0; v < 2; v++) {
+		pl_odr(p, pin, v);
+		k_busy_wait(20);
+		shell_print(sh, "PL drv %s%d set %d nib %x idr %d odr %d", argv[1], pin, v, pl_getnib(p, pin),
+			    !!(GREG(p, 8) & BIT(pin)), !!(GREG(p, 0xC) & BIT(pin)));
+	}
+	pl_odr(p, pin, odr);
+	pl_setnib(p, pin, nib);
+	return 0;
+}
+
+SHELL_STATIC_SUBCMD_SET_CREATE(sub_pinlink,
+	SHELL_CMD_ARG(load, NULL, "load <0 nopull|1 up|2 down>", cmd_pl_load, 2, 0),
+	SHELL_CMD_ARG(idr, NULL, "idr", cmd_pl_idr, 1, 0),
+	SHELL_CMD_ARG(drv, NULL, "drv <a-e> <pin>", cmd_pl_drv, 3, 0),
+	SHELL_CMD_ARG(fwd, NULL, "fwd", cmd_pl_fwd, 1, 0),
+	SHELL_CMD_ARG(rev, NULL, "rev <up|down> <padmask hex>", cmd_pl_rev, 3, 0),
+	SHELL_CMD_ARG(pgn, NULL, "pgn <variant>", cmd_pl_pgn, 2, 0),
+	SHELL_CMD_ARG(refresh, NULL, "refresh <up|down>", cmd_pl_refresh, 2, 0),
+	SHELL_CMD_ARG(pe1, NULL, "pe1 <low us>", cmd_pl_pe1, 2, 0),
+	SHELL_CMD_ARG(pe1l, NULL, "pe1l <low ms> <post ms>", cmd_pl_pe1l, 3, 1),
+	SHELL_SUBCMD_SET_END);
+SHELL_CMD_REGISTER(pinlink, &sub_pinlink, "scratch MCU-FPGA continuity", NULL);
 
 #endif
