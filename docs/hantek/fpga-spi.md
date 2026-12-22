@@ -90,6 +90,11 @@ All runtime transactions: CS LOW → 2-byte command+register header → optional
 | 10 V | 0x68 | 011 | 1 | 0 |
 
 GND coupling override: `RANGE[7:5]` forced to `0b111` (`|0xE0`) regardless of V/div.  
+GND coupling, bench (awto-2000#293, `scripts/gnd_range_probe.py`, results `bench/results/gnd_range_probe/`):
+- RANGE=111 disconnects the input: DC sweep +-2.5 V and 1 kHz / 1 MHz / 10 MHz sines give no response (slope <= 0.04 codes/V vs 25.5 at 1 V/div), for AC or DC, BW limit on or off, relay coil A or B latched, CH1 and CH2.
+- The ADC reads a fixed code about 11-13 that does not move with the offset word (0x0000-0xFFFF) or with V/div, so the node is not on the offset path either. A fixed voltage on the ADC input, not a ground at 128.
+- Noise there is the ADC floor (rms about 0.56 codes at 1 V/div and above, 3 codes p-p), lower than a normal range with the AWG attached (rms 1.0-1.4), with no mains or LF pickup. The value of any resistor cannot be derived from this.
+- RANGE=101 (unused) reads 255 for every input and offset word, both coils; 100, 000, 001, 010, 011, 110 are gain codes.
 FPGA drives U7 (74HC595): pin 8=DS, 9=RCLK (latch), 10=SRCLK (shift clock) → QA-QH → CH1 relays (bench, awto-2000#275).
 
 ### REG 0x01 — CH2 Front-End Control
