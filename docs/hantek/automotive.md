@@ -8,7 +8,8 @@ Values are authored from typical automotive signal levels, not taken from stock 
 ## Conventions
 
 - V/div and trigger are as shown on screen; the input range is V/div / probe (10:1 -> 100 V/div = 10 V/div at the input, 800 V span).
-- Trigger level in table is on CH1; position is the fixed screen centre today (hpos column in code is the wanted value).
+- Trigger level in table is on CH1, as shown (probe applied). Applied through the calibrated level conversion of `:TRIGger:EDGe:LEVel` and the trigger source set to CH1; trigger position (hpos %, of the 12 divisions) and the auto sweep are applied for real.
+- A preset whose level or position cannot be placed (level beyond the +-5 div ADC window, position at a roll timebase or in digital mode) applies the rest and reports it: `:AUTomotive:PRESet` queues -221, the screen hint says so. Roll timebases (100 ms/div and slower) have no trigger: those presets use hpos 50.
 - Flags: `fall` falling edge, `ac1`/`ac2` AC coupling, `auto` slow signal that wants free-run (needs sweep setter).
 - Input ranges are the 10 OEM steps 10 mV..10 V/div; slowest timebase today is 2 ms/div.
 
@@ -17,9 +18,9 @@ Values are authored from typical automotive signal levels, not taken from stock 
 | Need | Used by | Today |
 |---|---|---|
 | probe attenuation (scale labels/readouts) | all 10:1 presets | front end gets V/div / probe; screen shows the input-side V/div |
-| horizontal position (trigger at hpos %) | all presets | fixed centre |
+| horizontal position (trigger at hpos %) | all presets | done (awto-2000#386) |
 | timebase above 2 ms/div (to 1 s/div) | slow sensors, cranking, charging | clamped to 2 ms/div, hint says so |
-| auto / free-run trigger sweep | `auto` flag presets | trigger armed normally; slow signals may not trigger |
+| auto / free-run trigger sweep | `auto` flag presets | done (awto-2000#386) |
 | vertical offset | charging, cranking (12/24 V on 5/10 V/div) | none; levels sit +2..3 div |
 | CH2 acquisition | combo and 2-channel presets | CH2 front end set, capture is CH1 only |
 
@@ -81,8 +82,8 @@ Values are authored from typical automotive signal levels, not taken from stock 
 | 39 | CAN low-speed fault tolerant | 1 V 1:1 | - | 50 us | 2 V rise | - | Low-speed CAN-H swings 0 to ~3.6 V at 125 kbit/s; trig 2 V |
 | 40 | LIN bus | 5 V 1:1 | - | 1 ms | 6 V fall | fall | 12 V battery-level, 19.2 kbit/s (52 us bit), frame ~10 ms: 5 V/div, 1 ms/div; trig on break fall |
 | 41 | K-line (ISO 9141 / KWP) | 5 V 1:1 | - | 5 ms | 6 V fall | fall | 12 V level at 10.4 kbit/s (~96 us bit); 5 ms/div shows a message start |
-| 42 | FlexRay BP | 500 mV 1:1 | - | 500 ns | 2.8 V rise | - | 2.5 V common-mode, +/-0.6 V swing at 10 Mbit/s (100 ns bit): 500 mV/div, 500 ns/div = 60 bits |
-| 43 | FlexRay BP + BM | 500 mV 1:1 | 500 mV 1:1 | 500 ns | 2.8 V rise | - | Differential pair against each other; same scale |
+| 42 | FlexRay BP | 1 V 1:1 | - | 500 ns | 2.8 V rise | - | 2.5 V common-mode, +/-0.6 V swing at 10 Mbit/s (100 ns bit): 1 V/div (the 2.8 V level is beyond the +-5.1 div window at 500 mV/div), 500 ns/div = 60 bits |
+| 43 | FlexRay BP + BM | 1 V 1:1 | 1 V 1:1 | 500 ns | 2.8 V rise | - | Differential pair against each other; same scale |
 
 ### Engine
 

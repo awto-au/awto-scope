@@ -158,6 +158,8 @@ uint16_t         fpga_afe_vdiv_ceil(uint32_t mv);
 int              fpga_afe_set(unsigned int ch, uint8_t cfg);
 /* fpga_afe_cfg + fpga_afe_set, and remember *a for fpga_afe_get. */
 int              fpga_afe_apply(unsigned int ch, const struct fpga_afe *a);
+/* Test hook: while on, that channel's relay write fails and the relays read back unknown. */
+void             fpga_afe_test_fail(unsigned int ch, bool on);
 /* Last applied settings; -ENODATA if none since boot (latching relays: state unknown). */
 int              fpga_afe_get(unsigned int ch, struct fpga_afe *a);
 

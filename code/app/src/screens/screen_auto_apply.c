@@ -35,7 +35,7 @@ static int afe_verify(bool ch2)
 	const int64_t t0 = k_uptime_get();
 
 	while (scope_acq_running()) {
-		if (afe_applied(0) && (!ch2 || afe_applied(1))) {
+		if (afe_applied(0) && (!ch2 || afe_applied(1)) && scope_acq_cfg_applied()) {
 			return 0;
 		}
 		if (k_uptime_get() - t0 > AFE_VERIFY_MS) {
@@ -48,16 +48,23 @@ static int afe_verify(bool ch2)
 	return 0;
 }
 
-/* Trigger position (% of the screen from the left) and sweep; -ENOTSUP where the position can't be placed (roll, digital). */
+/* Trigger position (% of the screen from the left) and sweep, each read back from the live state;
+ * -ERANGE when the position can't be placed at this timebase (roll, digital), -EIO when the sweep didn't take. */
 static int hpos_sweep_apply(const struct auto_preset *p)
 {
-	const int want = ((50 - (int)p->hpos_pct) * SCOPE_HPOS_UNIT * A2K_HDIV) / 100;
+	const int want = CLAMP(((50 - (int)p->hpos_pct) * SCOPE_HPOS_UNIT * A2K_HDIV) / 100, -SCOPE_HPOS_MAX,
+			       SCOPE_HPOS_MAX);
+	struct scope_cfg c;
 
-	scope_set_hpos(CLAMP(want, -SCOPE_HPOS_MAX, SCOPE_HPOS_MAX));
+	scope_set_hpos(want);
 	if (p->flags & AUTO_F_AUTO) {
 		scope_set_sweep(SCOPE_SWEEP_AUTO);
 	}
-	return p->hpos_pct != 50 && scope_acq_hpos_effective() == 0 ? -ENOTSUP : 0;
+	scope_cfg_get(&c);
+	if (scope_acq_hpos_effective() != want) {
+		return -ERANGE;
+	}
+	return (p->flags & AUTO_F_AUTO) && c.sweep != SCOPE_SWEEP_AUTO ? -EIO : 0;
 }
 
 static unsigned int probe_index(uint8_t x)
@@ -116,16 +123,20 @@ int screen_auto_apply(uint16_t id, struct auto_result *r)
 	scope_acq_set_timebase((uint8_t)tb);
 	r->tb_ns = a2k_tb_ns[tb];
 
-	int32_t code = 128 + (int32_t)((int64_t)(p->trig_mv / p->probe1) * A2K_CODES_PER_DIV / mv1);
-
-	scope_acq_set_trigger((uint8_t)CLAMP(code, SCOPE_ACQ_LEVEL_MIN, SCOPE_ACQ_LEVEL_MAX),
-			      (p->flags & AUTO_F_FALL) ? FPGA_EDGE_FALLING : FPGA_EDGE_RISING);
+	scope_set_trig_src(0);   /* the preset level is CH1's */
 	r->rc = afe_verify(p->c2_mv != 0);
+	uint8_t code = 0;
+
+	if (r->rc == 0) {   /* the level code needs the applied relays, gain and position */
+		r->rc = scope_acq_level_from_volts((float)p->trig_mv / 1000.0f, &code);
+		if (r->rc == 0) {
+			scope_acq_set_trigger(code, (p->flags & AUTO_F_FALL) ? FPGA_EDGE_FALLING : FPGA_EDGE_RISING);
+		}
+	}
 	if (r->rc == 0) {
 		r->rc = hpos_sweep_apply(p);
 	}
-	LOG_INF("auto %u '%s': %u mV/div, tb %u ns, trig code %d rc %d", id, p->name, mv1,
-		r->tb_ns, (int)code, r->rc);
+	LOG_INF("auto %u '%s': %u mV/div, tb %u ns, trig code %u rc %d", id, p->name, mv1, r->tb_ns, code, r->rc);
 	return r->rc;
 }
 
@@ -133,8 +144,8 @@ void screen_auto_hint_text(uint16_t id, const struct auto_result *r, char *buf, 
 {
 	if (r && r->tb_clamped) {
 		snprintf(buf, n, "Slower timebase wanted; limit reached");
-	} else if (r && r->rc == -ENOTSUP) {
-		snprintf(buf, n, "Trigger position/sweep not applied");
+	} else if (r && r->rc == -ERANGE) {
+		snprintf(buf, n, "Trigger level/position not applied");
 	} else if (r && r->rc) {
 		snprintf(buf, n, "Front end error %d", r->rc);
 	} else {

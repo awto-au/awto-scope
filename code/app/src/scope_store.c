@@ -68,13 +68,20 @@ int scope_store_save_setup(unsigned int n, const struct scope_setup *s)
 		return -EINVAL;
 	}
 	load_once();
+#if defined(CONFIG_AW2_SETTINGS_PERSIST)
+	const struct setups_blob old = s_setups;   /* a failed save leaves the slot as it was */
+#endif
 	s_setups.ver = SETUP_VER;
 	s_setups.s[n] = *s;
 	s_setups.used |= BIT(n);
 #if defined(CONFIG_AW2_SETTINGS_PERSIST)
 	int rc = ufm_store_save(SETUP_UFM_ID, (const uint8_t *)&s_setups, sizeof(s_setups));
 
-	return rc == -ENOSPC ? persist_compact() : rc;   /* log full: the compact rewrites s_setups with the rest */
+	rc = rc == -ENOSPC ? persist_compact() : rc;   /* log full: the compact rewrites s_setups with the rest */
+	if (rc) {
+		s_setups = old;
+	}
+	return rc;
 #else
 	return 0;
 #endif

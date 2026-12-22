@@ -311,6 +311,40 @@ uint16_t scope_acq_gain(void)
 	return scope_acq_gain_ch(0);
 }
 
+/* Volts per ADC code of the trigger source at its V/div and probe. */
+static float level_v_per_code(void)
+{
+	struct scope_cfg c;
+
+	scope_cfg_get(&c);
+	const unsigned int src = scope_acq_trig_src();
+
+	return a2k_volts_per_code(scope_vdiv_mv(c.ch[src].vdiv)) * (float)scope_probe_x(c.ch[src].probe);
+}
+
+/* The level is in the corrected codes the position DAC moves, so the position offset is part of the conversion. */
+int scope_acq_level_from_volts(float volts, uint8_t *code)
+{
+	const unsigned int src = scope_acq_trig_src();
+	float c = roundf(A2K_ZERO_CODE + scope_acq_vpos_dac(src) + volts / level_v_per_code());
+
+	if (c >= 0 && c <= 255) {
+		c = a2k_cal_inv(scope_acq_gain_ch(src), (int)c);
+	}
+	if (!(c >= SCOPE_ACQ_LEVEL_MIN && c <= SCOPE_ACQ_LEVEL_MAX)) {
+		return -ERANGE;
+	}
+	*code = (uint8_t)c;
+	return 0;
+}
+
+float scope_acq_level_to_volts(uint8_t code)
+{
+	const unsigned int src = scope_acq_trig_src();
+
+	return (a2k_cal_fwd(scope_acq_gain_ch(src), code) - A2K_ZERO_CODE - scope_acq_vpos_dac(src)) * level_v_per_code();
+}
+
 bool scope_acq_latest(struct scope_frame *out, uint32_t *seen)
 {
 	bool fresh = false;
@@ -481,14 +515,14 @@ bool scope_acq_cancelled(atomic_val_t gen)
 
 int scope_acq_afe(unsigned int ch, struct fpga_afe *afe)
 {
-	/* volts need a known V/div: latching relays are unknown until first set */
+	/* volts need a known V/div: latching relays are unknown until first set (or after a failed write) */
 	if (fpga_afe_get(ch, afe)) {
-		*afe = FPGA_AFE_DEFAULT;
+		scope_cfg_afe(ch, afe);
 		int rc = fpga_afe_apply(ch, afe);
 
 		if (rc) {
-			LOG_WRN("scope_acq: default CH%u front end not applied", ch + 1);
-			return rc;   /* the V/div is a guess: no frame under it */
+			LOG_WRN("scope_acq: CH%u front end not applied", ch + 1);
+			return rc;   /* the V/div is unknown: no frame under it */
 		}
 	}
 	return 0;
@@ -1257,13 +1291,13 @@ static int aw2_capture_single(struct scope_frame *f, atomic_val_t gen, unsigned 
 	uint16_t wp;
 	bool forced;
 
-	scope_acq_afe(ch, &afe);
+	const int afe_rc = scope_acq_afe(ch, &afe);   /* unapplied front end: no frame */
 	struct il_state *st = &s_il[ch][CLAMP(a2k_cal_step(afe.mv_per_div), 0, 9)];
 	struct a2k_adc_b adc_cal;
 
 	scope_acq_adc_b(0, ch, afe.mv_per_div, &adc_cal);
 	const uint32_t t0 = k_cycle_get_32();
-	int rc = fast_route((int)ch);   /* both ADCs on the channel: aw2 pairs are one channel */
+	int rc = afe_rc ?: fast_route((int)ch);   /* both ADCs on the channel: aw2 pairs are one channel */
 
 	rc = rc ?: capture(&trig, gen, &wp, &forced);
 	const uint32_t t1 = k_cycle_get_32();
@@ -1606,6 +1640,11 @@ static void afe_sync(void)
 		pos_sync(ch, &cfg, ch == 0 ? applied : applied1);
 	}
 	s_afe_applied = g;
+}
+
+bool scope_acq_cfg_applied(void)
+{
+	return scope_cfg_gen() == s_afe_applied;
 }
 
 /* ---- calibration capture path (awto-2000#246) ---- */

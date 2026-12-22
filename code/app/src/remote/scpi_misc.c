@@ -163,7 +163,7 @@ scpi_result_t scpi_auto_preset(scpi_t *ctx)
 		return range_err(ctx);
 	}
 	if (rc) {
-		SCPI_ErrorPush(ctx, rc == -ENOTSUP ? SCPI_ERROR_EXECUTION_ERROR : SCPI_ERROR_HARDWARE_ERROR);
+		SCPI_ErrorPush(ctx, rc == -ERANGE ? SCPI_ERROR_SETTINGS_CONFLICT : SCPI_ERROR_HARDWARE_ERROR);
 		return SCPI_RES_ERR;
 	}
 	return SCPI_RES_OK;

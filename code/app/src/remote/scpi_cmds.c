@@ -134,49 +134,21 @@ static scpi_result_t trig_slope(scpi_t *ctx)
 	return SCPI_RES_OK;
 }
 
-/* Volts per ADC code of the trigger source at its V/div and probe. */
-static float trig_v_per_code(void)
-{
-	struct scope_cfg c;
-
-	scope_cfg_get(&c);
-	const unsigned int src = scope_acq_trig_src();
-
-	return a2k_volts_per_code(scope_vdiv_mv(c.ch[src].vdiv)) * (float)scope_probe_x(c.ch[src].probe);
-}
-
-static uint16_t trig_gain(void)
-{
-	return scope_acq_gain_ch(scope_acq_trig_src());
-}
-
-/* Position codes the offset DAC adds to the trigger source's data: the level is in those codes. */
-static int trig_pos(void)
-{
-	return scope_acq_vpos_dac(scope_acq_trig_src());
-}
-
 /* :TRIGger:EDGe:LEVel <V>: stored as an ADC code, so it rescales if V/div changes. */
 static scpi_result_t trig_level(scpi_t *ctx)
 {
 	float v;
-	uint8_t level, edge;
+	uint8_t level, old_level, edge;
 
 	if (!SCPI_ParamFloat(ctx, &v, TRUE)) {
 		return SCPI_RES_ERR;
 	}
-	float code = roundf(A2K_ZERO_CODE + trig_pos() + v / trig_v_per_code());   /* corrected code */
-
-	if (code >= 0 && code <= 255) {
-		code = a2k_cal_inv(trig_gain(), (int)code);
-	}
-
-	if (code < SCOPE_ACQ_LEVEL_MIN || code > SCOPE_ACQ_LEVEL_MAX) {
+	if (scope_acq_level_from_volts(v, &level)) {
 		SCPI_ErrorPush(ctx, SCPI_ERROR_DATA_OUT_OF_RANGE);
 		return SCPI_RES_ERR;
 	}
-	scope_acq_get_trigger(&level, &edge);
-	scope_acq_set_trigger((uint8_t)code, edge);
+	scope_acq_get_trigger(&old_level, &edge);
+	scope_acq_set_trigger(level, edge);
 	return SCPI_RES_OK;
 }
 
@@ -185,7 +157,7 @@ static scpi_result_t trig_level_q(scpi_t *ctx)
 	uint8_t level, edge;
 
 	scope_acq_get_trigger(&level, &edge);
-	SCPI_ResultFloat(ctx, (a2k_cal_fwd(trig_gain(), level) - A2K_ZERO_CODE - trig_pos()) * trig_v_per_code());
+	SCPI_ResultFloat(ctx, scope_acq_level_to_volts(level));
 	return SCPI_RES_OK;
 }
 

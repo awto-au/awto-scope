@@ -524,3 +524,30 @@ void scope_menus_tick(void)
 		lv_obj_set_hidden(s_cell[i], false);
 	}
 }
+
+#if defined(CONFIG_SHELL)
+#include <zephyr/shell/shell.h>
+
+/* `menu <s1|l1|s2|l2|wsave|wload>`: run the Save/Recall action the softkey runs and print its result cell (bench path, no keypad). */
+static int cmd_menu(const struct shell *sh, size_t argc, char **argv)
+{
+	static const struct { const char *n; void (*act)(void); void (*val)(char *, size_t); } t[] = {
+		{ "s1", a_s1, v_s1 }, { "l1", a_l1, v_l1 }, { "s2", a_s2, v_s2 }, { "l2", a_l2, v_l2 },
+		{ "wsave", a_wsave, v_wsave }, { "wload", a_wload, v_wload },
+	};
+
+	for (size_t i = 0; argc > 1 && i < ARRAY_SIZE(t); i++) {
+		if (!strcmp(argv[1], t[i].n)) {
+			char v[16];
+
+			t[i].act();
+			t[i].val(v, sizeof(v));
+			shell_print(sh, "menu %s: cell '%s' (rc %d)", t[i].n, v, s_fb_rc);
+			return 0;
+		}
+	}
+	shell_error(sh, "menu s1|l1|s2|l2|wsave|wload");
+	return -EINVAL;
+}
+SHELL_CMD_ARG_REGISTER(menu, NULL, "menu <s1|l1|s2|l2|wsave|wload>: Save/Recall softkey action, prints the cell text", cmd_menu, 2, 0);
+#endif

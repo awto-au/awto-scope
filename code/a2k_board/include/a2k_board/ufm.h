@@ -58,6 +58,9 @@ int ufm_store_load(uint8_t id, uint8_t *buf, size_t cap, size_t *len);
 void ufm_arm_writes(bool on);
 bool ufm_writes_armed(void);
 
+/* Test hook: the next ufm_store_save returns -err without writing (0 = off). */
+void ufm_store_inject(int err);
+
 /* Append one record, no erase. -ENOSPC when the log is full: caller decides to compact. */
 int ufm_store_save(uint8_t id, const uint8_t *data, size_t len);
 

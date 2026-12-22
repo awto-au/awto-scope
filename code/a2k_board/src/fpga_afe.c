@@ -88,6 +88,15 @@ static bool only_off_changed(unsigned int ch, const struct fpga_afe *a)
 	       h->bw_limit == a->bw_limit && h->gnd == a->gnd && h->off != a->off;
 }
 
+static bool s_afe_fail[2];   /* test hook: that channel's relay write fails (shell `fpga afe_fail`) */
+
+void fpga_afe_test_fail(unsigned int ch, bool on)
+{
+	if (ch < 2) {
+		s_afe_fail[ch] = on;
+	}
+}
+
 int fpga_afe_apply(unsigned int ch, const struct fpga_afe *a)
 {
 	uint8_t cfg;
@@ -100,7 +109,7 @@ int fpga_afe_apply(unsigned int ch, const struct fpga_afe *a)
 	const bool hold = only_off_changed(ch, a);
 
 	s_afe_known[ch] = false;   /* a failed write leaves the relays unknown */
-	rc = hold ? afe_hold(ch, cfg) : fpga_afe_set(ch, cfg);
+	rc = s_afe_fail[ch] ? -EIO : hold ? afe_hold(ch, cfg) : fpga_afe_set(ch, cfg);
 	if (rc == 0) {
 		s_afe[ch] = *a;
 		s_afe_known[ch] = true;

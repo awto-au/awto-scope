@@ -137,6 +137,12 @@ bool scope_acq_trigger_50_of(const struct scope_frame *f);
 int scope_acq_vpos_view(int vpos);
 /* Position codes the offset DAC applies to channel ch's data (0 when the display shifts instead). */
 int scope_acq_vpos_dac(unsigned int ch);
+/* Trigger level in volts as shown (probe applied) <-> ADC code of the trigger source at its applied relays, gain and position.
+ * level_from_volts: -ERANGE when the code is outside SCOPE_ACQ_LEVEL_MIN..MAX. */
+int scope_acq_level_from_volts(float volts, uint8_t *code);
+float scope_acq_level_to_volts(uint8_t code);
+/* True once the relays and position of the newest scope_cfg are applied (a stopped scope applies at its next start). */
+bool scope_acq_cfg_applied(void);
 /* Offset DAC word for position vpos (codes, + = up) at the range; false without a zero word for the channel. */
 bool scope_acq_vpos_word(unsigned int ch, int vpos, uint16_t mv_per_div, bool invert, uint16_t *word);
 

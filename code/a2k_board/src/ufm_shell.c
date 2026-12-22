@@ -152,7 +152,21 @@ static int cmd_compact_test(const struct shell *sh, size_t argc, char **argv)
 	return rc;
 }
 
+static int cmd_inject(const struct shell *sh, size_t argc, char **argv)
+{
+	uint32_t e;
+
+	if (!a2k_parse_num(argv[1], 200, &e)) {
+		shell_error(sh, "ufm inject <errno 0..200>: next ufm_store_save fails with -errno (28 = ENOSPC, 5 = EIO)");
+		return -EINVAL;
+	}
+	ufm_store_inject(-(int)e);
+	shell_print(sh, "ufm: next save returns %d", -(int)e);
+	return 0;
+}
+
 SHELL_STATIC_SUBCMD_SET_CREATE(sub_ufm,
+	SHELL_CMD_ARG(inject, NULL, "inject <errno>: the next save fails with it, nothing written (test hook)", cmd_inject, 2, 0),
 	SHELL_CMD_ARG(read, NULL, "read <page hex> [n dec]: hex pages (read-only)", cmd_read, 2, 1),
 	SHELL_CMD(info, NULL, "scan the aw2 region (read-only)", cmd_info),
 	SHELL_CMD_ARG(load, NULL, "load <id>: latest blob (read-only)", cmd_load, 2, 0),

@@ -256,9 +256,19 @@ bool ufm_writes_armed(void)
 	return s_armed;
 }
 
+static int s_inject;   /* test hook: the next save returns this errno without writing (shell `ufm inject`) */
+
+void ufm_store_inject(int err) { s_inject = err; }
+
 int ufm_store_save(uint8_t id, const uint8_t *data, size_t len)
 {
 	int rc = 0;
+
+	if (s_inject) {
+		rc = s_inject;
+		s_inject = 0;
+		return rc;
+	}
 
 	if (id < 1 || id >= UFM_ID_COUNT || !len || len > UFM_MAX_BLOB) {
 		return -EINVAL;

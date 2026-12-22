@@ -114,6 +114,8 @@ int16_t awg_sample(unsigned idx)
 	return v;
 }
 
+static bool s_fail_next;   /* test hook: the next hardware write fails (shell `awg failnext`) */
+
 /* Caller holds s_lock. table = the shape changed; the table also loads on first use. */
 static int awg_apply(bool table)
 {
@@ -121,6 +123,10 @@ static int awg_apply(bool table)
 
 	if (unit_id_awg_present() == 0) {
 		return -ENODEV;
+	}
+	if (s_fail_next) {
+		s_fail_next = false;
+		return -EIO;
 	}
 	fpga_awg_volts(s_cfg.peak_mv, s_cfg.off_mv, &amp, &off);
 	if (!s_cfg.on) {
@@ -344,10 +350,12 @@ static int cmd_awg(const struct shell *sh, size_t argc, char **argv)
 		      a2k_parse_num(argv[4], 100, &c)) ? awg_set_trap(a, b, c) : -EINVAL;
 	} else if (!strcmp(op, "on") || !strcmp(op, "off")) {
 		rc = awg_enable(op[1] == 'n');
+	} else if (!strcmp(op, "failnext")) {
+		s_fail_next = true;
 	} else if (!strcmp(op, "defaults")) {
 		rc = awg_defaults();
 	} else if (strcmp(op, "show")) {
-		shell_error(sh, "awg show|type|freq|amp|offset|duty|trap|on|off|defaults");
+		shell_error(sh, "awg show|type|freq|amp|offset|duty|trap|on|off|defaults|failnext");
 		return -EINVAL;
 	}
 	const struct awg_cfg *g = &s_cfg;
