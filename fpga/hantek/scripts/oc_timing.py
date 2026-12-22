@@ -22,8 +22,9 @@ def parse(d: Path) -> dict:
         blk = twr[m.end(): m.end() + 200000]
         end = re.search(r"\nPreference:|\nReport Summary", blk)
         blk = blk[: end.start()] if end else blk
-        paths = [(float(x)) for x in re.findall(r"Error:\s+The following path exceeds requirements by ([\d.]+)ns \(weighted", blk)]
-        mpw = re.findall(r"Error:\s+The following path exceeds requirements by ([\d.]+)ns\s+The internal maximum frequency of the following component is ([\d.]+) MHz", blk)
+        items = re.findall(r"Error:\s+The following path exceeds requirements by ([\d.]+)ns[^\n]*\n([^\n]*)", blk)
+        paths = [float(x) for x, nxt in items if "internal maximum frequency" not in nxt]
+        mpw = [(x, re.search(r"is ([\d.]+) MHz", nxt).group(1)) for x, nxt in items if "internal maximum frequency" in nxt]
         key = net
         if key in out["nets"]:
             continue   # setup report first; later copies are the hold report
