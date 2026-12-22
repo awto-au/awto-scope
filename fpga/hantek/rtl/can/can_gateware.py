@@ -9,6 +9,7 @@ Register map: docs/hantek/fpga-can.md.
   can_gateware.py --emit can_gateware.v
 """
 import argparse
+from types import SimpleNamespace
 import sys
 from pathlib import Path
 
@@ -77,7 +78,18 @@ class CanGateware(Elaboratable):
         m = Module()
         m.domains.bus = ClockDomain("bus")
         m.d.comb += [self.awg_mute.eq(0), self.p61.eq(0)]
+        g = SimpleNamespace()
+        self._regs(m, g)
+        self._awg(m, g)
+        self._compare(m, g)
+        self._timestamp(m, g)
+        self._decoder_fifo(m, g)
+        self._afe_pwm(m, g)
+        self._protocol(m, g)
+        self._reads(m, g)
+        return m
 
+    def _regs(self, m, g):
         # ---- ADC capture registers (sync) and mirror (bus) ----
         a_s = Signal(8); b_s = Signal(8); a_b = Signal(8); b_b = Signal(8)
         m.d.sync += [a_s.eq(self.adc_a), b_s.eq(self.adc_b)]
@@ -90,7 +102,12 @@ class CanGateware(Elaboratable):
         cmd = Signal(6)
         r_awglast = Signal(9); r_awgdiv = Signal(16)
         aw_lo = Signal(8); aw_we = Signal(); aw_wa = Signal(9); aw_wd = Signal(12)
+        vars(g).update(a_b=a_b, b_b=b_b, r_cfg=r_cfg, r_rate=r_rate, r_thi=r_thi, r_tlo=r_tlo,
+                       r_snapdiv=r_snapdiv, cmd=cmd, r_awglast=r_awglast, r_awgdiv=r_awgdiv,
+                       aw_lo=aw_lo, aw_we=aw_we, aw_wa=aw_wa, aw_wd=aw_wd)
 
+    def _awg(self, m, g):
+        cmd, r_awglast, r_awgdiv, aw_wa, aw_wd, aw_we = g.cmd, g.r_awglast, g.r_awgdiv, g.aw_wa, g.aw_wd, g.aw_we
         arun = Signal()
         if not self.awg:
             m.d.comb += [self.dac_d.eq(0x800), self.dac_pd.eq(1)]
@@ -111,7 +128,10 @@ class CanGateware(Elaboratable):
                 with m.Else():
                     m.d.bus += acnt.eq(acnt - 1)
             m.d.comb += [self.dac_d.eq(aout), self.dac_pd.eq(~arun)]
+        vars(g).update(arun=arun)
 
+    def _compare(self, m, g):
+        r_cfg, a_b, b_b, r_thi, r_tlo = g.r_cfg, g.a_b, g.b_b, g.r_thi, g.r_tlo
         # ---- compare ----
         x = Signal(signed(9)); xr = Signal(signed(9)); dom = Signal(); dom_s = Signal()
         raw = Mux(r_cfg[CFG_DIFF], a_b - b_b, Mux(r_cfg[CFG_CHSEL], b_b, a_b))
@@ -123,7 +143,10 @@ class CanGateware(Elaboratable):
         with m.Elif(x < r_tlo):
             m.d.bus += dom.eq(inv)
         m.d.bus += dom_s.eq(dom)
+        vars(g).update(dom_s=dom_s)
 
+    def _timestamp(self, m, g):
+        cmd = g.cmd
         # ---- timestamp: tick = microsecond in bus clocks ----
         ts = Signal(24); acc = Signal(8); snap = Signal(24)
         m.d.bus += acc.eq(Mux(acc + 2 >= 125, acc + 2 - 125, acc + 2))
@@ -131,7 +154,11 @@ class CanGateware(Elaboratable):
             m.d.bus += ts.eq(ts + 1)
         with m.If(cmd[CMD_TS_SNAP]):
             m.d.bus += snap.eq(ts)
+        vars(g).update(ts=ts, snap=snap)
 
+    def _decoder_fifo(self, m, g):
+        dom_s, r_cfg, r_rate, ts = g.dom_s, g.r_cfg, g.r_rate, g.ts
+        cmd, a_b, b_b, r_snapdiv = g.cmd, g.a_b, g.b_b, g.r_snapdiv
         # ---- decoder, stats, FIFO ----
         m.submodules.dec = dec = CanFramer()
         m.submodules.phy = phy = CanPhy()
@@ -142,7 +169,8 @@ class CanGateware(Elaboratable):
 
         mem = Memory(shape=16, depth=FIFO_REC * 16, init=[])
         m.submodules.fifo = mem
-        wp_port = mem.write_port(domain="bus"); rd_port = mem.read_port(domain="bus")
+        # unbound call: a local load after the store would fuse it and the tracer would lose the port name
+        wp_port = mem.write_port(domain="bus"); rd_port = Memory.read_port(mem, domain="bus")
         wp = Signal((FIFO_REC - 1).bit_length()); rp = Signal((FIFO_REC - 1).bit_length())
         count = Signal((FIFO_REC - 1).bit_length()); m.d.comb += count.eq(wp - rp)
         m.d.comb += dec.slot_free.eq((wp + 1)[:wp.shape().width] != rp)
@@ -156,7 +184,9 @@ class CanGateware(Elaboratable):
             m.d.bus += drop_sticky.eq(0)
         with m.Elif(dec.lost_flag):
             m.d.bus += drop_sticky.eq(1)
+        vars(g).update(dec=dec, phy=phy, rd_port=rd_port, rp=rp, count=count, drop_sticky=drop_sticky)
 
+    def _afe_pwm(self, m, g):
         # ---- AFE (reused) ----
         def toggle_pulse(tgl):
             a1, a2, a3 = Signal(), Signal(), Signal()
@@ -186,7 +216,14 @@ class CanGateware(Elaboratable):
         m.d.bus += pcnt.eq(pcnt + 1)
         m.d.bus += [self.pwm_ch1.eq(pcnt >= r_pwm[0][2:]), self.pwm_ch2.eq(pcnt >= r_pwm[1][2:])]
         m.d.comb += [self.fast_ch1.eq(r_fast[0]), self.fast_ch2.eq(r_fast[1]), self.pwm2_oe.eq(r_fast[2])]
+        vars(g).update(afe_val=afe_val, afe_tgl=afe_tgl, r_pwm=r_pwm, r_fast=r_fast, pll_s=pll_s)
 
+    def _protocol(self, m, g):
+        cmd, r_cfg, r_rate, r_thi = g.cmd, g.r_cfg, g.r_rate, g.r_thi
+        r_tlo, r_snapdiv, r_awglast, r_awgdiv = g.r_tlo, g.r_snapdiv, g.r_awglast, g.r_awgdiv
+        afe_val, afe_tgl, r_pwm, r_fast = g.afe_val, g.afe_tgl, g.r_pwm, g.r_fast
+        aw_lo, aw_we, aw_wa, aw_wd = g.aw_lo, g.aw_we, g.aw_wa, g.aw_wd
+        rp, count = g.rp, g.count
         # ---- protocol engine (bus) ----
         phase = Signal(2); is_wr = Signal(); addr = Signal(16)
         in_data_rd = (phase == P_DATA) & ~is_wr
@@ -244,7 +281,13 @@ class CanGateware(Elaboratable):
             m.d.bus += addr[:8].eq(addr[:8] + 1)
             with m.If((addr == R_RD + RD_HEAD + 2 * REC_WORDS - 1) & (count != 0)):
                 m.d.bus += pop_pend.eq(1)
+        vars(g).update(phase=phase, is_wr=is_wr, addr=addr)
 
+    def _reads(self, m, g):
+        rd_port, rp, addr, phy = g.rd_port, g.rp, g.addr, g.phy
+        dec, arun, count, drop_sticky = g.dec, g.arun, g.count, g.drop_sticky
+        r_rate, pll_s, snap, phase = g.r_rate, g.pll_s, g.snap, g.phase
+        is_wr = g.is_wr
         # ---- reads ----
         m.d.comb += rd_port.addr.eq(Cat(addr[1:5], rp))
         bsel0 = Signal(); is_head = Signal()
@@ -273,7 +316,6 @@ class CanGateware(Elaboratable):
                         m.d.comb += reg_byte.eq(v)
         m.d.comb += self.tx_data.eq(Mux(is_snap, snap_byte, Mux(is_head, head_byte, reg_byte)))
         m.d.comb += self.tx_en.eq((phase == P_DATA) & ~is_wr)
-        return m
 
 
 def emit(path, awg=False):

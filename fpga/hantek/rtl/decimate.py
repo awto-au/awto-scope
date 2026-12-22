@@ -17,6 +17,7 @@ Amaranth, self-checked against a Python model: python3 decimate.py  (log <repo>/
 """
 import os
 import random
+from types import SimpleNamespace
 from amaranth import Elaboratable, Module, Signal, Mux
 from amaranth.sim import Simulator
 
@@ -39,7 +40,14 @@ class Decimate(Elaboratable):
 
     def elaborate(self, platform):
         m = Module()
-        sw = self.sw
+        g = SimpleNamespace()
+        self._mask(m, g)
+        self._front(m, g)
+        self._accumulate(m, g)
+        self._output(m, g)
+        return m
+
+    def _mask(self, m, g):
         # clocks per window - 1; registered: log2 / minmax change only on a config write
         mask = Signal(self.CW)
         mm = Signal(); bypass = Signal(); mask0 = Signal(); dl = Signal()
@@ -50,7 +58,11 @@ class Decimate(Elaboratable):
             with m.Default():
                 m.d.sync += mask.eq(0)
         m.d.sync += [mm.eq(self.minmax), dl.eq(self.dual), bypass.eq(self.log2 == 0), mask0.eq(mask == 0)]
+        vars(g).update(mask=mask, mm=mm, bypass=bypass, mask0=mask0, dl=dl)
 
+    def _front(self, m, g):
+        mask, mask0, mm, bypass, dl = g.mask, g.mask0, g.mm, g.bypass, g.dl
+        sw = self.sw
         # stage 0: window counter. `keep` = this clock opens a window (registered).
         cnt = Signal(self.CW); keep = Signal(init=1)
         a0 = Signal(sw, reset_less=True); b0 = Signal(sw, reset_less=True); f0 = Signal(); v0 = Signal()
@@ -74,7 +86,11 @@ class Decimate(Elaboratable):
         m.d.comb += [sel_lo.eq(mm & ~bypass & ~dl & gt1), sel_hi.eq(bypass | (dl & ~mm) | (mm & ~dl & ~gt1))]
         lbx = Signal(sw, reset_less=True)
         m.d.sync += [lo1.eq(Mux(sel_lo, b1, a1)), hi1.eq(Mux(sel_hi, b1, a1)), f1.eq(f1a), v1.eq(v1a), lbx.eq(b1)]
+        vars(g).update(lo1=lo1, hi1=hi1, f1=f1, v1=v1, lbx=lbx)
 
+    def _accumulate(self, m, g):
+        lo1, hi1, f1, v1, lbx, bypass, mm, dl = g.lo1, g.hi1, g.f1, g.v1, g.lbx, g.bypass, g.mm, g.dl
+        sw = self.sw
         # stage 3: accumulate into mn / mx (the output registers). The compares have no feedback path:
         # stage 2 holds x[k] while mn / mx hold the result through x[k-2], so
         #   x[k] < min(x[0..k-1])  =  (x[k] < mn) & (x[k] < x[k-1])      (x[k-1] opens the window: only the 2nd term)
@@ -119,7 +135,13 @@ class Decimate(Elaboratable):
             m.d.sync += mnb.eq(lb2)
         with m.If(v2 & (f2 | (gt_b2 & (fp2 | gt_a2)))):
             m.d.sync += mxb.eq(lb2)
+        vars(g).update(mn=mn, mx=mx, mnb=mnb, mxb=mxb, new=new, started=started, emit_s=emit_s)
 
+    def _output(self, m, g):
+        bypass, mm, dl, mn = g.bypass, g.mm, g.dl, g.mn
+        mx, mnb, mxb, new = g.mx, g.mnb, g.mxb, g.new
+        started, emit_s = g.started, g.emit_s
+        sw = self.sw
         # output registers. dual MINMAX: entry 1 = (min a, min b) at the window event, entry 2 = (max a, max b) one clock later
         ev = Signal(); ev2 = Signal(); hx = Signal(sw, reset_less=True); hxb = Signal(sw, reset_less=True)
         oa = Signal(sw, reset_less=True); ob = Signal(sw, reset_less=True); ost = Signal(); osec = Signal()
@@ -129,7 +151,6 @@ class Decimate(Elaboratable):
                      ob.eq(Mux(ev2, hxb, Mux(dl & mm, mnb, mx))),
                      ost.eq(Mux(bypass | ~mm, emit_s, new & started) | ev2), osec.eq(ev2)]
         m.d.comb += [self.out_a.eq(oa), self.out_b.eq(ob), self.out_stb.eq(ost), self.out_sec.eq(osec)]
-        return m
 
 
 def model(clocks, n, minmax, phase, dual=False):

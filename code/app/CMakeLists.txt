@@ -25,8 +25,20 @@ zephyr_include_directories(src/fonts)
 target_sources(app PRIVATE
     src/main.c
     src/scope_acq.c
+    src/scope_acq_conv.c
+    src/scope_acq_sync.c
+    src/scope_acq_hw.c
+    src/scope_acq_plan.c
+    src/scope_acq_stream.c
+    src/scope_acq_capture.c
+    src/scope_acq_roll.c
+    src/scope_acq_shell.c
     src/meter.c
     src/cal_run.c
+    src/cal_stage.c
+    src/cal_verify.c
+    src/cal_text.c
+    src/cal_shell.c
     src/scope_cfg.c
     src/scope_view.c
     src/scope_autoset.c
@@ -36,7 +48,13 @@ target_sources(app PRIVATE
     src/screens/screen_home.c
     src/screens/awto_wordmark.c
     src/screens/screen_waveform.c
+    src/screens/screen_common.c
+    src/screens/screen_trace.c
+    src/screens/waveform_meas.c
+    src/screens/combined_band.c
     src/screens/scope_menus.c
+    src/screens/scope_menus_meas.c
+    src/screens/scope_menus_store.c
     src/screens/screen_dmm.c
     src/screens/font_dmm_pos.c
     src/screens/font_dmm_neg.c
@@ -56,6 +74,8 @@ target_sources(app PRIVATE
     src/remote/scpi_dmm.c
     src/remote/scpi_awg.c
     src/remote/scpi_misc.c
+    src/remote/scpi_sys.c
+    src/remote/scpi_curs.c
 )
 target_sources(app PRIVATE src/fonts/aw_s12.c src/fonts/aw_b16.c src/fonts/aw_u28.c)
 target_sources_ifdef(CONFIG_AW2_DIAG_MODE app PRIVATE src/screens/screen_diag.c)
@@ -63,9 +83,9 @@ target_sources(app PRIVATE src/remote/scpi_img.c)
 if(CONFIG_AW2_DIAG_MODE OR CONFIG_AW2_CAN_MODE)
   target_sources(app PRIVATE src/img_open.c)
 endif()
-target_sources_ifdef(CONFIG_AW2_CAN_MODE app PRIVATE src/can_mode.c src/remote/scpi_can.c src/screens/screen_can.c)
+target_sources_ifdef(CONFIG_AW2_CAN_MODE app PRIVATE src/can_mode.c src/can_health.c src/remote/scpi_can.c src/screens/screen_can.c)
 target_sources_ifdef(CONFIG_AW2_CAN_TEST app PRIVATE src/can_shell.c)
-target_sources_ifdef(CONFIG_AW2_USB_HANTEK app PRIVATE src/remote/hantek_proto.c)
+target_sources_ifdef(CONFIG_AW2_USB_HANTEK app PRIVATE src/remote/hantek_proto.c src/remote/hantek_scope.c)
 target_sources_ifdef(CONFIG_AW2_KEY_TEST app PRIVATE src/screens/screen_boot.c src/screens/screen_diagpage.c)
 target_sources_ifdef(CONFIG_AW2_FONT_565 app PRIVATE src/screens/screen_fonts.c src/fonts/aw_rfont.c
     src/fonts/aw_fonts_gen.c src/fonts/aw_u28_565.c src/fonts/aw_b16_565.c)

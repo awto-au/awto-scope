@@ -1,4 +1,5 @@
 #include "screens/scope_menus.h"
+#include "screens/scope_menus_priv.h"
 #include "screens/keys.h"
 #include "scope_autoset.h"
 #include "scope_cfg.h"
@@ -33,13 +34,8 @@ struct page {
 static lv_obj_t *s_cell[CELLS];
 static enum menu_page s_page;
 static unsigned int s_ch;            /* channel the CH menu edits */
-static unsigned int s_slot;          /* wave slot / measurement slot being edited */
-static unsigned int s_meas_sel;
 static int64_t s_last_key;
-static const struct scope_frame *s_frame;
 static bool s_dirty;
-static struct scope_frame s_recall;
-static bool s_recall_pending;
 
 static struct scope_ch_cfg chcfg(void)
 {
@@ -226,6 +222,7 @@ static void a_to_cur(void) { s_page = P_CUR; }
 static void a_to_save(void) { s_page = P_SAVE_A; }
 static void a_root_b(void) { s_page = P_ROOT_B; }
 static void a_root_a(void) { s_page = P_ROOT; }
+static void a_sv_b(void) { s_page = P_SAVE_B; }
 static void a_default(void)
 {
 	struct scope_setup d;
@@ -238,153 +235,6 @@ static void v_mfn(char *b, size_t n) { snprintf(b, n, "%s", scope_mfn_name(scope
 static void a_mfn(void) { scope_view()->mfn = (scope_view()->mfn + 1) % SCOPE_MFN_COUNT; }
 static void a_autoset(void) { scope_autoset_start(); close_menu(); }
 
-/* ---- measurements ---- */
-static void v_m(char *b, size_t n, unsigned int i)
-{
-	const struct scope_meas_slot *m = &scope_view()->meas[i];
-
-	snprintf(b, n, "%s%s", a2k_meas_name(m->item), m->src ? "/2" : "/1");
-}
-static void v_m0(char *b, size_t n) { v_m(b, n, 0); }
-static void v_m1(char *b, size_t n) { v_m(b, n, 1); }
-static void v_m2(char *b, size_t n) { v_m(b, n, 2); }
-static void v_m3(char *b, size_t n) { v_m(b, n, 3); }
-/* First press selects the slot, a second press on the selected slot flips its source */
-static void a_m(unsigned int i)
-{
-	if (s_meas_sel == i) {
-		scope_view()->meas[i].src ^= 1;
-	}
-	s_meas_sel = i;
-}
-static void a_m0(void) { a_m(0); }
-static void a_m1(void) { a_m(1); }
-static void a_m2(void) { a_m(2); }
-static void a_m3(void) { a_m(3); }
-static bool arrow_meas(uint8_t key)
-{
-	struct scope_meas_slot *m = &scope_view()->meas[s_meas_sel];
-
-	if (key == KEY_LEFT || key == KEY_UP) {
-		m->item = (m->item + A2K_M_COUNT - 1) % A2K_M_COUNT;
-	} else if (key == KEY_RIGHT || key == KEY_DOWN) {
-		m->item = (m->item + 1) % A2K_M_COUNT;
-	} else {
-		return false;
-	}
-	return true;
-}
-
-/* ---- cursors ---- */
-static void v_cmode(char *b, size_t n)
-{
-	static const char * const nm[] = { "Off", "Volt", "Time" };
-
-	snprintf(b, n, "%s", nm[scope_view()->cur_mode % SCOPE_CUR_MODES]);
-}
-static void a_cmode(void) { scope_view()->cur_mode = (scope_view()->cur_mode + 1) % SCOPE_CUR_MODES; }
-static void v_csrc(char *b, size_t n) { snprintf(b, n, "CH%u", scope_view()->cur_src + 1); }
-static void a_csrc(void) { scope_view()->cur_src ^= 1; }
-static void v_csel(char *b, size_t n) { snprintf(b, n, "%c", scope_view()->cur_sel ? 'B' : 'A'); }
-static void a_csel(void) { scope_view()->cur_sel ^= 1; }
-static bool arrow_cur(uint8_t key)
-{
-	struct scope_view *v = scope_view();
-	uint8_t *p = &v->cur_pos[v->cur_mode == SCOPE_CUR_TIME][v->cur_sel];
-	int d = key == KEY_UP || key == KEY_LEFT ? -2 : key == KEY_DOWN || key == KEY_RIGHT ? 2 : 0;
-
-	if (!d || v->cur_mode == SCOPE_CUR_OFF) {
-		return d != 0;
-	}
-	*p = (uint8_t)CLAMP((int)*p + d, 0, 255);
-	return true;
-}
-
-/* ---- save / recall ---- */
-static void v_slot(char *b, size_t n) { snprintf(b, n, "W%u%s", s_slot + 1, scope_store_wave_used(s_slot) ? "*" : ""); }
-static void a_slot(void) { s_slot = (s_slot + 1) % SCOPE_STORE_WAVES; }
-/* Result of the last save / recall shown in its own cell for FB_MS. The message is read for ~2 s, then the cell
- * returns to its idle text. */
-#define FB_MS 2000
-static void (*s_fb_act)(void);
-static int s_fb_rc;
-static int64_t s_fb_until;
-
-static void fb_set(void (*act)(void), int rc)
-{
-	s_fb_act = act;
-	s_fb_rc = rc;
-	s_fb_until = k_uptime_get() + FB_MS;
-}
-
-static void fb_val(void (*act)(void), char *b, size_t n, const char *idle, const char *ok)
-{
-	if (s_fb_act == act && k_uptime_get() < s_fb_until) {
-		if (s_fb_rc == 0) {
-			snprintf(b, n, "%s", ok);
-		} else if (s_fb_rc == -ENOENT) {
-			snprintf(b, n, "empty");
-		} else if (s_fb_rc == -ENODATA) {
-			snprintf(b, n, "no frame");
-		} else {
-			snprintf(b, n, "err %d", s_fb_rc);
-		}
-	} else {
-		snprintf(b, n, "%s", idle);
-	}
-}
-static void a_wsave(void);
-static void a_wload(void);
-static void v_wsave(char *b, size_t n) { fb_val(a_wsave, b, n, "RAM only", "kept (RAM)"); }
-static void v_wload(char *b, size_t n) { fb_val(a_wload, b, n, "", ""); }
-static void a_wsave(void)
-{
-	if (s_frame && s_frame->seq) {
-		fb_set(a_wsave, scope_store_save_wave(s_slot, s_frame));
-	} else {
-		fb_set(a_wsave, -ENODATA);
-	}
-}
-static void a_wload(void)
-{
-	int rc = scope_store_load_wave(s_slot, &s_recall);
-
-	fb_set(a_wload, rc);
-	if (rc == 0) {
-		scope_acq_stop();
-		s_recall_pending = true;
-	}
-}
-static void a_sv_b(void) { s_page = P_SAVE_B; }
-static void a_s1(void);
-static void a_l1(void);
-static void a_s2(void);
-static void a_l2(void);
-static void save_setup(unsigned int n)
-{
-	struct scope_setup s;
-
-	scope_setup_get(&s);
-	fb_set(n ? a_s2 : a_s1, scope_store_save_setup(n, &s));
-}
-static void load_setup(unsigned int n)
-{
-	struct scope_setup s;
-	int rc = scope_store_load_setup(n, &s);
-
-	fb_set(n ? a_l2 : a_l1, rc);
-	if (rc == 0) {
-		scope_setup_apply(&s);
-	}
-}
-static void a_s1(void) { save_setup(0); }
-static void a_l1(void) { load_setup(0); }
-static void a_s2(void) { save_setup(1); }
-static void a_l2(void) { load_setup(1); }
-static void v_s1(char *b, size_t n) { fb_val(a_s1, b, n, "", "saved"); }
-static void v_l1(char *b, size_t n) { fb_val(a_l1, b, n, "", "loaded"); }
-static void v_s2(char *b, size_t n) { fb_val(a_s2, b, n, "", "saved"); }
-static void v_l2(char *b, size_t n) { fb_val(a_l2, b, n, "", "loaded"); }
 
 static const struct page pages[P_COUNT] = {
 	[P_CH_A] = { { { "Coupl", v_cpl, a_cpl }, { "BW lim", v_bw, a_bw }, { "Probe", v_probe, a_probe },
@@ -403,14 +253,14 @@ static const struct page pages[P_COUNT] = {
 		       { "More", NULL, a_root_b } }, NULL },
 	[P_ROOT_B] = { { { "Autoset", NULL, a_autoset }, { "Default", NULL, a_default }, { "Enter key", v_mfn, a_mfn },
 			 { "Back", NULL, a_root_a } }, NULL },
-	[P_MEAS] = { { { "M1", v_m0, a_m0 }, { "M2", v_m1, a_m1 }, { "M3", v_m2, a_m2 }, { "M4", v_m3, a_m3 } },
-		     arrow_meas },
-	[P_CUR] = { { { "Mode", v_cmode, a_cmode }, { "Source", v_csrc, a_csrc }, { "Cursor", v_csel, a_csel },
-		      { NULL, NULL, NULL } }, arrow_cur },
-	[P_SAVE_A] = { { { "Slot", v_slot, a_slot }, { "Save wave", v_wsave, a_wsave }, { "Recall", v_wload, a_wload },
+	[P_MEAS] = { { { "M1", mn_v_m0, mn_a_m0 }, { "M2", mn_v_m1, mn_a_m1 }, { "M3", mn_v_m2, mn_a_m2 }, { "M4", mn_v_m3, mn_a_m3 } },
+		     mn_arrow_meas },
+	[P_CUR] = { { { "Mode", mn_v_cmode, mn_a_cmode }, { "Source", mn_v_csrc, mn_a_csrc }, { "Cursor", mn_v_csel, mn_a_csel },
+		      { NULL, NULL, NULL } }, mn_arrow_cur },
+	[P_SAVE_A] = { { { "Slot", mn_v_slot, mn_a_slot }, { "Save wave", mn_v_wsave, mn_a_wsave }, { "Recall", mn_v_wload, mn_a_wload },
 			 { "Setups", NULL, a_sv_b } }, NULL },
-	[P_SAVE_B] = { { { "Save C1", v_s1, a_s1 }, { "Recall C1", v_l1, a_l1 }, { "Save C2", v_s2, a_s2 },
-			 { "Recall C2", v_l2, a_l2 } }, NULL },
+	[P_SAVE_B] = { { { "Save C1", mn_v_s1, mn_a_s1 }, { "Recall C1", mn_v_l1, mn_a_l1 }, { "Save C2", mn_v_s2, mn_a_s2 },
+			 { "Recall C2", mn_v_l2, mn_a_l2 } }, NULL },
 };
 
 void scope_menus_create(lv_obj_t *parent, int y, int h)
@@ -446,12 +296,7 @@ void scope_menus_destroy(void)
 {
 	memset((void *)s_cell, 0, sizeof(s_cell));   /* the screen delete took the objects */
 	s_page = P_NONE;
-	s_frame = NULL;
-}
-
-void scope_menus_set_frame(const struct scope_frame *f)
-{
-	s_frame = f;
+	scope_menus_set_frame(NULL);
 }
 
 bool scope_menus_visible(void)
@@ -467,8 +312,8 @@ static void open(enum menu_page p)
 static void multifn(void)
 {
 	switch (scope_view()->mfn) {
-	case SCOPE_MFN_SAVE_WAVE: a_wsave(); break;
-	case SCOPE_MFN_CURSORS:   a_cmode(); break;
+	case SCOPE_MFN_SAVE_WAVE: mn_a_wsave(); break;
+	case SCOPE_MFN_CURSORS:   mn_a_cmode(); break;
 	case SCOPE_MFN_FORCE:     scope_acq_force(); break;
 	case SCOPE_MFN_TRIG50:    scope_acq_trigger_50(); break;
 	default:                  open(P_ROOT); break;
@@ -531,16 +376,6 @@ bool scope_menus_key(uint8_t key)
 	return p->arrow ? p->arrow(key) : false;
 }
 
-bool scope_menus_take_recall(struct scope_frame *dst)
-{
-	if (!s_recall_pending) {
-		return false;
-	}
-	*dst = s_recall;
-	s_recall_pending = false;
-	return true;
-}
-
 void scope_menus_tick(void)
 {
 	if (!s_cell[0]) {
@@ -585,8 +420,8 @@ void scope_menus_tick(void)
 static int cmd_menu(const struct shell *sh, size_t argc, char **argv)
 {
 	static const struct { const char *n; void (*act)(void); void (*val)(char *, size_t); } t[] = {
-		{ "s1", a_s1, v_s1 }, { "l1", a_l1, v_l1 }, { "s2", a_s2, v_s2 }, { "l2", a_l2, v_l2 },
-		{ "wsave", a_wsave, v_wsave }, { "wload", a_wload, v_wload }, { "dig", a_dig, v_dig }, { "fam", a_fam, v_fam }, { "lo", a_dlo, v_dlo }, { "hi", a_dhi, v_dhi }, { "up", a_dup, v_dlo }, { "dn", a_ddn, v_dhi },
+		{ "s1", mn_a_s1, mn_v_s1 }, { "l1", mn_a_l1, mn_v_l1 }, { "s2", mn_a_s2, mn_v_s2 }, { "l2", mn_a_l2, mn_v_l2 },
+		{ "wsave", mn_a_wsave, mn_v_wsave }, { "wload", mn_a_wload, mn_v_wload }, { "dig", a_dig, v_dig }, { "fam", a_fam, v_fam }, { "lo", a_dlo, v_dlo }, { "hi", a_dhi, v_dhi }, { "up", a_dup, v_dlo }, { "dn", a_ddn, v_dhi },
 	};
 
 	for (size_t i = 0; argc > 1 && i < ARRAY_SIZE(t); i++) {
@@ -595,7 +430,7 @@ static int cmd_menu(const struct shell *sh, size_t argc, char **argv)
 
 			t[i].act();
 			t[i].val(v, sizeof(v));
-			shell_print(sh, "menu %s: cell '%s' (rc %d)", t[i].n, v, s_fb_rc);
+			shell_print(sh, "menu %s: cell '%s' (rc %d)", t[i].n, v, mn_fb_rc());
 			return 0;
 		}
 	}

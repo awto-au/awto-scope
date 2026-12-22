@@ -55,7 +55,7 @@ endmodule
 """
 
 
-def blocks():
+def _blocks_front():
     from amaranth.back import verilog
     import ilv_bal
     for tag, kw in (("", {}), ("_pp", dict(with_pp=True)), ("_pp_pair", dict(with_pp=True, with_pair=True))):
@@ -79,6 +79,10 @@ def blocks():
     x = clkplan.ClockPlan(hw=True)
     yield "clock_plan", verilog.convert(x, name="clock_plan", ports=[
         x.clk_in, x.en_a, x.en_b, x.phase_sel, x.phase_dir, x.phase_pulse, x.enca, x.encb, x.lock])
+
+
+def _blocks_enc():
+    from amaranth.back import verilog
     import decim
     import rice_enc
     d = decim.Decim()
@@ -105,6 +109,11 @@ def blocks():
         c.dig.lo, c.dig.hi, c.trig.cap_en, c.trig.wr_en, c.trig.state, c.trig.trig_valid, c.trig.trig_real,
         c.trig.trig_phase, c.trig.done, c.dig.word, c.dig.word_stb, c.dig.hit, c.dig.trig_off,
         c.dig.trig_at_start, c.dig.partial])
+
+
+def _blocks_link():
+    from amaranth.back import verilog
+    import rice_enc
     import spi_slave
     t = spi_slave.SpiTop()
     spi_ports = [t.sck, t.cs_n, t.mosi, t.miso, t.miso_oe, t.ext_rd_req, t.ext_addr, t.ext_rd_ack,
@@ -137,6 +146,12 @@ def blocks():
     yield "freq_gate", verilog.convert(f, name="freq_gate", ports=ports_of(f))
     c = freqcnt.FreqCnt()
     yield "freq_cnt", verilog.convert(c, name="freq_cnt", ports=ports_of(c))
+
+
+def blocks():
+    yield from _blocks_front()
+    yield from _blocks_enc()
+    yield from _blocks_link()
 
 
 def ports_of(obj):

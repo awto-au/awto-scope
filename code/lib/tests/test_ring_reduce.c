@@ -2,26 +2,17 @@
 #include "a2k/dsp/dig_decode.h"
 #include "a2k/dsp/ring_reduce.h"
 
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-static int s_fail;
-
-#define CHECK(cond, ...) do { if (!(cond)) { s_fail++; printf("FAIL %s:%d: ", __FILE__, __LINE__); \
-	printf(__VA_ARGS__); printf("\n"); } } while (0)
+#include "test_check.h"
+#include "test_dig_words.h"
 
 static void feed_chunks(struct a2k_reduce *r, const uint8_t *b, size_t n, size_t chunk)
 {
 	for (size_t i = 0; i < n; i += chunk) {
 		a2k_reduce_feed(r, b + i, n - i < chunk ? n - i : chunk);
 	}
-}
-
-static void put(uint8_t *w, unsigned k, unsigned sym, unsigned clocks)
-{
-	w[2 * k] = (clocks - 1) & 0xFF;
-	w[2 * k + 1] = (uint8_t)((sym << 6) | (((clocks - 1) >> 8) & 0x3F));
 }
 
 int main(void)

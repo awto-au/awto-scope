@@ -16,6 +16,7 @@ slot hold the image, so the FPGA does only what needs the sample clock.
 Header w0: [7:0] bit count (<= 128), [8] violation was dominant, [9] overlong, [10] lost frames before this one,
 [12:11] rate index, [15] valid.
 """
+from types import SimpleNamespace
 from amaranth import Elaboratable, Module, Signal, Cat, Mux, Const
 
 P_TAB = (125, 250, 500, 1000)
@@ -41,6 +42,13 @@ class CanFramer(Elaboratable):
 
     def elaborate(self, platform):
         m = Module()
+        g = SimpleNamespace()
+        self._rate_consts(m, g)
+        self._bit_timing(m, g)
+        self._frame(m, g)
+        return m
+
+    def _rate_consts(self, m, g):
         dom = self.dom; state = Signal(2, init=S_ERRWAIT); smp = self.smp
         self.state = state
         cb = Signal(); m.d.comb += cb.eq(~dom)
@@ -54,7 +62,13 @@ class CanFramer(Elaboratable):
         prev = Signal(); m.d.bus += prev.eq(dom)
         fall = Signal(); m.d.comb += fall.eq(dom & ~prev)
         last_cb = Signal(init=1)
+        vars(g).update(state=state, smp=smp, cb=cb, k_sp2=k_sp2, k_p4=k_p4, k_sjw1=k_sjw1,
+                       k_sub_sjw=k_sub_sjw, k_sub_p=k_sub_p, fall=fall, last_cb=last_cb)
 
+    def _bit_timing(self, m, g):
+        state, smp, k_sp2, k_p4 = g.state, g.smp, g.k_sp2, g.k_p4
+        k_sjw1, k_sub_sjw, k_sub_p, fall = g.k_sjw1, g.k_sub_sjw, g.k_sub_p, g.fall
+        last_cb = g.last_cb
         # ---- bit timing ----
         cnt = Signal(10); sampled = Signal()
         ge_sp = Signal(); end_f = Signal(); gt_sjw = Signal(); jump = Signal(); new_bit = Signal()
@@ -73,6 +87,8 @@ class CanFramer(Elaboratable):
             m.d.bus += sampled.eq(1)
         m.d.comb += self.active.eq(~waiting)
 
+    def _frame(self, m, g):
+        state, smp, cb, fall, last_cb = g.state, g.smp, g.cb, g.fall, g.last_cb
         # ---- frame ----
         last = Signal(); run = Signal(3); nb = Signal(8); sr = Signal(16); ts_sof = Signal(24)
         rec_n = Signal(4); viol_dom = Signal(); overlong = Signal(); rec_ok = Signal()
@@ -137,4 +153,3 @@ class CanFramer(Elaboratable):
                     m.d.bus += ending.eq(0)
                     with m.If(rec_ok):
                         m.d.bus += self.lost_flag.eq(0)
-        return m

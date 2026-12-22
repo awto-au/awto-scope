@@ -1,21 +1,12 @@
 /* Host test for lib/src/dsp/dig_decode.c. Run: code/scripts/host_tests.py */
 #include "a2k/dsp/dig_decode.h"
 
-#include <stdio.h>
 #include <string.h>
 
-static int s_fail;
+#include "test_check.h"
+#include "test_dig_words.h"
 
-#define CHECK(cond, ...) do { if (!(cond)) { s_fail++; printf("FAIL %s:%d: ", __FILE__, __LINE__); \
-	printf(__VA_ARGS__); printf("\n"); } } while (0)
-
-static void put(uint8_t *w, unsigned k, unsigned sym, unsigned clocks)
-{
-	w[2 * k] = (clocks - 1) & 0xFF;
-	w[2 * k + 1] = (uint8_t)((sym << 6) | (((clocks - 1) >> 8) & 0x3F));
-}
-
-int main(void)
+static void test_render(void)
 {
 	uint8_t w[16], out[40];
 
@@ -56,6 +47,12 @@ int main(void)
 	}
 	CHECK(nhi == 1 && out[20] == 50 && out[21] == 200, "narrow pulse: %d windows high, pair 10 = %u %u", nhi, out[20], out[21]);
 	CHECK(out[0] == 128 && out[1] == 128, "before the words");
+}
+
+static void test_dual(void)
+{
+	uint8_t w[16];
+
 	/* dual: one sample per clock, each channel its own symbol bit: sym (b, a) = 0, 1 x 2, 2 x 1, 3 x 3, 0 x 1; trigger word 1 */
 	put(w, 0, 0, 4);
 	put(w, 1, 1, 2);
@@ -84,6 +81,12 @@ int main(void)
 		a2k_dig_stream_end(&sa);
 		CHECK(oa[2] == 50 && oa[3] == 200 && oa[4] == 50 && oa[5] == 200 && oa[6] == 128, "dual mm: %u %u %u %u %u", oa[2], oa[3], oa[4], oa[5], oa[6]);
 	}
+}
+
+static void test_ext(void)
+{
+	uint8_t w[16];
+
 	/* image >= 9: clocks = ([10:0] + 1) << (3 e): e 0 exact, e 2 = 64 clocks per step, e 6 = 4.3 s */
 	a2k_dig_set_format(true);
 	w[0] = 0xFF; w[1] = (uint8_t)(0 << 6 | 0 << 3 | 0x7);   /* e 0, m 2047 = 2048 clocks */
@@ -105,6 +108,13 @@ int main(void)
 		CHECK(o[4] == 200 && o[3] == 50 && o[5] == 200 && o[6] == 50 && o[7] == 50, "ext render: %u %u %u %u %u", o[3], o[4], o[5], o[6], o[7]);
 	}
 	a2k_dig_set_format(false);
+}
+
+int main(void)
+{
+	test_render();
+	test_dual();
+	test_ext();
 	printf("test_dig_decode: %s\n", s_fail ? "FAIL" : "PASS");
 	return s_fail != 0;
 }

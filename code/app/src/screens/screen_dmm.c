@@ -3,6 +3,7 @@
  * The meter only auto-ranges; REL and HOLD are software (awto-2000#240). */
 #include "screens/screen_dmm.h"
 #include "screens/keys.h"
+#include "screens/screen_common.h"
 #include "a2k/ui/screen_mgr.h"
 #include "a2k_board/dmm.h"
 #include "a2k/dsp/scale.h"
@@ -36,7 +37,6 @@ extern const char font_dmm_pos_chars[], font_dmm_neg_chars[];
 extern const uint8_t font_dmm_pos_strips, font_dmm_neg_strips, font_dmm_pos_ink_h, font_dmm_neg_ink_h;
 #define POS_Y   24   /* ink right under the top bar */
 #define NEG_Y   (POS_Y + (font_dmm_pos_ink_h - font_dmm_neg_ink_h) / 2)
-#define STRIP_CP(ci, k) (0xE000 + 16 * (ci) + (k))
 
 static const struct theme {
 	lv_color_t bg, bar, sep, value, text, on, track;
@@ -68,7 +68,6 @@ static lv_obj_t *s_tags, *s_unit, *s_bar, *s_minmax, *s_maxl, *s_info, *s_key[4]
 /* softkeys match the physical buttons: black on white in both themes (Dan, 2026-12-14) */
 #define KEY_BG   lv_color_make(0xFF, 0xFF, 0xFF)
 #define KEY_ON   lv_color_make(0x40, 0xD0, 0x60)
-#define KEY_TEXT lv_color_make(0x00, 0x00, 0x00)
 static uint32_t s_seen, s_refuse_seen, s_refuse_until;
 static bool s_stale;   /* "----" is on the display */
 static bool s_skip_cur;   /* after a refusal the next step jumps over A/mA */
@@ -78,33 +77,11 @@ static float s_rel_v, s_min, s_max;   /* base units */
 static enum dmm_unit s_unit_last;
 static struct dmm_reading s_last;
 
-static lv_obj_t *rect(lv_obj_t *p, int x, int y, int w, int h, lv_color_t c)
-{
-	lv_obj_t *o = lv_obj_create(p);
-
-	lv_obj_remove_style_all(o);
-	lv_obj_set_pos(o, x, y);
-	lv_obj_set_size(o, w, h);
-	lv_obj_set_style_bg_color(o, c, LV_PART_MAIN);
-	lv_obj_set_style_bg_opa(o, LV_OPA_COVER, LV_PART_MAIN);
-	return o;
-}
-
-static void set_text(lv_obj_t *l, const char *t)   /* LVGL redraws even an unchanged string */
-{
-	if (strcmp(lv_label_get_text(l), t) != 0) {
-		lv_label_set_text(l, t);
-	}
-}
-
 static lv_obj_t *label(lv_obj_t *p, lv_color_t c, lv_align_t a, int x, int y, const char *t)
 {
-	lv_obj_t *l = lv_label_create(p);
+	lv_obj_t *l = scr_label(p, &aw_b16, c, 0, 0, t);
 
-	lv_obj_set_style_text_color(l, c, LV_PART_MAIN);
-	lv_obj_set_style_text_font(l, &aw_b16, LV_PART_MAIN);
 	lv_obj_align(l, a, x, y);
-	lv_label_set_text(l, t);
 	return l;
 }
 
@@ -133,7 +110,7 @@ static void fmt_count(char *b, size_t n, int64_t c, const struct dmm_reading *r)
 	}
 }
 
-static void sep(int y) { rect(s_scr, 0, y, SCR_W, SEP_H, T->sep); }
+static void sep(int y) { scr_rect(s_scr, 0, y, SCR_W, SEP_H, T->sep); }
 
 static void show_keys(void)
 {
@@ -171,7 +148,7 @@ void screen_dmm_enter(void *ctx)
 	lv_obj_set_style_bg_color(s_scr, T->bg, LV_PART_MAIN);
 	lv_obj_set_style_bg_opa(s_scr, LV_OPA_COVER, LV_PART_MAIN);
 
-	rect(s_scr, 0, 0, SCR_W, BAR_H, T->bar);
+	scr_rect(s_scr, 0, 0, SCR_W, BAR_H, T->bar);
 	/* top bar: meter annunciators left, unit right; the function shows as unit + AC/DC */
 	s_tags = label(s_scr, T->text, LV_ALIGN_TOP_LEFT, 4, 0, "");
 	s_unit = label(s_scr, T->text, LV_ALIGN_TOP_RIGHT, -4 - UI_OVERLAY_W, 0, "");
@@ -198,14 +175,8 @@ void screen_dmm_enter(void *ctx)
 	s_info = label(s_scr, T->text, LV_ALIGN_TOP_MID, 0, BARG_Y + 36, "waiting for meter");
 
 	sep(KEYS_Y - SEP_H);
-	rect(s_scr, 0, KEYS_Y, SCR_W, KEYS_H, T->bg);
-	for (int i = 0; i < 4; i++) {
-		s_keybg[i] = rect(s_scr, i * SCR_W / 4 + 2, KEYS_Y + 2, SCR_W / 4 - 4, KEYS_H - 3, KEY_BG);
-		lv_obj_set_style_radius(s_keybg[i], 3, LV_PART_MAIN);
-		s_key[i] = label(s_scr, KEY_TEXT, LV_ALIGN_TOP_LEFT, i * SCR_W / 4, KEYS_Y + 2, keys[i]);
-		lv_obj_set_width(s_key[i], SCR_W / 4);
-		lv_obj_set_style_text_align(s_key[i], LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
-	}
+	scr_rect(s_scr, 0, KEYS_Y, SCR_W, KEYS_H, T->bg);
+	scr_softkeys(s_scr, s_key, s_keybg, keys, KEYS_Y, KEYS_H);
 	s_seen = 0;
 	s_hold = false;
 	show_func();
@@ -275,44 +246,16 @@ void screen_dmm_key(void *ctx, uint8_t key)
 static void put_value(const char *t, bool neg)
 {
 	const lv_font_t *f = neg ? &font_dmm_neg : &font_dmm_pos;
-	const char *set = neg ? font_dmm_neg_chars : font_dmm_pos_chars;
-	int strips = neg ? font_dmm_neg_strips : font_dmm_pos_strips;
-	size_t n = MIN(strlen(t), VAL_CH);
-	int ci[VAL_CH];
-	int32_t w = 0, x;
 
-	for (size_t i = 0; i < n; i++) {
-		const char *p = strchr(set, t[i]);
-
-		ci[i] = p ? (int)(p - set) : 0;   /* unknown -> blank */
-		w += lv_font_get_glyph_width(f, STRIP_CP(ci[i], 0), 0);
-	}
-	x = (SCR_W - w) / 2;
-	for (size_t i = 0; i < VAL_CH; i++) {
-		char b[8 * 4 + 1], *o = b;
-
-		for (int k = 0; i < n && k < strips; k++) {   /* U+E000.. as UTF-8, one strip per line */
-			uint32_t cp = STRIP_CP(ci[i], k);
-
-			*o++ = (char)0xEE;
-			*o++ = (char)(0x80 | ((cp >> 6) & 0x3F));
-			*o++ = (char)(0x80 | (cp & 0x3F));
-			*o++ = '\n';
-		}
-		o[o > b ? -1 : 0] = '\0';
-		if (f != s_vfont) {
+	if (f != s_vfont) {
+		for (int i = 0; i < VAL_CH; i++) {
 			lv_obj_set_style_text_font(s_ch[i], f, LV_PART_MAIN);
 			lv_obj_set_y(s_ch[i], neg ? NEG_Y : POS_Y);
 		}
-		set_text(s_ch[i], b);
-		if (i < n) {
-			if (lv_obj_get_style_x(s_ch[i], LV_PART_MAIN) != x) {
-				lv_obj_set_x(s_ch[i], x);
-			}
-			x += lv_font_get_glyph_width(f, STRIP_CP(ci[i], 0), 0);
-		}
+		s_vfont = f;
 	}
-	s_vfont = f;
+	scr_put_strips(s_ch, VAL_CH, f, neg ? font_dmm_neg_chars : font_dmm_pos_chars,
+		       neg ? font_dmm_neg_strips : font_dmm_pos_strips, t, 0, SCR_W);
 }
 
 static void show_value(int64_t c, const struct dmm_reading *r, bool ol)
@@ -347,18 +290,57 @@ static void update_minmax(float nv, const struct dmm_reading *r)
 	char b[32];
 
 	snprintf(b, sizeof(b), "MIN %s", lo);
-	set_text(s_minmax, b);
+	scr_set_text(s_minmax, b);
 	snprintf(b, sizeof(b), "MAX %s", hi);
-	set_text(s_maxl, b);
+	scr_set_text(s_maxl, b);
+}
+
+/* A-range guard refusals: message shown for a while, next function step skips A/mA */
+static bool refusal_tick(void)
+{
+	int32_t mv;
+	uint32_t refusals = dmm_guard_refusals(&mv);
+
+	if (refusals != s_refuse_seen) {   /* long enough to read, short enough not to stick */
+		s_refuse_seen = refusals;
+		s_refuse_until = k_uptime_get_32() + 3000;
+		s_skip_cur = true;
+		if (mv < 0) {
+			snprintf(s_refuse_msg, sizeof(s_refuse_msg), "A refused: input over range");
+		} else {
+			snprintf(s_refuse_msg, sizeof(s_refuse_msg), "A refused: %d.%02d V on input",
+				 mv / 1000, mv % 1000 / 10);
+		}
+	}
+	bool refusing = (int32_t)(s_refuse_until - k_uptime_get_32()) > 0;
+
+	if (refusing) {
+		scr_set_text(s_info, s_refuse_msg);
+	}
+	return refusing;
+}
+
+static void show_tags(const struct dmm_reading *r)
+{
+	static const char *const tag_names[] = { AW_SYM_AC, AW_SYM_DC, "AUTO", AW_SYM_DIODE, AW_SYM_CONT, NULL, NULL, "BAT" };
+	char tags[48] = "";
+	size_t n = 0;
+
+	for (int i = 0; i < ARRAY_SIZE(tag_names); i++) {
+		if (tag_names[i] && (r->flags & BIT(i))) {
+			n += snprintf(&tags[n], sizeof(tags) - n, "%s%s", n ? "  " : "", tag_names[i]);
+		}
+	}
+	if (s_rel) {
+		n += snprintf(&tags[n], sizeof(tags) - n, "%sREL", n ? "  " : "");
+	}
+	scr_set_text(s_tags, tags);
 }
 
 void screen_dmm_render(void *ctx)
 {
-	static const char *const tag_names[] = { AW_SYM_AC, AW_SYM_DC, "AUTO", AW_SYM_DIODE, AW_SYM_CONT, NULL, NULL, "BAT" };
 	struct dmm_reading r;
 	uint32_t seq = 0;
-	char tags[48] = "";
-	size_t n = 0;
 
 	ARG_UNUSED(ctx);
 	if (!s_scr) {
@@ -376,25 +358,8 @@ void screen_dmm_render(void *ctx)
 		s_hold = hold;
 		show_keys();
 	}
-	int32_t mv;
-	uint32_t refusals = dmm_guard_refusals(&mv);
+	bool refusing = refusal_tick();
 
-	if (refusals != s_refuse_seen) {   /* shown for 3 s: long enough to read, short enough not to stick */
-		s_refuse_seen = refusals;
-		s_refuse_until = k_uptime_get_32() + 3000;
-		s_skip_cur = true;
-		if (mv < 0) {
-			snprintf(s_refuse_msg, sizeof(s_refuse_msg), "A refused: input over range");
-		} else {
-			snprintf(s_refuse_msg, sizeof(s_refuse_msg), "A refused: %d.%02d V on input",
-				 mv / 1000, mv % 1000 / 10);
-		}
-	}
-	bool refusing = (int32_t)(s_refuse_until - k_uptime_get_32()) > 0;
-
-	if (refusing) {
-		set_text(s_info, s_refuse_msg);
-	}
 	if (s_hold != s_hold_drawn) {   /* set from SCPI */
 		show_keys();
 	}
@@ -405,7 +370,7 @@ void screen_dmm_render(void *ctx)
 			s_stale = true;
 			put_value("----", false);
 			lv_bar_set_value(s_bar, 0, LV_ANIM_OFF);
-			set_text(s_info, "no meter frames");
+			scr_set_text(s_info, "no meter frames");
 		}
 		return;
 	}
@@ -444,17 +409,9 @@ void screen_dmm_render(void *ctx)
 	char u[16];
 
 	dmm_unit_text(&r, u, sizeof(u));
-	set_text(s_unit, u);
-	for (int i = 0; i < ARRAY_SIZE(tag_names); i++) {
-		if (tag_names[i] && (r.flags & BIT(i))) {
-			n += snprintf(&tags[n], sizeof(tags) - n, "%s%s", n ? "  " : "", tag_names[i]);
-		}
-	}
-	if (s_rel) {
-		n += snprintf(&tags[n], sizeof(tags) - n, "%sREL", n ? "  " : "");
-	}
-	set_text(s_tags, tags);
-	set_text(s_info, refusing ? s_refuse_msg : "");
+	scr_set_text(s_unit, u);
+	show_tags(&r);
+	scr_set_text(s_info, refusing ? s_refuse_msg : "");
 	s_last = r;
 }
 

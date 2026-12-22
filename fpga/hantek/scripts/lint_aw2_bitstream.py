@@ -104,6 +104,28 @@ def pad_mux_diff(ref: Path, got: Path) -> list:
     return diffs
 
 
+def check_pads(check, pad, iomap_path, impl):
+    iomap = load_iomap(iomap_path)
+    for port, (pin, d) in sorted(pad.items(), key=lambda kv: kv[1][0]):
+        if port in SPI_PADS:
+            check(SPI_PADS[port] == pin and d == "BIDI" and pin in iomap and iomap[pin]["conn"] == "hardip",
+                  f"pin {pin:>2} {port:<10} {d:<4} EFB user SPI pad (iomap hardip)")
+            continue
+        ok = pin in iomap and pin not in RESERVED_PINS and (iomap[pin]["conn"] != "hardip" or (pin in PLL_REF_PINS and d == "IN"))
+        if d in ("OUT", "BIDI"):
+            ok = ok and iomap[pin]["dir"] == "out"
+        check(ok, f"pin {pin:>2} {port:<10} {d:<4} (iomap dir {iomap.get(pin, {}).get('dir', '-')})")
+    check(len(pad) > 0, f"{len(pad)} pad rows parsed")
+    table = {p[0]: p[1] for p in aw2_pins.PINS} | {k: v[0] for k, v in aw2_pins.SPI_PADS.items()}
+    for port, (pin, d) in sorted(pad.items(), key=lambda kv: kv[1][0]):
+        check(table.get(port) == pin, f"pad {port} on pin {pin} matches aw2_pins.py (table {table.get(port)})")
+    prim = Path(impl) / "aw2_top_prim.v"
+    tri = prim.exists() and re.search(r"\bOBZ\s+pwm_ch2_pad\b", prim.read_text()) is not None
+    check(tri or not any(pin == 2 and d in ("OUT", "BIDI") for pin, d in pad.values()),
+          "pin 2 high-Z until enabled: OBZ tri-state buffer (awto-2000#27)")
+    check(set(SPI_PADS) <= set(pad), "EFB SPI SCK/MISO/MOSI pads present (SPISCKI/MISOI/MOSII must not be tied off)")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--ref-config", type=Path, help="ecpunpack .config of the reference image (private path only)")
@@ -155,25 +177,7 @@ def main() -> int:
     check(b"\xc2\x80\x00\x00" + uc in stream, f"USERCODE = {uc.hex()}")
     check(b"LCMXO2-1200HC" in data[:i], "header part is LCMXO2-1200HC")
 
-    iomap = load_iomap(a.iomap)
-    for port, (pin, d) in sorted(pad.items(), key=lambda kv: kv[1][0]):
-        if port in SPI_PADS:
-            check(SPI_PADS[port] == pin and d == "BIDI" and pin in iomap and iomap[pin]["conn"] == "hardip",
-                  f"pin {pin:>2} {port:<10} {d:<4} EFB user SPI pad (iomap hardip)")
-            continue
-        ok = pin in iomap and pin not in RESERVED_PINS and (iomap[pin]["conn"] != "hardip" or (pin in PLL_REF_PINS and d == "IN"))
-        if d in ("OUT", "BIDI"):
-            ok = ok and iomap[pin]["dir"] == "out"
-        check(ok, f"pin {pin:>2} {port:<10} {d:<4} (iomap dir {iomap.get(pin, {}).get('dir', '-')})")
-    check(len(pad) > 0, f"{len(pad)} pad rows parsed")
-    table = {p[0]: p[1] for p in aw2_pins.PINS} | {k: v[0] for k, v in aw2_pins.SPI_PADS.items()}
-    for port, (pin, d) in sorted(pad.items(), key=lambda kv: kv[1][0]):
-        check(table.get(port) == pin, f"pad {port} on pin {pin} matches aw2_pins.py (table {table.get(port)})")
-    prim = Path(a.impl) / "aw2_top_prim.v"
-    tri = prim.exists() and re.search(r"\bOBZ\s+pwm_ch2_pad\b", prim.read_text()) is not None
-    check(tri or not any(pin == 2 and d in ("OUT", "BIDI") for pin, d in pad.values()),
-          "pin 2 high-Z until enabled: OBZ tri-state buffer (awto-2000#27)")
-    check(set(SPI_PADS) <= set(pad), "EFB SPI SCK/MISO/MOSI pads present (SPISCKI/MISOI/MOSII must not be tied off)")
+    check_pads(check, pad, a.iomap, a.impl)
 
     if a.ref_config and a.got_config:
         d = pad_mux_diff(a.ref_config, a.got_config)

@@ -1,16 +1,10 @@
 /* Host test for lib/src/dsp/meas_all.c. Run: code/scripts/host_tests.py */
 #include "a2k/dsp/meas_all.h"
 
-#include <math.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-static int s_fail;
-
-#define CHECK(cond, ...) do { if (!(cond)) { s_fail++; printf("FAIL %s:%d: ", __FILE__, __LINE__); \
-	printf(__VA_ARGS__); printf("\n"); } } while (0)
-#define NEAR(a, b, tol) (fabsf((a) - (b)) <= (tol))
+#include "test_check.h"
 
 /* Square wave 100..200, period 32 samples, 12 high / 20 low, 256 samples */
 static void test_square(void)

@@ -14,6 +14,7 @@ Self-check: python3 rice_enc.py  (log <repo>/tmp/logs/capture_rice_enc.log)
 import random
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 from amaranth import Elaboratable, Module, Signal, Mux, Cat, Const
 from amaranth.lib.memory import Memory
@@ -48,14 +49,25 @@ class RiceEnc(Elaboratable):
 
     def elaborate(self, platform):
         m = Module()
+        g = SimpleNamespace()
+        self._mem(m, g)
+        self._fill(m, g)
+        self._decide(m, g)
+        self._emit(m, g)
+        return m
+
+    def _mem(self, m, g):
         K = self.K
-        aw = (2 * K - 1).bit_length()
-        nw = (K - 1).bit_length()
-        sw = (255 * K).bit_length()
         m.submodules.mem = mem = Memory(shape=8, depth=2 * K, init=[])
         wp = mem.write_port()
         rp = mem.read_port()
+        vars(g).update(wp=wp, rp=rp)
 
+    def _fill(self, m, g):
+        wp = g.wp
+        K = self.K
+        nw = (K - 1).bit_length()
+        sw = (255 * K).bit_length()
         # ── fill: write the sample, accumulate both predictors' zigzag sums ──
         wptr = Signal(nw); half = Signal()
         p1 = Signal(8); p2 = Signal(8)
@@ -75,7 +87,12 @@ class RiceEnc(Elaboratable):
                 m.d.sync += [s0.eq(s0 + z0), s1.eq(s1 + z1)]
             with m.If(wptr == K - 1):
                 m.d.sync += [done.eq(1), d_s0.eq(s0 + z0), d_s1.eq(s1 + z1), d_half.eq(half), half.eq(~half)]
+        vars(g).update(done=done, d_s0=d_s0, d_s1=d_s1, d_half=d_half)
 
+    def _decide(self, m, g):
+        done, d_s0, d_s1, d_half = g.done, g.d_s0, g.d_s1, g.d_half
+        K = self.K
+        sw = (255 * K).bit_length()
         # ── decide: order, k, mode (registered; one block pending at most) ──
         s = Signal(sw); order = Signal(); k = Signal(3)
         m.d.comb += [order.eq(d_s1 < d_s0), s.eq(Mux(order, d_s1, d_s0))]
@@ -91,7 +108,13 @@ class RiceEnc(Elaboratable):
         with m.If(done):
             m.d.sync += [pend.eq(1), pq_half.eq(d_half), pq_order.eq(order), pq_k.eq(k),
                          pq_mode.eq(Mux(rice_ok & ~self.force_raw, MODE_RICE, MODE_RAW))]
+        vars(g).update(pend=pend, pq_half=pq_half, pq_order=pq_order, pq_k=pq_k, pq_mode=pq_mode)
 
+    def _emit(self, m, g):
+        rp, done, pend, pq_half = g.rp, g.done, g.pend, g.pq_half
+        pq_order, pq_k, pq_mode = g.pq_order, g.pq_k, g.pq_mode
+        K = self.K
+        nw = (K - 1).bit_length()
         # ── emit: read the block back, one code per clock ──
         busy = Signal(); i = Signal(nw + 1); e_half = Signal(); e_order = Signal(); e_k = Signal(3); e_mode = Signal(2)
         start = Signal()
@@ -138,7 +161,6 @@ class RiceEnc(Elaboratable):
                 m.d.sync += [self.code.eq((ones << e_k) | (u & lowmask)), self.code_len.eq(q[:3] + 1 + e_k)]
             with m.Else():
                 m.d.sync += [self.code.eq(Cat(d, Const(0xFF, 8))), self.code_len.eq(16)]
-        return m
 
 
 class BitPack(Elaboratable):

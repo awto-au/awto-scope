@@ -38,6 +38,15 @@ int mx2_sspi_op32(uint8_t op, uint32_t *v);
 int mx2_sspi_enable_x(void);
 /* ISC_DISABLE + NOOP. */
 void mx2_sspi_disable(void);
+struct shell;
+struct mx2_ids {
+	uint32_t id, uc, st;
+	uint8_t tr[8];
+};
+/* IDCODE, USERCODE, TraceID, STATUS under the lock; 0 or the first error. */
+int mx2_sspi_read_ids(struct mx2_ids *i);
+/* The IDCODE and TraceID lines of the `id` / `status` shell commands. */
+void mx2_sspi_print_ids(const struct shell *sh, const struct mx2_ids *i);
 /* SPI device of the port, for transfers that need their own framing (SRAM burst). */
 const struct spi_dt_spec *mx2_sspi_spec(void);
 

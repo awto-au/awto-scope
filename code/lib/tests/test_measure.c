@@ -1,15 +1,9 @@
 /* Host test for lib/src/dsp/measure.c (compiles the real file). Run: code/scripts/host_tests.py */
 #include "a2k/dsp/measure.h"
 
-#include <math.h>
-#include <stdio.h>
+#include "test_check.h"
 
 #define N 256
-static int s_fail;
-
-#define CHECK(cond, ...) do { if (!(cond)) { s_fail++; printf("FAIL %s:%d: ", __FILE__, __LINE__); \
-	printf(__VA_ARGS__); printf("\n"); } } while (0)
-#define NEAR(a, b, tol) (fabsf((float)(a) - (float)(b)) <= (tol))
 
 static void test_flat(void)
 {

@@ -77,9 +77,31 @@ void mx2_sspi_disable(void)
 	mx2_sspi_xfer(n, sizeof(n), NULL, 0);
 }
 
+#if defined(CONFIG_AW2_SSPI) || defined(CONFIG_AW2_FPGA_LOAD)
+#include <zephyr/shell/shell.h>
+
+int mx2_sspi_read_ids(struct mx2_ids *i)
+{
+	const uint8_t c[4] = { MX2_OP_TRACEID, 0, 0, 0 };
+
+	k_mutex_lock(&mx2_sspi_lock, K_FOREVER);
+	int rc = mx2_sspi_op32(MX2_OP_IDCODE, &i->id) || mx2_sspi_op32(MX2_OP_USERCODE, &i->uc) ||
+		 mx2_sspi_xfer(c, sizeof(c), i->tr, 8) || mx2_sspi_op32(MX2_OP_READ_STATUS, &i->st);
+
+	k_mutex_unlock(&mx2_sspi_lock);
+	return rc;
+}
+
+void mx2_sspi_print_ids(const struct shell *sh, const struct mx2_ids *i)
+{
+	shell_print(sh, "IDCODE 0x%08x (LCMXO2-1200 = 0x012ba043)  USERCODE 0x%08x", i->id, i->uc);
+	shell_print(sh, "TraceID %02x%02x%02x%02x%02x%02x%02x%02x  status 0x%08x", i->tr[0], i->tr[1],
+		    i->tr[2], i->tr[3], i->tr[4], i->tr[5], i->tr[6], i->tr[7], i->st);
+}
+#endif
+
 #if defined(CONFIG_AW2_SSPI)
 
-#include <zephyr/shell/shell.h>
 #include <stdlib.h>
 
 #define OP_INIT_CFG    0x46
@@ -128,24 +150,16 @@ static int enable_x(const struct shell *sh)
 static int cmd_id(const struct shell *sh, size_t argc, char **argv)
 {
 	ARG_UNUSED(argc); ARG_UNUSED(argv);
-	uint32_t id, uc, st;
-	uint8_t c[4] = { MX2_OP_TRACEID, 0, 0, 0 }, tr[8];
+	struct mx2_ids i;
 
-	k_mutex_lock(&mx2_sspi_lock, K_FOREVER);
-	int bad = read32(MX2_OP_IDCODE, &id) || read32(MX2_OP_USERCODE, &uc) || xfer(c, tr, 8) ||
-		  read32(MX2_OP_READ_STATUS, &st);
-
-	k_mutex_unlock(&mx2_sspi_lock);
-	if (bad) {
+	if (mx2_sspi_read_ids(&i)) {
 		shell_error(sh, "sspi: spi error");
 		return -EIO;
 	}
-	shell_print(sh, "IDCODE 0x%08x (LCMXO2-1200 = 0x012ba043)  USERCODE 0x%08x", id, uc);
-	shell_print(sh, "TraceID %02x%02x%02x%02x%02x%02x%02x%02x  status 0x%08x",
-		    tr[0], tr[1], tr[2], tr[3], tr[4], tr[5], tr[6], tr[7], st);
+	mx2_sspi_print_ids(sh, &i);
 	shell_print(sh, "  DONE=%d ISC=%d READ_EN=%d BUSY=%d FAIL=%d",
-		    !!(st & ST_DONE), !!(st & ST_ISC_EN), !!(st & MX2_ST_READ_EN),
-		    !!(st & ST_BUSY), !!(st & ST_FAIL));
+		    !!(i.st & ST_DONE), !!(i.st & ST_ISC_EN), !!(i.st & MX2_ST_READ_EN),
+		    !!(i.st & ST_BUSY), !!(i.st & ST_FAIL));
 	return 0;
 }
 

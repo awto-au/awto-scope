@@ -133,15 +133,12 @@ class Chip:
         self.sh, self.st = sclk, rclk
 
 
-def simulate():
-    lines = []
+SIM_TL2 = 4
+TICK = 1 << SIM_TL2
 
-    def log(s):
-        print(s); lines.append(s)
 
-    TL2 = 4
-    TICK = 1 << TL2
-    dut = AfeCtl(tick_log2=TL2)
+def run_sim():
+    dut = AfeCtl(tick_log2=SIM_TL2)
     c1, c2 = Chip(), Chip()
     res = {}
 
@@ -204,7 +201,16 @@ def simulate():
         res["raw"] = c1.q
 
     s = Simulator(dut); s.add_clock(8e-9); s.add_testbench(tb); s.run()
+    return res
 
+
+def simulate():
+    lines = []
+
+    def log(s):
+        print(s); lines.append(s)
+
+    res = run_sim()
     ok = True
 
     def chk(name, cond, extra=""):

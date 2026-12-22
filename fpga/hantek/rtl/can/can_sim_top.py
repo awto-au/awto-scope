@@ -18,22 +18,25 @@ LO, HI = 100, 160           # ADC codes: recessive, dominant (single wire, polar
 THR_HI, THR_LO = 140, 120
 
 
-def main():
-    dut = G.CanGateware(awg=True)
-    wire = cm.frame_bits(0x123, b"\x11\x22\x33") + [1] * 3
-    flags = {"i": 0, "done": False, "level": 1}
-    units = cm.PERIOD_UNITS[0]          # 1 Mbit/s: 125 sync clocks per bit
-    seq = [1] * 40 + wire + [1] * 40
+class TopBench:
+    def __init__(self):
+        self.dut = G.CanGateware(awg=True)
+        self.wire = cm.frame_bits(0x123, b"\x11\x22\x33") + [1] * 3
+        self.flags = {"i": 0, "done": False, "level": 1}
+        self.seq = [1] * 40 + self.wire + [1] * 40
+        self.dacs = []
 
-    async def bt(ctx, n=1):
+    async def bt(self, ctx, n=1):
         for _ in range(n):
             await ctx.tick("bus")
 
-    async def send(ctx, b):
+    async def send(self, ctx, b):
+        dut, bt = self.dut, self.bt
         ctx.set(dut.rx_data, b); ctx.set(dut.rx_valid, 1)
         await bt(ctx); ctx.set(dut.rx_valid, 0); await bt(ctx, 2)
 
-    async def frame(ctx, cmd, addr, data=(), reads=0):
+    async def frame(self, ctx, cmd, addr, data=(), reads=0):
+        dut, bt, send = self.dut, self.bt, self.send
         for b in (cmd, addr >> 8, addr & 0xFF, *data):
             await send(ctx, b)
         got = []
@@ -46,13 +49,14 @@ def main():
         await bt(ctx, 2)
         return got
 
-    async def wr(ctx, addr, *d):
-        await frame(ctx, G.CMD_WRITE, addr, d)
+    async def wr(self, ctx, addr, *d):
+        await self.frame(ctx, G.CMD_WRITE, addr, d)
 
-    async def rd(ctx, addr, n=1):
-        return await frame(ctx, G.CMD_READ, addr, reads=n)
+    async def rd(self, ctx, addr, n=1):
+        return await self.frame(ctx, G.CMD_READ, addr, reads=n)
 
-    async def feeder(ctx):
+    async def feeder(self, ctx):
+        dut, flags, seq = self.dut, self.flags, self.seq
         n = 0
         while not flags["done"]:
             if flags["level"] == 2:        # play the frame once, 125 sync clocks per bit
@@ -67,15 +71,15 @@ def main():
             await ctx.tick("sync")
             n += 1
 
-    dacs = []
-
-    async def dacwatch(ctx):
+    async def dacwatch(self, ctx):
+        dut, flags, dacs = self.dut, self.flags, self.dacs
         async for _ in ctx.tick("bus"):
             dacs.append(ctx.get(dut.dac_d))
             if flags["done"]:
                 return
 
-    async def tb(ctx):
+    async def tb_frame(self, ctx):
+        dut, flags, wire, bt, rd, wr = self.dut, self.flags, self.wire, self.bt, self.rd, self.wr
         ctx.set(dut.pll_lock, 1)
         await bt(ctx, 4)
         res["ident"] = bytes(await rd(ctx, G.R_RD + G.RD_IDENT, 4))
@@ -101,9 +105,12 @@ def main():
         res["snap_status"] = await rd(ctx, G.R_RD + G.RD_STATUS, 1)
         res["snap_wp"] = await rd(ctx, G.R_RD + G.RD_SNAPWP, 2)
         res["snap"] = await rd(ctx, G.SNAP_MEM, 16)
+
+    async def tb_awg(self, ctx):
+        flags, bt, wr = self.flags, self.bt, self.wr
         # AWG test source: 6 samples, div 3, play
         samples = [0x100, 0x200, 0x300, 0x400, 0x500, 0x600]
-        await frame(ctx, G.CMD_WRITE, G.AWG_MEM, [x for v in samples for x in (v & 0xFF, v >> 8)])
+        await self.frame(ctx, G.CMD_WRITE, G.AWG_MEM, [x for v in samples for x in (v & 0xFF, v >> 8)])
         await wr(ctx, G.R_AWGLAST, 5, 0)
         await wr(ctx, G.R_AWGDIV, 3, 0)
         await wr(ctx, G.R_CMD, 1 << G.CMD_AWG_START)
@@ -111,14 +118,24 @@ def main():
         await wr(ctx, G.R_CMD, 1 << G.CMD_AWG_STOP)
         flags["done"] = True
 
-    sim = Simulator(dut)
-    sim.add_clock(8e-9, domain="sync")
-    sim.add_clock(16e-9, domain="bus")
-    sim.add_testbench(tb)
-    sim.add_testbench(feeder)
-    sim.add_testbench(dacwatch)
-    sim.run()
+    async def tb(self, ctx):
+        await self.tb_frame(ctx)
+        await self.tb_awg(ctx)
 
+    def run(self):
+        sim = Simulator(self.dut)
+        sim.add_clock(8e-9, domain="sync")
+        sim.add_clock(16e-9, domain="bus")
+        sim.add_testbench(self.tb)
+        sim.add_testbench(self.feeder)
+        sim.add_testbench(self.dacwatch)
+        sim.run()
+
+
+def main():
+    bench = TopBench()
+    bench.run()
+    dacs = bench.dacs
     fails = []
 
     def chk(name, ok, info=""):

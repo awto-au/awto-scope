@@ -13,6 +13,7 @@ import argparse
 import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 from amaranth import Elaboratable, Module, Signal, Cat, Mux, Const, Array, ClockDomain, ClockSignal, ResetSignal
 from amaranth.back import verilog
@@ -64,33 +65,50 @@ class TdGateware(Elaboratable):
                 *self.afe_ds, *self.afe_sclk, *self.afe_latch,
                 ClockSignal("bus"), ResetSignal("bus")]
 
+    @staticmethod
+    def _toggle_pulse(m, tgl):
+        a1, a2, a3 = Signal(), Signal(), Signal()
+        m.d.sync += [a1.eq(tgl), a2.eq(a1), a3.eq(a2)]
+        return a2 ^ a3
+
     def elaborate(self, platform):
         m = Module()
         m.domains.bus = ClockDomain("bus")
-        f = self.features
+        g = SimpleNamespace()
+        self._blocks(m, g)
+        self._commands(m, g)
+        self._config(m, g)
+        self._afe(m, g)
+        self._pwm_pll(m, g)
+        self._protocol(m, g)
+        self._reads(m, g)
+        return m
+
+    def _blocks(self, m, g):
         m.submodules.cap = cap = RawCapture()
         awg = SamplePlayer()
-        if "awg" in f:
+        if "awg" in self.features:
             m.submodules.awg = awg
+        vars(g).update(cap=cap, awg=awg)
 
-        def toggle_pulse(tgl):
-            a1, a2, a3 = Signal(), Signal(), Signal()
-            m.d.sync += [a1.eq(tgl), a2.eq(a1), a3.eq(a2)]
-            return a2 ^ a3
-
+    def _commands(self, m, g):
+        cap, awg = g.cap, g.awg
         # command bits (bus). capture start/stop and the AWG loop-start event cross to sync as toggles; AWG start/stop are bus pulses
         cmd = Signal(4)
         tg_cap = [Signal(name=f"tg{i}") for i in range(2)]      # cap start, cap stop
         ev_tg = Signal()
-        m.d.comb += [cap.start.eq(toggle_pulse(tg_cap[0])), cap.stop.eq(toggle_pulse(tg_cap[1])),
-                     cap.ev.eq(toggle_pulse(ev_tg))]
+        m.d.comb += [cap.start.eq(self._toggle_pulse(m, tg_cap[0])), cap.stop.eq(self._toggle_pulse(m, tg_cap[1])),
+                     cap.ev.eq(self._toggle_pulse(m, ev_tg))]
         m.d.comb += [awg.start.eq(cmd[2]), awg.stop.eq(cmd[3])]
         m.d.comb += [cap.a.eq(self.adc_a), cap.b.eq(self.adc_b)]
         evp = Signal()
         m.d.bus += evp.eq(awg.ev)
         with m.If(awg.ev & ~evp):
             m.d.bus += ev_tg.eq(~ev_tg)
+        vars(g).update(cmd=cmd, tg_cap=tg_cap)
 
+    def _config(self, m, g):
+        cap, awg = g.cap, g.awg
         # config (bus domain, quasi-static for sync)
         r_once = Signal()
         r_dc_en = Signal(); r_mute = Signal(); r_p61 = Signal(2)
@@ -98,7 +116,9 @@ class TdGateware(Elaboratable):
         m.d.comb += [cap.once.eq(r_once), awg.dc_en.eq(r_dc_en), awg.last.eq(r_last), awg.div.eq(r_div)]
         m.d.comb += [self.dac_d.eq(awg.dac), self.dac_pd.eq(~(awg.running | r_dc_en)), self.awg_mute.eq(r_mute),
                      self.p61.eq(r_p61)]
+        vars(g).update(r_once=r_once, r_dc_en=r_dc_en, r_mute=r_mute, r_p61=r_p61, r_last=r_last, r_div=r_div)
 
+    def _afe(self, m, g):
         # AFE (reused)
         afe_val = [Signal(8, name=f"u{c}_val") for c in (1, 7)]
         afe_tgl = [Signal(name=f"u{c}_tgl") for c in (1, 7)]
@@ -111,12 +131,15 @@ class TdGateware(Elaboratable):
             m.submodules[f"u{(1, 7)[c]}"] = sh
             m.d.comb += [sh.step.eq(afe_step)]
             pend = Signal(name=f"u{(1, 7)[c]}_pend")
-            with m.If(toggle_pulse(afe_tgl[c])):
+            with m.If(self._toggle_pulse(m, afe_tgl[c])):
                 m.d.sync += pend.eq(1)
             with m.Elif(pend & ~sh.busy):
                 m.d.sync += pend.eq(0)
             m.d.comb += [sh.value.eq(afe_val[c]), sh.go.eq(pend & ~sh.busy),
                          self.afe_ds[c].eq(sh.ds), self.afe_sclk[c].eq(sh.sclk), self.afe_latch[c].eq(sh.latch)]
+        vars(g).update(afe_val=afe_val, afe_tgl=afe_tgl, r_afe_div=r_afe_div)
+
+    def _pwm_pll(self, m, g):
         # offset PWM, FAST, PLL status
         r_pwm = [Signal(16, init=0x8000, name=f"r_pwm{c}") for c in (1, 2)]
         r_fast = Signal(3)
@@ -126,7 +149,13 @@ class TdGateware(Elaboratable):
         m.d.bus += pcnt.eq(pcnt + 1)
         m.d.bus += [self.pwm_ch1.eq(pcnt >= r_pwm[0][2:]), self.pwm_ch2.eq(pcnt >= r_pwm[1][2:])]
         m.d.comb += [self.fast_ch1.eq(r_fast[0]), self.fast_ch2.eq(r_fast[1]), self.pwm2_oe.eq(r_fast[2])]
+        vars(g).update(r_pwm=r_pwm, r_fast=r_fast, pll_s=pll_s)
 
+    def _protocol(self, m, g):
+        awg, cmd, tg_cap, r_once = g.awg, g.cmd, g.tg_cap, g.r_once
+        r_dc_en, r_mute, r_p61, r_last = g.r_dc_en, g.r_mute, g.r_p61, g.r_last
+        r_div, afe_val, afe_tgl, r_afe_div = g.r_div, g.afe_val, g.afe_tgl, g.r_afe_div
+        r_pwm, r_fast = g.r_pwm, g.r_fast
         # ---- protocol engine (bus) ----
         phase = Signal(2); is_wr = Signal(); addr = Signal(16)
         in_data_rd = (phase == P_DATA) & ~is_wr
@@ -188,7 +217,10 @@ class TdGateware(Elaboratable):
                         m.d.bus += addr[:8].eq(addr[:8] + 1)
         with m.If(self.tx_pop & in_data_rd):
             m.d.bus += addr[:8].eq(addr[:8] + 1)
+        vars(g).update(phase=phase, is_wr=is_wr, addr=addr)
 
+    def _reads(self, m, g):
+        cap, awg, addr, pll_s, phase, is_wr = g.cap, g.awg, g.addr, g.pll_s, g.phase, g.is_wr
         # ---- reads: capture words (0x4000..0x5FFF), registers ----
         bsel = Signal(4); is_cap = Signal(); reg_byte = Signal(8)
         m.d.bus += [bsel.eq(addr[:4]), is_cap.eq(addr[13:] == (CAP_MEM >> 13))]
@@ -215,7 +247,6 @@ class TdGateware(Elaboratable):
         m.d.comb += reg_byte.eq(rd_arr[addr[:6]])
         m.d.comb += self.tx_data.eq(Mux(is_cap, Mux(bsel < 9, cap_byte, 0), reg_byte))
         m.d.comb += self.tx_en.eq((phase == P_DATA) & ~is_wr)
-        return m
 
 
 def emit(path, features=ALL_FEATURES):

@@ -50,62 +50,9 @@ static float mode_in(const uint8_t *hist, int lo, int hi)
 	return (float)best;
 }
 
-void a2k_meas_all(const uint8_t *s, uint16_t n, struct a2k_meas_all *o)
+/* Period, width, duty and edge times; levels already known. */
+static void timing(const uint8_t *s, uint16_t n, float base, float amp, float mid, struct a2k_meas_all *o)
 {
-	uint8_t hist[256] = { 0 };
-	float sum = 0, sq = 0;
-	int mn = 255, mx = 0;
-
-	for (unsigned int i = 0; i < A2K_M_COUNT; i++) {
-		o->ok[i] = false;
-		o->v[i] = 0;
-	}
-	if (n < 2) {
-		return;
-	}
-	for (uint16_t i = 0; i < n; i++) {
-		float d = (float)s[i] - ZERO_CODE;
-
-		sum += s[i];
-		sq += d * d;
-		mn = s[i] < mn ? s[i] : mn;
-		mx = s[i] > mx ? s[i] : mx;
-		if (hist[s[i]] < 255) {
-			hist[s[i]]++;
-		}
-	}
-	o->v[A2K_M_MEAN] = sum / n;
-	o->v[A2K_M_MAX] = (float)mx;
-	o->v[A2K_M_MIN] = (float)mn;
-	o->v[A2K_M_PKPK] = (float)(mx - mn);
-	o->v[A2K_M_RMS] = sqrtf(sq / n);
-	for (unsigned int i = A2K_M_MEAN; i <= A2K_M_PKPK; i++) {
-		o->ok[i] = true;
-	}
-	o->ok[A2K_M_RMS] = true;
-	if ((float)(mx - mn) < MIN_AMP) {
-		return;
-	}
-	int midc = (mx + mn) / 2;
-	float top = mode_in(hist, midc + 1, mx);
-	float base = mode_in(hist, mn, midc);
-	float amp = top - base;
-	float mid = (top + base) / 2.0f;
-
-	o->v[A2K_M_VTOP] = top;
-	o->v[A2K_M_VBASE] = base;
-	o->v[A2K_M_VMID] = mid;
-	o->v[A2K_M_VAMP] = amp;
-	for (unsigned int i = A2K_M_VTOP; i <= A2K_M_VAMP; i++) {
-		o->ok[i] = true;
-	}
-	if (amp < MIN_AMP) {
-		return;
-	}
-	o->v[A2K_M_OVERSHOOT] = ((float)mx - top) / amp * 100.0f;
-	o->v[A2K_M_PRESHOOT] = (base - (float)mn) / amp * 100.0f;
-	o->ok[A2K_M_OVERSHOOT] = o->ok[A2K_M_PRESHOOT] = true;
-
 	/* mid-level crossings with amp / 8 hysteresis (as measure.c): noise and (min, max) pair frames */
 	const float hy = amp / 8.0f;
 	uint16_t nx;
@@ -166,6 +113,65 @@ void a2k_meas_all(const uint8_t *s, uint16_t n, struct a2k_meas_all *o)
 			o->ok[A2K_M_FALL] = true;
 		}
 	}
+}
+
+void a2k_meas_all(const uint8_t *s, uint16_t n, struct a2k_meas_all *o)
+{
+	uint8_t hist[256] = { 0 };
+	float sum = 0, sq = 0;
+	int mn = 255, mx = 0;
+
+	for (unsigned int i = 0; i < A2K_M_COUNT; i++) {
+		o->ok[i] = false;
+		o->v[i] = 0;
+	}
+	if (n < 2) {
+		return;
+	}
+	for (uint16_t i = 0; i < n; i++) {
+		float d = (float)s[i] - ZERO_CODE;
+
+		sum += s[i];
+		sq += d * d;
+		mn = s[i] < mn ? s[i] : mn;
+		mx = s[i] > mx ? s[i] : mx;
+		if (hist[s[i]] < 255) {
+			hist[s[i]]++;
+		}
+	}
+	o->v[A2K_M_MEAN] = sum / n;
+	o->v[A2K_M_MAX] = (float)mx;
+	o->v[A2K_M_MIN] = (float)mn;
+	o->v[A2K_M_PKPK] = (float)(mx - mn);
+	o->v[A2K_M_RMS] = sqrtf(sq / n);
+	for (unsigned int i = A2K_M_MEAN; i <= A2K_M_PKPK; i++) {
+		o->ok[i] = true;
+	}
+	o->ok[A2K_M_RMS] = true;
+	if ((float)(mx - mn) < MIN_AMP) {
+		return;
+	}
+	int midc = (mx + mn) / 2;
+	float top = mode_in(hist, midc + 1, mx);
+	float base = mode_in(hist, mn, midc);
+	float amp = top - base;
+	float mid = (top + base) / 2.0f;
+
+	o->v[A2K_M_VTOP] = top;
+	o->v[A2K_M_VBASE] = base;
+	o->v[A2K_M_VMID] = mid;
+	o->v[A2K_M_VAMP] = amp;
+	for (unsigned int i = A2K_M_VTOP; i <= A2K_M_VAMP; i++) {
+		o->ok[i] = true;
+	}
+	if (amp < MIN_AMP) {
+		return;
+	}
+	o->v[A2K_M_OVERSHOOT] = ((float)mx - top) / amp * 100.0f;
+	o->v[A2K_M_PRESHOOT] = (base - (float)mn) / amp * 100.0f;
+	o->ok[A2K_M_OVERSHOOT] = o->ok[A2K_M_PRESHOOT] = true;
+
+	timing(s, n, base, amp, mid, o);
 }
 
 /* (min, max) pair record: levels from the pairs, timing from the pair midlines (min + max) / 2, whose noise

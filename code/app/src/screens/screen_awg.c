@@ -7,6 +7,7 @@
 #if defined(CONFIG_AW2_AWG)
 
 #include "screens/keys.h"
+#include "screens/screen_common.h"
 #include "a2k/ui/screen_mgr.h"
 #include "a2k_board/awg.h"
 #include "fonts/aw_font_syms.h"
@@ -54,36 +55,6 @@ static lv_point_precise_t *s_pts;   /* heap while the screen is open */
 static unsigned s_sel, s_mult_i;
 static bool s_pv_dirty;
 static uint32_t s_msg_until;
-
-static lv_obj_t *rect(lv_obj_t *p, int x, int y, int w, int h, lv_color_t c)
-{
-	lv_obj_t *o = lv_obj_create(p);
-
-	lv_obj_remove_style_all(o);
-	lv_obj_set_pos(o, x, y);
-	lv_obj_set_size(o, w, h);
-	lv_obj_set_style_bg_color(o, c, LV_PART_MAIN);
-	lv_obj_set_style_bg_opa(o, LV_OPA_COVER, LV_PART_MAIN);
-	return o;
-}
-
-static lv_obj_t *label(lv_obj_t *p, lv_color_t c, int x, int y, const char *t)
-{
-	lv_obj_t *l = lv_label_create(p);
-
-	lv_obj_set_style_text_color(l, c, LV_PART_MAIN);
-	lv_obj_set_style_text_font(l, &aw_b16, LV_PART_MAIN);
-	lv_obj_set_pos(l, x, y);
-	lv_label_set_text(l, t);
-	return l;
-}
-
-static void set_text(lv_obj_t *l, const char *t)   /* LVGL redraws even an unchanged string */
-{
-	if (strcmp(lv_label_get_text(l), t) != 0) {
-		lv_label_set_text(l, t);
-	}
-}
 
 /* Rows shown for the current type; row index -> field */
 static unsigned duty_rows(void)
@@ -156,7 +127,7 @@ static void rebuild_preview(void)
 		s_pts[i].y = (lv_value_precise_t)(PV_H / 2 - v * (PV_H / 2 - 2) / A2K_AWG_FULL);
 	}
 	lv_line_set_points(s_line, s_pts, PV_N);
-	set_text(s_pvmsg, empty ? "slot empty" : "");
+	scr_set_text(s_pvmsg, empty ? "slot empty" : "");
 	s_pv_dirty = false;
 }
 
@@ -169,7 +140,7 @@ static void show_keys(void)
 	k[1] = b;
 	k[3] = awg_cfg()->on ? "OUT OFF" : "OUT ON";
 	for (int i = 0; i < 4; i++) {
-		set_text(s_key[i], k[i]);
+		scr_set_text(s_key[i], k[i]);
 	}
 }
 
@@ -184,8 +155,8 @@ static void refresh(void)
 
 		if (show) {
 			row_text(f, &nm, b, sizeof(b));
-			set_text(s_name[f], nm);
-			set_text(s_val[f], b);
+			scr_set_text(s_name[f], nm);
+			scr_set_text(s_val[f], b);
 			lv_obj_set_hidden(s_name[f], false);
 			lv_obj_set_hidden(s_val[f], false);
 		} else {
@@ -210,32 +181,24 @@ void screen_awg_enter(void *ctx)
 	lv_obj_set_style_bg_opa(s_scr, LV_OPA_COVER, LV_PART_MAIN);
 	lv_obj_set_scrollable(s_scr, false);
 
-	rect(s_scr, 0, 0, SCR_W, BAR_H, C_BAR);
-	label(s_scr, C_TEXT, 6, 0, LV_SYMBOL_AUDIO "  AWG");
-	s_msg = label(s_scr, lv_color_make(0xFF, 0x60, 0x60), 90, 0, "");
-	s_state = label(s_scr, C_OFF, SCR_W - 52, 0, "OFF");
+	scr_rect(s_scr, 0, 0, SCR_W, BAR_H, C_BAR);
+	scr_label(s_scr, &aw_b16, C_TEXT, 6, 0, LV_SYMBOL_AUDIO "  AWG");
+	s_msg = scr_label(s_scr, &aw_b16, lv_color_make(0xFF, 0x60, 0x60), 90, 0, "");
+	s_state = scr_label(s_scr, &aw_b16, C_OFF, SCR_W - 52, 0, "OFF");
 
-	s_selbg = rect(s_scr, 2, ROW_Y, SCR_W - 4, ROW_H, C_SEL);
+	s_selbg = scr_rect(s_scr, 2, ROW_Y, SCR_W - 4, ROW_H, C_SEL);
 	for (unsigned f = 0; f < F_COUNT; f++) {
-		s_name[f] = label(s_scr, C_DIM, 8, ROW_Y + f * ROW_H, "");
-		s_val[f] = label(s_scr, C_TEXT, 90, ROW_Y + f * ROW_H, "");
+		s_name[f] = scr_label(s_scr, &aw_b16, C_DIM, 8, ROW_Y + f * ROW_H, "");
+		s_val[f] = scr_label(s_scr, &aw_b16, C_TEXT, 90, ROW_Y + f * ROW_H, "");
 	}
-	lv_obj_t *pv = rect(s_scr, PV_X, PV_Y, PV_W, PV_H, lv_color_make(0x08, 0x10, 0x18));
+	lv_obj_t *pv = scr_rect(s_scr, PV_X, PV_Y, PV_W, PV_H, lv_color_make(0x08, 0x10, 0x18));
 
 	s_line = lv_line_create(pv);
 	lv_obj_set_style_line_color(s_line, C_TRACE, LV_PART_MAIN);
 	lv_obj_set_style_line_width(s_line, 1, LV_PART_MAIN);
-	s_pvmsg = label(pv, C_DIM, 100, 10, "");
-	rect(s_scr, 0, KEYS_Y - 1, SCR_W, 1, lv_color_make(0x50, 0x50, 0x50));
-	for (int i = 0; i < 4; i++) {
-		lv_obj_t *bg = rect(s_scr, i * SCR_W / 4 + 2, KEYS_Y + 2, SCR_W / 4 - 4, KEYS_H - 3,
-				    lv_color_make(0xFF, 0xFF, 0xFF));
-
-		lv_obj_set_style_radius(bg, 3, LV_PART_MAIN);
-		s_key[i] = label(s_scr, lv_color_black(), i * SCR_W / 4, KEYS_Y + 2, "");
-		lv_obj_set_width(s_key[i], SCR_W / 4);
-		lv_obj_set_style_text_align(s_key[i], LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
-	}
+	s_pvmsg = scr_label(pv, &aw_b16, C_DIM, 100, 10, "");
+	scr_rect(s_scr, 0, KEYS_Y - 1, SCR_W, 1, lv_color_make(0x50, 0x50, 0x50));
+	scr_softkeys(s_scr, s_key, NULL, NULL, KEYS_Y, KEYS_H);
 	s_msg_until = 0;
 	refresh();
 	rebuild_preview();
@@ -262,7 +225,7 @@ static void note(int rc)
 	if (rc) {
 		snprintf(b, sizeof(b), rc == -ENOTSUP ? "not on this FPGA" : rc == -ENODEV ? "no AWG board" :
 			 rc == -ERANGE ? "out of range" : "hardware error %d", rc);
-		set_text(s_msg, b);
+		scr_set_text(s_msg, b);
 		s_msg_until = k_uptime_get_32() + MSG_MS;
 	}
 }
@@ -348,10 +311,10 @@ void screen_awg_render(void *ctx)
 	}
 	const bool on = awg_cfg()->on;
 
-	set_text(s_state, on ? "ON" : "OFF");
+	scr_set_text(s_state, on ? "ON" : "OFF");
 	lv_obj_set_style_text_color(s_state, on ? C_ON : C_OFF, LV_PART_MAIN);
 	if (s_msg_until && (int32_t)(k_uptime_get_32() - s_msg_until) >= 0) {
-		set_text(s_msg, "");
+		scr_set_text(s_msg, "");
 		s_msg_until = 0;
 	}
 	if (s_pv_dirty) {

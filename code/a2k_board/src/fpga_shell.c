@@ -8,6 +8,7 @@
 #include <string.h>
 #include <a2k_board/spi1.h>
 #include <zephyr/shell/shell.h>
+#include "bench_cnt.h"
 #include "fpga_priv.h"
 #include "a2k/dsp/awg_wave.h"
 #include "a2k/dsp/dig_decode.h"
@@ -407,37 +408,6 @@ static int cmd_afe_pulses(const struct shell *sh, size_t argc, char **argv)
 }
 
 #if defined(CONFIG_AW2_BENCH_LOAD)
-/* Counter thread below every other thread (idle level; shell, usb, acq are at <= 14), started
- * only for a run and told to exit after it. Its count rate is the CPU left over. */
-static K_THREAD_STACK_DEFINE(s_cnt_stack, 384);
-static struct k_thread s_cnt_thr;
-static volatile uint32_t s_cnt;
-static volatile bool s_cnt_stop;
-
-static void cnt_entry(void *a, void *b, void *c)
-{
-	ARG_UNUSED(a); ARG_UNUSED(b); ARG_UNUSED(c);
-	while (!s_cnt_stop) {
-		s_cnt++;
-	}
-}
-
-static void cnt_start(void)
-{
-	s_cnt_stop = false;
-	k_thread_create(&s_cnt_thr, s_cnt_stack, K_THREAD_STACK_SIZEOF(s_cnt_stack), cnt_entry,
-			NULL, NULL, NULL, K_IDLE_PRIO, 0, K_NO_WAIT);
-}
-
-/* The thread exits on its next pass once scheduled; join with a short limit, expiry: abort */
-static void cnt_stop(void)
-{
-	s_cnt_stop = true;
-	if (k_thread_join(&s_cnt_thr, K_MSEC(10)) != 0) {
-		k_thread_abort(&s_cnt_thr);
-	}
-}
-
 /* `fpga bench spi <bytes> [iters]`: SPI-v2 READ frames of <bytes> total: fast-poll / zephyr-poll / dma */
 static int cmd_bench(const struct shell *sh, size_t argc, char **argv)
 {
@@ -458,11 +428,11 @@ static int cmd_bench(const struct shell *sh, size_t argc, char **argv)
 	const struct spi_buf_set txs = { .buffers = &tb, .count = 1 };
 	const struct spi_buf_set rxs = { .buffers = &rb, .count = 1 };
 
-	cnt_start();
-	uint32_t c0 = s_cnt;
+	bench_cnt_start();
+	uint32_t c0 = bench_cnt_read();
 
 	k_msleep(idle_ms);
-	const uint32_t idle = s_cnt - c0;
+	const uint32_t idle = bench_cnt_read() - c0;
 
 	static const char *const names[] = { "fast", "zeph", "dma " };
 	static const enum aw2_spi1_path paths[] = { AW2_SPI1_FAST, AW2_SPI1_ZEPHYR, AW2_SPI1_DMA };
@@ -472,13 +442,13 @@ static int cmd_bench(const struct shell *sh, size_t argc, char **argv)
 	for (int p = 0; p < 3; p++) {
 		int rc = 0;
 
-		c0 = s_cnt;
+		c0 = bench_cnt_read();
 		uint32_t t0 = k_cycle_get_32();
 
 		for (uint32_t i = 0; i < iters && !rc; i++) {
 			rc = aw2_spi1_xfer(&fpga_spi, &txs, &rxs, paths[p]);
 		}
-		uint32_t us = k_cyc_to_us_floor32(k_cycle_get_32() - t0), busy = s_cnt - c0;
+		uint32_t us = k_cyc_to_us_floor32(k_cycle_get_32() - t0), busy = bench_cnt_read() - c0;
 		/* free per mille = busy rate / idle rate; idle rate = idle / idle time */
 		uint32_t pm = us ? (uint32_t)((uint64_t)busy * idle_ms * 1000U * 1000U /
 					      ((uint64_t)idle * us)) : 0;
@@ -488,7 +458,7 @@ static int cmd_bench(const struct shell *sh, size_t argc, char **argv)
 			    iters, us, (uint32_t)((uint64_t)us * 1000U / ((uint64_t)iters * len)),
 			    idle, idle_ms, busy, us, pm / 10, pm % 10, rc);
 	}
-	cnt_stop();
+	bench_cnt_stop();
 	k_mutex_unlock(&fpga_lock);
 	return 0;
 }

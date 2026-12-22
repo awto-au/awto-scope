@@ -21,6 +21,7 @@ struct aw2_uart_stats {
 };
 
 void aw2_uart_stats_get(struct aw2_uart_stats *out);
+void aw2_uart_stats_clear(void);
 
 /* Log backend entry points (src/log_console.c): same TX ring and USB mirror as the shell. */
 void aw2_console_log_write(const uint8_t *data, size_t len);

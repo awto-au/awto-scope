@@ -90,6 +90,77 @@ static uint32_t scaled(uint64_t m, int e, int s)
 	return d > UINT32_MAX ? UINT32_MAX : (uint32_t)d;
 }
 
+/* Correctly rounded 'digits' decimal digits of m * 2^e into dg; returns the decimal exponent k. */
+static int gen_digits(uint64_t m, int e, int digits, char *dg)
+{
+	int b2 = e + 63;                                 /* v in [2^b2, 2^(b2+1)) */
+	int k = (b2 * 78913) >> 18;                      /* floor(b2 * log10 2), may be 1 low or high */
+	uint32_t lim = 1;
+
+	for (int i = 1; i < digits; i++) {
+		lim *= 10;                               /* 10^(digits-1) */
+	}
+	uint32_t d = scaled(m, e, digits - 1 - k);
+
+	for (int i = 0; i < 3; i++) {
+		if (d >= lim * 10u && d != UINT32_MAX) {
+			k++;
+		} else if (d < lim) {
+			k--;
+		} else {
+			break;
+		}
+		d = scaled(m, e, digits - 1 - k);
+	}
+	for (int i = digits - 1; i >= 0; i--) {
+		dg[i] = (char)('0' + d % 10u);
+		d /= 10u;
+	}
+	return k;
+}
+
+/* %g layout of digits dg (nd significant, decimal exponent k) at p; NUL-terminated. */
+static void put_g(char *p, const char *dg, int nd, int k, int digits)
+{
+	if (k < -4 || k >= digits) {
+		*p++ = dg[0];
+		if (nd > 1) {
+			*p++ = '.';
+			memcpy(p, dg + 1, (size_t)(nd - 1));
+			p += nd - 1;
+		}
+		*p++ = 'e';
+		*p++ = k < 0 ? '-' : '+';
+		unsigned a = (unsigned)(k < 0 ? -k : k);
+
+		if (a >= 100) {
+			*p++ = (char)('0' + a / 100);
+		}
+		*p++ = (char)('0' + a / 10 % 10);
+		*p++ = (char)('0' + a % 10);
+		*p = 0;
+	} else if (k < 0) {
+		*p++ = '0';
+		*p++ = '.';
+		for (int i = -1; i > k; i--) {
+			*p++ = '0';
+		}
+		memcpy(p, dg, (size_t)nd);
+		p += nd;
+		*p = 0;
+	} else {
+		for (int i = 0; i <= k; i++) {
+			*p++ = i < digits ? dg[i] : '0';
+		}
+		if (nd > k + 1) {
+			*p++ = '.';
+			memcpy(p, dg + k + 1, (size_t)(nd - k - 1));
+			p += nd - k - 1;
+		}
+		*p = 0;
+	}
+}
+
 size_t a2k_fmt_g(char *buf, size_t n, float v, int digits)
 {
 	char t[24];
@@ -118,76 +189,17 @@ size_t a2k_fmt_g(char *buf, size_t n, float v, int digits)
 		uint64_t m = bexp ? (frac | 0x800000u) : frac;
 		int e = (bexp ? (int)bexp - 150 : -149);
 		int msb = 63 - __builtin_clzll(m);
+		char dg[10];
 
 		m <<= 63 - msb;
 		e -= 63 - msb;
-		int b2 = e + 63;                                 /* v in [2^b2, 2^(b2+1)) */
-		int k = (b2 * 78913) >> 18;                      /* floor(b2 * log10 2), may be 1 low or high */
-		uint32_t lim = 1;
-
-		for (int i = 1; i < digits; i++) {
-			lim *= 10;                               /* 10^(digits-1) */
-		}
-		uint32_t d = scaled(m, e, digits - 1 - k);
-
-		for (int i = 0; i < 3; i++) {
-			if (d >= lim * 10u && d != UINT32_MAX) {
-				k++;
-			} else if (d < lim) {
-				k--;
-			} else {
-				break;
-			}
-			d = scaled(m, e, digits - 1 - k);
-		}
-		char dg[10];
-
-		for (int i = digits - 1; i >= 0; i--) {
-			dg[i] = (char)('0' + d % 10u);
-			d /= 10u;
-		}
+		int k = gen_digits(m, e, digits, dg);
 		int nd = digits;
 
 		while (nd > 1 && dg[nd - 1] == '0') {
 			nd--;
 		}
-		if (k < -4 || k >= digits) {
-			*p++ = dg[0];
-			if (nd > 1) {
-				*p++ = '.';
-				memcpy(p, dg + 1, (size_t)(nd - 1));
-				p += nd - 1;
-			}
-			*p++ = 'e';
-			*p++ = k < 0 ? '-' : '+';
-			unsigned a = (unsigned)(k < 0 ? -k : k);
-
-			if (a >= 100) {
-				*p++ = (char)('0' + a / 100);
-			}
-			*p++ = (char)('0' + a / 10 % 10);
-			*p++ = (char)('0' + a % 10);
-			*p = 0;
-		} else if (k < 0) {
-			*p++ = '0';
-			*p++ = '.';
-			for (int i = -1; i > k; i--) {
-				*p++ = '0';
-			}
-			memcpy(p, dg, (size_t)nd);
-			p += nd;
-			*p = 0;
-		} else {
-			for (int i = 0; i <= k; i++) {
-				*p++ = i < digits ? dg[i] : '0';
-			}
-			if (nd > k + 1) {
-				*p++ = '.';
-				memcpy(p, dg + k + 1, (size_t)(nd - k - 1));
-				p += nd - k - 1;
-			}
-			*p = 0;
-		}
+		put_g(p, dg, nd, k, digits);
 	}
 	size_t len = strlen(t);
 

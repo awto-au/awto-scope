@@ -2,6 +2,7 @@
  * Keys: ENTER page, F1 rate, F2 input, F3 find, F4 / LEFT exit. */
 #include "screens/screen_can.h"
 #include "screens/keys.h"
+#include "screens/screen_common.h"
 #include "a2k/ui/screen_mgr.h"
 #include "can_mode.h"
 #include <errno.h>
@@ -23,13 +24,6 @@ static const char *const s_in[] = { "diff", "CH1", "CH2" };
 static const char *const s_rate[] = { "1M", "500k", "250k", "125k", "auto" };
 static unsigned int s_rate_sel = CAN_RATE_AUTO;
 
-static void set_text(lv_obj_t *l, const char *t)
-{
-	if (strcmp(lv_label_get_text(l), t) != 0) {
-		lv_label_set_text(l, t);
-	}
-}
-
 static void draw_frames(void)
 {
 	struct can_stats s;
@@ -38,9 +32,9 @@ static void draw_frames(void)
 	can_stats(&s);
 	snprintf(b, sizeof(b), "CAN %s %s%s  ok %u err %u", s_in[can_input()], s_rate[s_rate_sel == CAN_RATE_AUTO ? 4 : s.rate],
 		 s_rate_sel == CAN_RATE_AUTO ? (s.locked ? " (auto, locked)" : " (auto, scanning)") : "", s.ok, s.err);
-	set_text(s_l[0], b);
+	scr_set_text(s_l[0], b);
 	snprintf(b, sizeof(b), "lost: fpga %u ring %u   %s", s.fpga_drop, s.ring_lost, s_msg);
-	set_text(s_l[1], b);
+	scr_set_text(s_l[1], b);
 	for (unsigned int i = 0; i < ROWS - 3; i++) {
 		struct a2k_can_frame f;
 
@@ -49,7 +43,7 @@ static void draw_frames(void)
 		} else {
 			b[0] = 0;
 		}
-		set_text(s_l[2 + i], b);
+		scr_set_text(s_l[2 + i], b);
 	}
 }
 
@@ -58,29 +52,29 @@ static void draw_health(void)
 	char b[80];
 
 	if (s_h.rc) {
-		set_text(s_l[0], "Bus health: no edge");
+		scr_set_text(s_l[0], "Bus health: no edge");
 		for (int i = 1; i < ROWS - 1; i++) {
-			set_text(s_l[i], "");
+			scr_set_text(s_l[i], "");
 		}
 		return;
 	}
 	snprintf(b, sizeof(b), "Bus health  input %s  bit %d ns", s_in[s_h.input], s_h.bit_ns);
-	set_text(s_l[0], b);
+	scr_set_text(s_l[0], b);
 	snprintf(b, sizeof(b), "H rec %d..%d dom %d..%d mV", s_h.h_rec[0], s_h.h_rec[2], s_h.h_dom[0], s_h.h_dom[2]);
-	set_text(s_l[1], b);
+	scr_set_text(s_l[1], b);
 	snprintf(b, sizeof(b), "L rec %d..%d dom %d..%d mV", s_h.l_rec[0], s_h.l_rec[2], s_h.l_dom[0], s_h.l_dom[2]);
-	set_text(s_l[2], s_h.input == CAN_IN_DIFF ? b : "");
+	scr_set_text(s_l[2], s_h.input == CAN_IN_DIFF ? b : "");
 	snprintf(b, sizeof(b), "Vdiff rec %d dom %d  CM %d / %d mV", s_h.vd_rec, s_h.vd_dom, s_h.cm_rec, s_h.cm_dom);
-	set_text(s_l[3], s_h.input == CAN_IN_DIFF ? b : "");
+	scr_set_text(s_l[3], s_h.input == CAN_IN_DIFF ? b : "");
 	snprintf(b, sizeof(b), "rise %d fall %d skew %d ns  over %d mV", s_h.rise_ns, s_h.fall_ns, s_h.skew_ns, s_h.over_h_mv);
-	set_text(s_l[4], b);
+	scr_set_text(s_l[4], b);
 	for (unsigned int i = 0; i < CAN_NCHK; i++) {
 		if (i < s_h.nchk) {
 			snprintf(b, sizeof(b), "%-21s %5d  %s", s_h.chk[i].name, s_h.chk[i].val, s_h.chk[i].res == 1 ? "PASS" : "FAIL");
 		} else {
 			b[0] = 0;
 		}
-		set_text(s_l[5 + i], b);
+		scr_set_text(s_l[5 + i], b);
 	}
 }
 
@@ -88,7 +82,7 @@ static void draw(void)
 {
 	if (s_err) {
 		snprintf(s_msg, sizeof(s_msg), s_err == -ENOEXEC ? "needs PC: load CAN image" : "load failed (%d)", s_err);
-		set_text(s_l[0], s_msg);
+		scr_set_text(s_l[0], s_msg);
 		return;
 	}
 	if (s_page) {
@@ -101,22 +95,8 @@ static void draw(void)
 static void screen_can_enter(void *ctx)
 {
 	ARG_UNUSED(ctx);
-	s_scr = lv_obj_create(NULL);
-	lv_obj_set_style_bg_color(s_scr, lv_color_make(0x10, 0x10, 0x10), LV_PART_MAIN);
-	lv_obj_set_style_bg_opa(s_scr, LV_OPA_COVER, LV_PART_MAIN);
-	lv_obj_set_style_border_width(s_scr, 0, LV_PART_MAIN);
-	lv_obj_set_style_pad_all(s_scr, 0, LV_PART_MAIN);
-	for (int i = 0; i < ROWS; i++) {
-		s_l[i] = lv_label_create(s_scr);
-		lv_obj_set_style_text_font(s_l[i], &aw_s12, LV_PART_MAIN);
-		lv_obj_set_style_text_color(s_l[i], i == 0 ? lv_color_white() : lv_color_make(0xC0, 0xC0, 0xC0), LV_PART_MAIN);
-		lv_obj_set_pos(s_l[i], 4, 4 + i * 15);
-		lv_label_set_text(s_l[i], "");
-	}
-	lv_obj_set_style_text_color(s_l[ROWS - 1], lv_color_make(0x80, 0x80, 0x80), LV_PART_MAIN);
-	lv_obj_set_pos(s_l[ROWS - 1], 4, 222);
-	lv_label_set_text(s_l[ROWS - 1], "ENTER page F1 rate F2 in F3 find F4 exit");
-	lv_screen_load(s_scr);
+	s_scr = scr_text_page(s_l, ROWS, &aw_s12, 4, 4, 15, 222,
+			     "ENTER page F1 rate F2 in F3 find F4 exit");
 	s_page = 0;
 	s_msg[0] = 0;
 	set_text(s_l[0], "loading image from PC ...");

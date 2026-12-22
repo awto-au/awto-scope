@@ -85,42 +85,23 @@ static lv_obj_t *label_create(lv_obj_t *parent, const char *txt, lv_style_t *col
     return l;
 }
 
-void screen_boot_enter(void *ctx)
+/* As printed on the panel (#228); 17 = power button, outside the matrix */
+static const char * const key_labels[KP_KEYS + 1] = {
+    "",
+    "F1","F2","F3","F4",
+    "Scope","DMM","AWG","Menu",
+    "Head",
+    LV_SYMBOL_LEFT, LV_SYMBOL_UP, "Enter",
+    "Trig", LV_SYMBOL_DOWN, LV_SYMBOL_RIGHT, "Auto",
+    "Power", "Channel", "Time",
+    LV_SYMBOL_PLAY " " LV_SYMBOL_PAUSE,
+};
+
+/* D-pad cross zone: keys 11(▲) 14(▼) 10(◄) 15(►) occupy a 2×2 block (bench, #228)
+ * at grid cols 1-2, rows 2-3.  We draw a single merged zone with 4
+ * directional sub-cells arranged as a cross, plus a dark centre. */
+static void build_dpad(int top, int cell_w, int cell_h)
 {
-    ARG_UNUSED(ctx);
-    s_seen = 0;
-    styles_init();
-
-    s_scr = lv_obj_create(NULL);
-    lv_obj_set_style_bg_color(s_scr, lv_color_make(0x10, 0x10, 0x10), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(s_scr, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(s_scr, 0, LV_PART_MAIN);
-    lv_obj_set_style_border_width(s_scr, 0, LV_PART_MAIN);
-
-    /* Title */
-    lv_obj_align(label_create(s_scr, "KEY TEST", &st_txt_w), LV_ALIGN_TOP_MID, 0, 4);
-
-    /* Key grid — 4 rows × 5 cols */
-    int top    = 22;
-    int bot    = 24;
-    int cell_w = LV_HOR_RES / KP_COLS;
-    int cell_h = (LV_VER_RES - top - bot) / KP_ROWS;
-
-    /* As printed on the panel (#228); 17 = power button, outside the matrix */
-    static const char * const key_labels[KP_KEYS + 1] = {
-        "",
-        "F1","F2","F3","F4",
-        "Scope","DMM","AWG","Menu",
-        "Head",
-        LV_SYMBOL_LEFT, LV_SYMBOL_UP, "Enter",
-        "Trig", LV_SYMBOL_DOWN, LV_SYMBOL_RIGHT, "Auto",
-        "Power", "Channel", "Time",
-        LV_SYMBOL_PLAY " " LV_SYMBOL_PAUSE,
-    };
-
-    /* D-pad cross zone: keys 11(▲) 14(▼) 10(◄) 15(►) occupy a 2×2 block (bench, #228)
-     * at grid cols 1-2, rows 2-3.  We draw a single merged zone with 4
-     * directional sub-cells arranged as a cross, plus a dark centre. */
     int dpad_x  = 1 * cell_w;                    /* left edge of col 1 */
     int dpad_y  = top + 2 * cell_h;              /* top edge of row 2 */
     int dpad_w  = 2 * cell_w;
@@ -151,8 +132,11 @@ void screen_boot_enter(void *ctx)
     lv_obj_t *ctr = box_create(dpad_zone, &st_bg_arm);
     lv_obj_set_pos(ctr, (dpad_w-arm_w)/2-1, (dpad_h-arm_h)/2-1);
     lv_obj_set_size(ctr, arm_w-2, arm_h-2);
+}
 
-    /* All other keys as normal cells — skip the d-pad zone (rows 2-3, cols 1-2) */
+/* All other keys as normal cells — skip the d-pad zone (rows 2-3, cols 1-2) */
+static void build_cells(int top, int cell_w, int cell_h)
+{
     for (int r = 0; r < KP_ROWS; r++) {
         for (int c = 0; c < KP_COLS; c++) {
             int key = r * KP_COLS + c + 1;
@@ -170,6 +154,31 @@ void screen_boot_enter(void *ctx)
             s_cells[key - 1] = cell;
         }
     }
+}
+
+void screen_boot_enter(void *ctx)
+{
+    ARG_UNUSED(ctx);
+    s_seen = 0;
+    styles_init();
+
+    s_scr = lv_obj_create(NULL);
+    lv_obj_set_style_bg_color(s_scr, lv_color_make(0x10, 0x10, 0x10), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_scr, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(s_scr, 0, LV_PART_MAIN);
+    lv_obj_set_style_border_width(s_scr, 0, LV_PART_MAIN);
+
+    /* Title */
+    lv_obj_align(label_create(s_scr, "KEY TEST", &st_txt_w), LV_ALIGN_TOP_MID, 0, 4);
+
+    /* Key grid — 4 rows × 5 cols */
+    int top    = 22;
+    int bot    = 24;
+    int cell_w = LV_HOR_RES / KP_COLS;
+    int cell_h = (LV_VER_RES - top - bot) / KP_ROWS;
+
+    build_dpad(top, cell_w, cell_h);
+    build_cells(top, cell_w, cell_h);
 
     /* Info line at bottom */
     s_info = lv_label_create(s_scr);

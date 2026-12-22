@@ -3,6 +3,7 @@
  * config flash, restores front end / AWG and resumes acquisition. Keys: ENTER wave, UP/DN rate, F4 / LEFT exit. */
 #include "screens/screen_diag.h"
 #include "screens/keys.h"
+#include "screens/screen_common.h"
 #include "a2k/ui/screen_mgr.h"
 #include "a2k_board/awg.h"
 #include "a2k_board/fpga_diag.h"
@@ -40,13 +41,6 @@ static int s_meas_rc;
 static uint8_t s_ver;
 static bool s_is_td;
 
-static void set_text(lv_obj_t *l, const char *t)
-{
-	if (strcmp(lv_label_get_text(l), t) != 0) {
-		lv_label_set_text(l, t);
-	}
-}
-
 static void apply_awg(void)
 {
 	if (s_loaded) {
@@ -64,30 +58,30 @@ static void draw(void)
 {
 	char b[64];
 
-	set_text(s_l[0], "Diag: Test & Diag image");
+	scr_set_text(s_l[0], "Diag: Test & Diag image");
 	if (!s_loaded) {
 		snprintf(b, sizeof(b), s_err == -ENOEXEC ? "needs PC: load Diag image" : "Load failed (%d), scope image restored", s_err);
-		set_text(s_l[1], b);
+		scr_set_text(s_l[1], b);
 		return;
 	}
 	snprintf(b, sizeof(b), "ident %s v%u, loaded in %u.%u ms", s_is_td ? "TDG1" : "?", s_ver,
 		 (unsigned)(s_load_us / 1000), (unsigned)(s_load_us % 1000) / 100);
-	set_text(s_l[1], b);
+	scr_set_text(s_l[1], b);
 	snprintf(b, sizeof(b), "AWG %s  %u S/s  loop %u Hz", s_wave_txt[s_wave], 62500000U / s_div[s_rate],
 		 62500000U / s_div[s_rate] / AWG_LEN);
-	set_text(s_l[2], b);
+	scr_set_text(s_l[2], b);
 	if (s_meas_rc) {
 		snprintf(b, sizeof(b), "capture error %d", s_meas_rc);
-		set_text(s_l[3], b);
+		scr_set_text(s_l[3], b);
 		return;
 	}
 	fmt_chan(b, sizeof(b), "A", &s_st[0]);
-	set_text(s_l[3], b);
+	scr_set_text(s_l[3], b);
 	fmt_chan(b, sizeof(b), "B", &s_st[1]);
-	set_text(s_l[4], b);
+	scr_set_text(s_l[4], b);
 	snprintf(b, sizeof(b), "A ac-rms %u.%02u cross %u   B ac-rms %u.%02u cross %u", s_st[0].ac_c / 100,
 		 s_st[0].ac_c % 100, s_st[0].cross, s_st[1].ac_c / 100, s_st[1].ac_c % 100, s_st[1].cross);
-	set_text(s_l[5], b);
+	scr_set_text(s_l[5], b);
 }
 
 static void release(void);
@@ -95,21 +89,8 @@ static void release(void);
 static void screen_diag_enter(void *ctx)
 {
 	ARG_UNUSED(ctx);
-	s_scr = lv_obj_create(NULL);
-	lv_obj_set_style_bg_color(s_scr, lv_color_make(0x10, 0x10, 0x10), LV_PART_MAIN);
-	lv_obj_set_style_bg_opa(s_scr, LV_OPA_COVER, LV_PART_MAIN);
-	lv_obj_set_style_border_width(s_scr, 0, LV_PART_MAIN);
-	lv_obj_set_style_pad_all(s_scr, 0, LV_PART_MAIN);
-	for (int i = 0; i < 8; i++) {
-		s_l[i] = lv_label_create(s_scr);
-		lv_obj_set_style_text_color(s_l[i], i == 0 ? lv_color_white() : lv_color_make(0xC0, 0xC0, 0xC0), LV_PART_MAIN);
-		lv_obj_set_pos(s_l[i], 8, 6 + i * 22);
-		lv_label_set_text(s_l[i], "");
-	}
-	lv_obj_set_style_text_color(s_l[7], lv_color_make(0x80, 0x80, 0x80), LV_PART_MAIN);
-	lv_obj_set_pos(s_l[7], 8, 214);
-	lv_label_set_text(s_l[7], "ENTER wave  UP/DN rate  F4 exit");
-	lv_screen_load(s_scr);
+	s_scr = scr_text_page(s_l, 8, NULL, 8, 6, 22, 214,
+			     "ENTER wave  UP/DN rate  F4 exit");
 
 	if (!s_hold) {
 		set_text(s_l[0], "Diag: loading image from PC ...");
