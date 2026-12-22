@@ -217,7 +217,7 @@ __noinline static void poll_once(void)
 		ts_sync(now);
 	}
 	if (s_rate_sel == CAN_RATE_AUTO) {   /* scan until a good frame; rescan after a quiet spell */
-		if (s_locked && now - s_good_ms > 4 * RATE_DWELL_MS) {
+		if (s_locked && now - s_good_ms > 4LL * RATE_DWELL_MS) {
 			s_locked = false;
 		}
 		if (!s_locked && now - s_rate_ms >= RATE_DWELL_MS) {
@@ -360,7 +360,7 @@ int can_open(void)
 	}
 	rc = rc ?: afe_setup();
 	if (!rc) {
-		wr8(0x1D20, 0);   /* FAST pins off: A = CH1, B = CH2 */
+		fpga_fast_set(FPGA_FAST_CH1 | FPGA_FAST_CH2, false);   /* A = CH1, B = CH2 */
 		s_total = s_stream = s_ok = s_err = s_lost = s_ts_hi = s_ts_last = 0;
 		s_locked = false;
 		s_rate = s_rate_sel == CAN_RATE_AUTO ? 0 : s_rate_sel;

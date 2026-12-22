@@ -6,7 +6,7 @@
 
 static unsigned int bit_at(const uint8_t *rec, unsigned int i, unsigned int nb)
 {
-	unsigned int w = rec[6 + 2 * (i / 16)] | rec[7 + 2 * (i / 16)] << 8;
+	unsigned int w = (unsigned int)rec[6 + 2 * (i / 16)] | (unsigned int)rec[7 + 2 * (i / 16)] << 8;
 
 	if (i / 16 == (nb - 1) / 16 && nb % 16) {
 		w >>= 16 - nb % 16;   /* last partial word: bits sit in the top */
@@ -54,7 +54,7 @@ bool a2k_can_parse(const uint8_t rec[A2K_CAN_REC_BYTES], struct a2k_can_frame *f
 	if (!(w0 & 0x8000) || c.nb == 0 || c.nb > 128) {
 		return false;
 	}
-	f->ts_us = rec[2] | rec[3] << 8 | rec[4] << 16;
+	f->ts_us = (uint32_t)rec[2] | (uint32_t)rec[3] << 8 | (uint32_t)rec[4] << 16;
 	f->rate = w0 >> 11 & 3;
 	f->flags = (w0 & 0x100 ? A2K_CAN_STUFF : 0) | (w0 & 0x200 ? A2K_CAN_OVERLONG : 0);
 	if (!take(&c, 1, &v) || v) {
@@ -84,7 +84,7 @@ bool a2k_can_parse(const uint8_t rec[A2K_CAN_REC_BYTES], struct a2k_can_frame *f
 	f->dlc = dlc;
 	for (unsigned int i = 0, n = rtr ? 0 : (dlc < 8u ? dlc : 8u); ok && i < n; i++) {
 		ok = take(&c, 8, &v);
-		f->data[i] = v;
+		f->data[i] = (uint8_t)v;
 	}
 	if (!ok || c.pos + 15 > c.nb) {
 		f->flags |= A2K_CAN_SHORT;
@@ -92,13 +92,14 @@ bool a2k_can_parse(const uint8_t rec[A2K_CAN_REC_BYTES], struct a2k_can_frame *f
 	}
 	f->flags |= crc15(rec, c.nb, c.pos + 15) ? A2K_CAN_CRC : 0;
 	c.pos += 15;
-	take(&c, 1, &v);
-	f->flags |= v != 1 ? A2K_CAN_FORM : 0;
-	ok = take(&c, 1, &v);
-	f->flags |= v ? A2K_CAN_ACK : 0;
-	ok = ok && take(&c, 1, &v);
-	f->flags |= v != 1 ? A2K_CAN_FORM : 0;
-	while (c.pos < c.nb) {
+	ok = take(&c, 1, &v);   /* CRC delimiter */
+	f->flags |= ok && v != 1 ? A2K_CAN_FORM : 0;
+	ok = ok && take(&c, 1, &v);   /* ACK slot */
+	f->flags |= ok && v ? A2K_CAN_ACK : 0;
+	ok = ok && take(&c, 1, &v);   /* ACK delimiter */
+	f->flags |= ok && v != 1 ? A2K_CAN_FORM : 0;
+	f->flags |= ok ? 0 : A2K_CAN_SHORT;
+	while (ok && c.pos < c.nb) {
 		take(&c, 1, &v);   /* stored EOF bits must be recessive */
 		f->flags |= v ? 0 : A2K_CAN_FORM;
 	}
