@@ -185,6 +185,7 @@ static struct {
 	const uint8_t *buf;
 	size_t n;
 	uint16_t depth;
+	unsigned int first_par;   /* ring address parity of the first byte streamed: 0 = ADC A, 1 = ADC B */
 	bool end, abort;
 	bool dig;
 	struct k_sem ready, done;
@@ -216,10 +217,16 @@ bool acq_ring_wanted(const struct scope_frame *f)
 	return atomic_get(&s_ring.req) && f->start > s_ring.after;
 }
 
-/* The ring goes out as the ADC wrote it: no cal gain, ADC B trim or invert. */
+bool acq_ring_pending(void)
+{
+	return atomic_get(&s_ring.req) != 0;
+}
+
+/* The ring goes out as the ADC wrote it (no cal gain, ADC B trim or invert), in time order from `oldest`. */
 void acq_ring_serve(uint16_t oldest, uint16_t depth, bool dig, uint8_t *chunk)
 {
 	s_ring.depth = depth;
+	s_ring.first_par = oldest & 1u;
 	s_ring.dig = dig;
 	s_ring.end = s_ring.abort = false;
 	(void)fpga_ring_stream(oldest, depth, chunk, ring_chunk, NULL);
@@ -241,6 +248,11 @@ void acq_dual_chunk(uint8_t *t, size_t n, void *ctx)
 	a2k_reduce_feed_stride(&d->red[1], t + 1, n / 2, 2);
 }
 
+unsigned int scope_acq_ring_first_par(void)
+{
+	return s_ring.first_par;
+}
+
 int scope_acq_ring(scope_ring_fn fn, void *ctx)
 {
 	if (!acq_be || acq_be != &acq_aw2 || fpga_ring_depth() <= FPGA_CAPTURE_DEPTH || scope_acq_get_timebase() >= A2K_TB_AW2_ROLL) {
@@ -249,8 +261,10 @@ int scope_acq_ring(scope_ring_fn fn, void *ctx)
 	(void)acq_pos_wait(acq_be);   /* the capture below begins after a position settle */
 	k_sem_reset(&s_ring.ready);
 	k_sem_reset(&s_ring.done);
-	s_ring.after = (uint32_t)atomic_get(&acq_started);
+	/* a capture whose plan ran before req was set (small pre-trigger fill) must not be served: after stays out of reach until req is up */
+	s_ring.after = UINT32_MAX;
 	atomic_set(&s_ring.req, 1);
+	s_ring.after = (uint32_t)atomic_get(&acq_started);
 
 	const int64_t limit_ms = acq_fresh_limit_ms(acq_be);
 	int64_t t_ms = limit_ms;

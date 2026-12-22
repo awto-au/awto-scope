@@ -27,6 +27,10 @@ void a2k_reduce_end(struct a2k_reduce *r, uint8_t fill);
 /* Bytes of d (ring index first_index + i) whose index parity is par, copied to out; returns the count. */
 size_t a2k_ring_pick(const uint8_t *d, size_t n, uint32_t first_index, unsigned par, uint8_t *out);
 
+/* Ring address of the oldest sample of a frozen ring: wp_trig is the trigger sample, post + 1 samples follow it.
+ * Reading depth bytes from here (wrapping) is time order, trigger at depth - post - 2. */
+uint16_t a2k_ring_oldest(uint16_t wp_trig, uint16_t post, uint16_t depth);
+
 /* Even/odd offset balance of ring bytes: sums per parity of the ring index, over a whole record. */
 struct a2k_il_acc {
 	int32_t sum[2];

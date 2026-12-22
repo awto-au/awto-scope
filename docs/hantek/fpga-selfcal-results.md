@@ -51,7 +51,7 @@ The cal LUT is not a nice-to-have: it is the difference between 1× and 435×.
 **Correction must run before compression**, or compression cannot work at all — the
 zigzag destroys every run of equal samples the compressor depends on.
 
-## 3. Automatic interleave calibration — `rtl/interleave_cal.py`
+## 3. Automatic interleave calibration — `rtl/interleave_cal.py` (deleted: never instantiated in aw2_gateware, the balance is MCU-only, `capture/ilv_bal.py` is its successor; recover from git history, awto-2000#407)
 
 The OEM corrects interleave mismatch **one-shot**, in STM32 software
 (`fw_cali_ch_balance_check`, averaging even- vs odd-indexed samples).

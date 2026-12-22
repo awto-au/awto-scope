@@ -314,6 +314,13 @@ static unsigned int wav_stride(scpi_t *ctx)
 	return wav_raw(ctx) && port(ctx)->frame.ring_stride == 2 ? 2u : 1u;
 }
 
+/* :WAVeform:RAW:FIRSt?: converter of sample 0 of the last RAW block this port read: 0 = ADC A (even ring address), 1 = ADC B. */
+static scpi_result_t wav_raw_first_q(scpi_t *ctx)
+{
+	SCPI_ResultInt32(ctx, port(ctx)->raw_first);
+	return SCPI_RES_OK;
+}
+
 static scpi_result_t wav_points_q(scpi_t *ctx)
 {
 	uint32_t n = FPGA_CAPTURE_DEPTH;
@@ -369,7 +376,11 @@ static scpi_result_t wav_data_q(scpi_t *ctx)
 		return SCPI_RES_ERR;
 	}
 	if (wav_raw(ctx)) {
-		return scpi_wav_ring_data(ctx, wav_stride(ctx), port(ctx)->src == 0 ? SCOPE_DUAL_CH1_PAR : SCOPE_DUAL_CH1_PAR ^ 1u);
+		unsigned int first = 0;
+		const scpi_result_t res = scpi_wav_ring_data(ctx, wav_stride(ctx), port(ctx)->src == 0 ? SCOPE_DUAL_CH1_PAR : SCOPE_DUAL_CH1_PAR ^ 1u, &first);
+
+		port(ctx)->raw_first = (uint8_t)first;
+		return res;
 	}
 	SCPI_ResultArbitraryBlock(ctx, s + port(ctx)->frame.valid_from, FPGA_CAPTURE_DEPTH - port(ctx)->frame.valid_from);
 	return SCPI_RES_OK;
@@ -419,6 +430,7 @@ const scpi_command_t scpi_cmds[] = {
 	{ .pattern = "WAVeform:MODE", .callback = wav_mode },
 	{ .pattern = "WAVeform:MODE?", .callback = wav_mode_q },
 	{ .pattern = "WAVeform:POINts?", .callback = wav_points_q },
+	{ .pattern = "WAVeform:RAW:FIRSt?", .callback = wav_raw_first_q },
 	{ .pattern = "WAVeform:PREamble?", .callback = wav_preamble_q },
 	{ .pattern = "WAVeform:DATA?", .callback = wav_data_q },
 	SCPI_SCOPE_COMMANDS

@@ -16,19 +16,23 @@ struct ring_out {
 	scpi_t *ctx;
 	size_t sent, total;
 	uint32_t pos;           /* ring index of the next chunk's first byte */
-	unsigned int stride, par;
+	unsigned int stride, par, first;   /* first: ring address parity of the block's first byte */
 };
 
 static void ring_emit(const uint8_t *d, size_t n, void *arg)
 {
 	struct ring_out *o = arg;
 
+	if (o->sent == 0 && o->pos == 0) {
+		o->first = scope_acq_ring_first_par();
+	}
+
 	if (o->stride == 2) {
 		uint8_t pick[128];   /* >= half of a ring chunk (256 B) */
 
 		for (size_t i = 0; i < n; i += sizeof(pick) * 2) {
 			const size_t m = MIN(n - i, sizeof(pick) * 2);
-			size_t k = a2k_ring_pick(d + i, m, o->pos + (uint32_t)i, o->par, pick);
+			size_t k = a2k_ring_pick(d + i, m, o->pos + (uint32_t)i + o->first, o->par, pick);   /* ring address parity */
 
 			k = MIN(k, o->total - o->sent);
 			SCPI_ResultArbitraryBlockData(o->ctx, pick, k);
@@ -42,13 +46,17 @@ static void ring_emit(const uint8_t *d, size_t n, void *arg)
 	o->sent += n;
 }
 
-scpi_result_t scpi_wav_ring_data(scpi_t *ctx, unsigned int stride, unsigned int par)
+scpi_result_t scpi_wav_ring_data(scpi_t *ctx, unsigned int stride, unsigned int par, unsigned int *first_conv)
 {
 	static const uint8_t zeros[16];
 	struct ring_out o = { .ctx = ctx, .total = fpga_ring_depth() / stride, .stride = stride, .par = par };
 
 	SCPI_ResultArbitraryBlockHeader(ctx, o.total);
 	int rc = scope_acq_ring(ring_emit, &o);
+
+	if (first_conv) {
+		*first_conv = o.stride == 2 ? 0u : o.first;   /* dual: one ADC per channel, no interleave */
+	}
 
 	while (o.sent < o.total) {
 		const size_t n = MIN(sizeof(zeros), o.total - o.sent);

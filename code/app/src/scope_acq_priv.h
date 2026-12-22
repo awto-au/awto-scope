@@ -149,6 +149,7 @@ int acq_dig_thresholds(struct scope_frame *f, struct fpga_trigger *t, struct dig
 int aw2_capture_dig(struct scope_frame *f, uint8_t *dst, uint8_t *dst2, uint16_t oldest, unsigned tw, unsigned lw, uint16_t depth, uint8_t decim, uint8_t *chunk,
 		    uint8_t hi, uint8_t lo);
 void acq_ring_init(void);
+bool acq_ring_pending(void);   /* a :WAV:MODE RAW reader has asked: the next plans fill the whole ring */
 bool acq_ring_wanted(const struct scope_frame *f);   /* a :WAV:MODE RAW reader wants this capture's ring */
 void acq_ring_serve(uint16_t oldest, uint16_t depth, bool dig, uint8_t *chunk);
 

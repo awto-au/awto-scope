@@ -131,7 +131,7 @@ static int aw2_capture_single(struct scope_frame *f, atomic_val_t gen, unsigned 
 	const uint32_t t1 = k_cycle_get_32();
 
 	if (rc == 0) {
-		const uint16_t oldest = (wp + trig.post + 2) % depth;
+		const uint16_t oldest = a2k_ring_oldest(wp, trig.post, depth);
 
 		if (acq_ring_wanted(f)) {
 			acq_ring_serve(oldest, depth, dig, acq_chunk);
@@ -178,7 +178,7 @@ static int aw2_capture_dual(struct scope_frame *f, atomic_val_t gen, const struc
 	const unsigned int idx = acq_place_trigger(cfg->hpos, f->tb, a2k_sample_s(pl.deff) * pl.k, 2u * pl.k, 4u);
 
 	/* the frame reads 256 k channel bytes = 512 k ring bytes, 2 idx k of them before the trigger (+ 4 of window slack) */
-	trig.pre = fpga_has_pre() ? (uint16_t)(2u * idx * pl.k + 4u) : 0;
+	trig.pre = fpga_has_pre() ? (uint16_t)(acq_ring_pending() ? depth / 2u : 2u * idx * pl.k + 4u) : 0;
 	struct fpga_trigger fill = trig;
 
 	fill.post = 0;
@@ -200,7 +200,7 @@ static int aw2_capture_dual(struct scope_frame *f, atomic_val_t gen, const struc
 		if (acq_ring_wanted(f)) {
 			f->mv_per_div = afe[0].mv_per_div;
 			f->mv_per_div2 = afe[1].mv_per_div;
-			acq_ring_serve((wp + depth / 2) % depth, depth, false, chunk);   /* oldest = trigger + post + 2 */
+			acq_ring_serve(a2k_ring_oldest(wp, trig.post, depth), depth, false, chunk);
 		}
 		a2k_reduce_init(&ds.red[c1p], f->s, FPGA_CAPTURE_DEPTH, pl.k);
 		a2k_reduce_init(&ds.red[c2p], f->s2, FPGA_CAPTURE_DEPTH, pl.k);

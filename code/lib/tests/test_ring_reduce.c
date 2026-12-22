@@ -57,6 +57,39 @@ static void pick_tests(void)
 	CHECK(a2k_ring_pick(d, 1, 0, 1, o) == 0, "pick none");
 }
 
+/* A ring written linearly (sample t at address t % depth) frozen post + 1 samples after the trigger sample. */
+static void oldest_tests(void)
+{
+	enum { DEPTH = 64 };
+	const uint16_t post = DEPTH / 2 - 2;
+
+	for (unsigned trig_t = 40; trig_t < 40 + 2 * DEPTH; trig_t += 7) {
+		uint8_t ring[DEPTH];
+		const unsigned newest = trig_t + post + 1;
+
+		for (unsigned t = newest - (DEPTH - 1); t <= newest; t++) {
+			ring[t % DEPTH] = (uint8_t)t;
+		}
+		const uint16_t o = a2k_ring_oldest((uint16_t)(trig_t % DEPTH), post, DEPTH);
+		bool ok = true;
+
+		for (unsigned i = 0; i < DEPTH; i++) {
+			ok &= ring[(o + i) % DEPTH] == (uint8_t)(newest - (DEPTH - 1) + i);
+		}
+		CHECK(ok, "time order from the oldest (trigger sample %u)", trig_t);
+		CHECK(ring[(o + DEPTH / 2) % DEPTH] == (uint8_t)trig_t, "trigger at depth / 2 (trigger sample %u)", trig_t);
+		/* the converter of sample 0 is the oldest address parity; the picks of both parities cover the block once */
+		uint8_t blk[DEPTH], pa[DEPTH], pb[DEPTH];
+
+		for (unsigned i = 0; i < DEPTH; i++) {
+			blk[i] = ring[(o + i) % DEPTH];
+		}
+		const size_t na = a2k_ring_pick(blk, DEPTH, o, 0, pa), nb = a2k_ring_pick(blk, DEPTH, o, 1, pb);
+
+		CHECK(na + nb == DEPTH && (o & 1u ? pb[0] : pa[0]) == blk[0], "converter of sample 0, trigger sample %u", trig_t);
+	}
+}
+
 int main(void)
 {
 	uint8_t in[600], out[256], ref[256];
@@ -132,6 +165,7 @@ int main(void)
 		}
 	}
 	pick_tests();
+	oldest_tests();
 	(void)ref;
 	printf("test_ring_reduce: %s\n", s_fail ? "FAIL" : "PASS");
 	return s_fail != 0;

@@ -260,7 +260,7 @@ void aw2_trig_plan(struct fpga_trigger *trig, struct aw2_plan pl, bool dig, unsi
 		trig->dig_cap = dig_cap(pl.decim);
 		trig->pre = fpga_has_pre() ? (uint16_t)MIN(2u * (dig_pre_edges(pl.decim) + flat), (unsigned)(depth - trig->post - 2)) : 0;
 	} else if (fpga_has_pre()) {   /* the frame reads idx frame bytes = idx k ring bytes before the trigger */
-		trig->pre = (uint16_t)MIN(idx * pl.k, depth / 2u);
+		trig->pre = (uint16_t)MIN(acq_ring_pending() ? depth / 2u : idx * pl.k, depth / 2u);   /* RAW: the whole ring before the trigger is fresh */
 	}
 	/* AUTO: force once the pre-trigger fill is done (digital: 2 records), floor AUTO_MIN_MS */
 	struct fpga_trigger fill = *trig;

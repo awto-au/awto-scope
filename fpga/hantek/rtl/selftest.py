@@ -10,7 +10,7 @@ sample together and AND every sample together. A bit that toggled was both 1
 
 Catches stuck ADC data lines, dead interleave slices, and broken bit-order — the
 kind of hardware fault the OEM never checks. Cheap: two 8-bit registers.
-Pairs with noise_check (pk2pk=0 ⇒ dead channel) and interleave_cal.
+Pairs with noise_check (pk2pk=0 ⇒ dead channel).
 
 Amaranth, self-checked (healthy vs stuck bit), emits selftest.v.
 """

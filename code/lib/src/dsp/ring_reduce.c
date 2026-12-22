@@ -77,3 +77,8 @@ size_t a2k_ring_pick(const uint8_t *d, size_t n, uint32_t first_index, unsigned 
 	}
 	return o;
 }
+
+uint16_t a2k_ring_oldest(uint16_t wp_trig, uint16_t post, uint16_t depth)
+{
+	return (uint16_t)(((uint32_t)wp_trig + post + 2u) % depth);
+}

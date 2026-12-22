@@ -93,12 +93,14 @@ bool scope_acq_latest(struct scope_frame *out, uint32_t *seen);
 /* a2k_meas_all over n bytes of channel ch from byte i0; pair frames take the envelope path (even i0, n). */
 struct a2k_meas_all;
 
-/* Full-depth ring of the next capture (aw2 gateware, scope running), oldest byte first, fn(chunk, n, ctx) per page-bounded
+/* Full-depth ring of the next capture (aw2 gateware, scope running), oldest byte first (whole ring freshly written), fn(chunk, n, ctx) per page-bounded
  * chunk on the caller's thread; the chunk is valid until fn returns. Cal gain, invert and GND as in the frame; digital
  * mode streams the run-length words. Returns the ring depth streamed (the trigger sits at depth / 2), or < 0:
  * -ENOTSUP (no aw2 ring), -ETIMEDOUT (no capture), -EIO (stream broke off after fn calls). */
 typedef void (*scope_ring_fn)(const uint8_t *chunk, size_t n, void *ctx);
 int scope_acq_ring(scope_ring_fn fn, void *ctx);
+/* Ring address parity of byte 0 of the last ring streamed (valid inside fn and after): 0 = ADC A, 1 = ADC B. */
+unsigned int scope_acq_ring_first_par(void);
 void scope_frame_meas(const struct scope_frame *f, unsigned int ch, unsigned int i0, unsigned int n, struct a2k_meas_all *out);
 /* A frame whose capture started after this call (current settings); stopped: the newest.
  * Falls back to the newest on timeout. Returns false if there has been no capture. */
