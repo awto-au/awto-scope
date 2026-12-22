@@ -58,7 +58,7 @@ if(CONFIG_AW2_SSPI OR CONFIG_AW2_UNIT_ID OR CONFIG_AW2_FPGA_LOAD OR CONFIG_AW2_U
 endif()
 zephyr_library_sources_ifdef(CONFIG_AW2_UFM       src/ufm_spi.c src/ufm_store.c src/persist.c)
 zephyr_library_sources_ifdef(CONFIG_AW2_UFM_SHELL src/ufm_shell.c)
-zephyr_library_sources_ifdef(CONFIG_AW2_FPGA_LOAD src/machxo2_load.c)
+zephyr_library_sources_ifdef(CONFIG_AW2_FPGA_LOAD src/machxo2_load.c src/machxo2_shell.c src/machxo2_burst.c)
 if(CONFIG_AW2_DIAG_MODE OR CONFIG_AW2_CAN_MODE)
   zephyr_library_sources(src/machxo2_stream.c)
 endif()

@@ -93,7 +93,7 @@ static void screen_diag_enter(void *ctx)
 			     "ENTER wave  UP/DN rate  F4 exit");
 
 	if (!s_hold) {
-		set_text(s_l[0], "Diag: loading image from PC ...");
+		scr_set_text(s_l[0], "Diag: loading image from PC ...");
 		lv_refr_now(NULL);   /* fpga_diag_enter blocks until the host has streamed the image */
 		s_was_running = scope_acq_running();
 		s_hold = scope_acq_cal_begin() == 0;   /* stops acquisition, takes the capture hardware */

@@ -99,7 +99,7 @@ static void screen_can_enter(void *ctx)
 			     "ENTER page F1 rate F2 in F3 find F4 exit");
 	s_page = 0;
 	s_msg[0] = 0;
-	set_text(s_l[0], "loading image from PC ...");
+	scr_set_text(s_l[0], "loading image from PC ...");
 	lv_refr_now(NULL);   /* can_open blocks until the host has streamed the image */
 	s_err = can_open();
 	s_rate_sel = CAN_RATE_AUTO;

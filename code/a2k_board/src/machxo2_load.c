@@ -1,49 +1,18 @@
-/* MachXO2 SRAM loader over SSPI (TN-02155 s9.4) + aw2 probe-image runtime SPI helper.
+/* MachXO2 SRAM loader over SSPI (TN-02155 s9.4); shell commands in machxo2_shell.c.
  * Only the const frames below can be sent: no CF/UFM/Feature Row write. Plan: awto-2000#257. */
 #include <zephyr/kernel.h>
 #include <zephyr/drivers/spi.h>
 #include <a2k_board/spi1.h>
-#include <zephyr/drivers/gpio.h>
-#include <zephyr/drivers/pinctrl.h>
-#include <zephyr/sys/byteorder.h>
-#include <zephyr/sys/sys_io.h>
 #include <zephyr/sys/crc.h>
-#include <zephyr/drivers/clock_control.h>
-#include <zephyr/drivers/clock_control/stm32_clock_control.h>
-#include <stm32_ll_spi.h>
-#include <zephyr/logging/log.h>
-#include <zephyr/shell/shell.h>
-#include <stdlib.h>
-#include <string.h>
-#include "a2k/util/hexarg.h"
 #include "a2k_board/fpga_image.h"
 #include "mx2_load_priv.h"
+#include "machxo2_priv.h"
 #include "a2k_board/machxo2_sspi.h"
 #include "a2k_board/fpga.h"
-#ifdef CONFIG_AW2_FPGA
-#include "fpga_priv.h"
-/* Capture traffic waits while the FPGA reconfigures (and the framing switches). */
-#define PARK_ACQ()   k_mutex_lock(&fpga_lock, K_FOREVER)
-#define UNPARK_ACQ() k_mutex_unlock(&fpga_lock)
-#else
-#define PARK_ACQ()
-#define UNPARK_ACQ()
-#endif
 
-/* sh == NULL: the Diag screen loads the image, messages go to the log. */
-#define SH_PRINT(sh, ...) do { if (sh) { shell_print(sh, __VA_ARGS__); } else { LOG_INF(__VA_ARGS__); } } while (0)
-#define SH_ERR(sh, ...)   do { if (sh) { shell_error(sh, __VA_ARGS__); } else { LOG_ERR(__VA_ARGS__); } } while (0)
-
-#define SSPI_NODE  DT_NODELABEL(machxo2_sspi)
-#define PROBE_NODE DT_NODELABEL(fpga_spi)
-#if DT_NODE_HAS_STATUS(SSPI_NODE, okay) && DT_NODE_HAS_STATUS(PROBE_NODE, okay) && \
-	defined(CONFIG_AW2_FPGA_LOAD)
+#ifdef MX2_LOAD_ACTIVE
 
 LOG_MODULE_REGISTER(a2k_xo2load, LOG_LEVEL_INF);
-
-/* Runtime link (CS = PA4, pin 27 of the FPGA), same device as fpga.c */
-static const struct spi_dt_spec s_rt = SPI_DT_SPEC_GET(
-	PROBE_NODE, SPI_OP_MODE_CONTROLLER | SPI_WORD_SET(8) | SPI_TRANSFER_MSB);
 
 #define s_lock mx2_sspi_lock   /* one SSPI owner for UFM, cfg and load */
 
@@ -79,12 +48,7 @@ static const struct frame s_frames[F_COUNT] = { FRAMES(X_TAB) };
 #define X_CHK(n, l, o, a, b, c) BUILD_ASSERT(OP_OK(o, a, b, c), "opcode not whitelisted: " #n);
 FRAMES(X_CHK)
 
-#define ST_DONE   BIT(8)
-#define ST_ISC_EN BIT(9)
-#define ST_BUSY   BIT(12)
-#define ST_FAIL   BIT(13)
 #define ST_ERASE_MASK (ST_DONE | ST_BUSY | ST_FAIL)   /* TN-02155 s9.4: expect all 0 */
-
 #define IDCODE_1200 0x012BA043U
 #define AW2G_USERCODE MX2_USERCODE_AW2G
 
@@ -121,55 +85,6 @@ static uint32_t us_since(uint32_t t0)
 	return k_cyc_to_us_ceil32(k_cycle_get_32() - t0);
 }
 
-/* Burst timing split (awto-2000#257): wire time from the SPI prescaler actually programmed vs the
- * time the loader thread ran, the CPU was idle, and everything else (other threads, ISRs, SPI lock). */
-struct burst_probe {
-#ifdef CONFIG_SCHED_THREAD_USAGE
-	k_thread_runtime_stats_t me, all;
-#endif
-};
-
-__maybe_unused static void burst_probe_start(struct burst_probe *bp)
-{
-#ifdef CONFIG_SCHED_THREAD_USAGE
-	k_thread_runtime_stats_get(k_current_get(), &bp->me);
-	k_thread_runtime_stats_all_get(&bp->all);
-#else
-	ARG_UNUSED(bp);
-#endif
-}
-
-__maybe_unused static void burst_probe_report(const struct shell *sh, const struct burst_probe *bp,
-			       uint32_t bytes, uint32_t burst_us)
-{
-	static const struct stm32_pclken pclk = STM32_CLOCK_INFO(0, DT_NODELABEL(spi1));
-	if (!sh) {
-		return;
-	}
-	SPI_TypeDef *spi = (SPI_TypeDef *)DT_REG_ADDR(DT_NODELABEL(spi1));
-	uint32_t apb = 0, div = 2U << ((spi->CR1 & SPI_CR1_BR_Msk) >> SPI_CR1_BR_Pos);
-	uint32_t wire_us;
-
-	(void)clock_control_get_rate(DEVICE_DT_GET(DT_NODELABEL(rcc)), (clock_control_subsys_t)&pclk, &apb);
-	wire_us = apb ? (uint32_t)(((uint64_t)bytes * 8 * div * 1000000ULL) / apb) : 0;
-	shell_print(sh, "fpga: burst spi1 %u Hz (APB %u / %u, dma %s), wire %u us, measured %u us, prio %d",
-		    apb / div, apb, div, IS_ENABLED(CONFIG_SPI_STM32_DMA) ? "cfg" : "off", wire_us, burst_us,
-		    k_thread_priority_get(k_current_get()));
-#ifdef CONFIG_SCHED_THREAD_USAGE
-	k_thread_runtime_stats_t me, all;
-
-	k_thread_runtime_stats_get(k_current_get(), &me);
-	k_thread_runtime_stats_all_get(&all);
-	uint32_t own = k_cyc_to_us_ceil32(me.execution_cycles - bp->me.execution_cycles);
-	uint32_t idle = k_cyc_to_us_ceil32(all.idle_cycles - bp->all.idle_cycles);
-
-	shell_print(sh, "fpga: burst own cpu %u us, idle %u us, other threads/ISR/lock wait %u us",
-		    own, idle, burst_us > own + idle ? burst_us - own - idle : 0);
-#else
-	ARG_UNUSED(bp);
-#endif
-}
-
 /* Poll STATUS until (st & mask) == want. Expiry is judged from the time sampled BEFORE each read, so a
  * preemption between read and check cannot fail a wait whose condition already holds. */
 static int wait_status(const char *what, uint32_t mask, uint32_t want, uint32_t limit_us,
@@ -200,7 +115,7 @@ static int wait_status(const char *what, uint32_t mask, uint32_t want, uint32_t 
 	return 0;
 }
 
-static int refresh_locked(const struct shell *sh)
+int mx2_refresh_locked(const struct shell *sh)
 {
 #ifdef CONFIG_AW2_FPGA
 	fpga_set_efb_framing(false);
@@ -226,7 +141,7 @@ static int refresh_locked(const struct shell *sh)
 	return rc;
 }
 
-static void report_ids(const struct shell *sh)
+void mx2_report_ids(const struct shell *sh)
 {
 	uint32_t id = 0, uc = 0, st = 0;
 
@@ -241,17 +156,17 @@ static void report_ids(const struct shell *sh)
 __maybe_unused static void recover(const struct shell *sh)
 {
 	SH_ERR(sh, "fpga: load failed, sending REFRESH");
-	if (refresh_locked(sh)) {
+	if (mx2_refresh_locked(sh)) {
 		SH_ERR(sh, "fpga: refresh did not reach DONE");
 	}
-	report_ids(sh);
+	mx2_report_ids(sh);
 }
 
 /* Pads tri-state during config, so the 595s hold unknown bits: re-send the relay bytes (awto-2000#257).
  * USERCODE 0x41573200 = probe image (none), else aw2 gateware. */
 #define UC_PROBE 0x41573200u
 
-static void afe_resend(const struct shell *sh)
+void mx2_afe_resend(const struct shell *sh)
 {
 	uint32_t uc = 0;
 
@@ -268,47 +183,6 @@ static void afe_resend(const struct shell *sh)
 		rc = fpga_afe_apply(ch, &a);
 		SH_PRINT(sh, "fpga: AFE CH%u resend rc=%d", ch + 1, rc);
 	}
-}
-
-static int cmd_status(const struct shell *sh, size_t argc, char **argv)
-{
-	ARG_UNUSED(argc); ARG_UNUSED(argv);
-	uint32_t id, uc, st;
-	uint8_t tr[8];
-
-	k_mutex_lock(&s_lock, K_FOREVER);
-	int rc = read32(F_IDCODE, &id) || read32(F_USERCODE, &uc) || xfer(F_TRACEID, tr, 8) ||
-		 read32(F_STATUS, &st);
-
-	k_mutex_unlock(&s_lock);
-	if (rc) {
-		shell_error(sh, "fpga: spi error");
-		return -EIO;
-	}
-	shell_print(sh, "IDCODE 0x%08x (LCMXO2-1200 = 0x%08x)  USERCODE 0x%08x", id, IDCODE_1200, uc);
-	shell_print(sh, "TraceID %02x%02x%02x%02x%02x%02x%02x%02x  status 0x%08x",
-		    tr[0], tr[1], tr[2], tr[3], tr[4], tr[5], tr[6], tr[7], st);
-	shell_print(sh, "  DONE=%d ISC=%d BUSY=%d FAIL=%d", !!(st & ST_DONE), !!(st & ST_ISC_EN),
-		    !!(st & ST_BUSY), !!(st & ST_FAIL));
-	return 0;
-}
-
-static int cmd_refresh(const struct shell *sh, size_t argc, char **argv)
-{
-	ARG_UNUSED(argc); ARG_UNUSED(argv);
-	k_mutex_lock(&s_lock, K_FOREVER);
-	PARK_ACQ();
-	int rc = refresh_locked(sh);
-
-	if (rc) {
-		shell_error(sh, "fpga: refresh failed (%d)", rc);
-	} else {
-		afe_resend(sh);
-	}
-	report_ids(sh);
-	UNPARK_ACQ();
-	k_mutex_unlock(&s_lock);
-	return rc;
 }
 
 #define INCBIN_IMAGE(sym, file) \
@@ -331,7 +205,7 @@ int mx2_load_prep(const struct shell *sh)
 	}
 	/* TN-02155 Fig 9.3: REFRESH resets the device before ENABLE; skipped, a load over a running
 	 * non-CF image ends with BSE CMD error and no DONE (awto-2000#388). A CF without image: no DONE, go on. */
-	if (refresh_locked(NULL)) {
+	if (mx2_refresh_locked(NULL)) {
 		LOG_WRN("load: no DONE after pre-load REFRESH (CF has no image?), continuing");
 	}
 	rc = xfer(F_ENABLE_OFFLINE, NULL, 0);
@@ -385,7 +259,7 @@ int mx2_load_post(const struct shell *sh, uint32_t img_len, uint32_t burst_us, u
 #endif
 	SH_PRINT(sh, "fpga: loaded %u B, burst %u us, DONE +%u us, at SCK cfg %u Hz, total %u us, USERCODE 0x%08x status 0x%08x",
 		    img_len, burst_us, done_us, (unsigned int)mx2_sspi_spec()->config.frequency, us_since(t_all), uc, st);
-	afe_resend(sh);
+	mx2_afe_resend(sh);
 	return 0;
 }
 
@@ -443,7 +317,7 @@ fail:
 	return rc;
 }
 
-static int load_sram(const struct shell *sh)
+int mx2_load_sram(const struct shell *sh)
 {
 #ifndef AW2_FPGA_IMAGE_FILE
 	shell_error(sh, "fpga: no image linked; build with -DAW2_FPGA_IMAGE_PATH=<Diamond .bit>");
@@ -483,10 +357,10 @@ int fpga_diag_exit(uint32_t *back_us)
 
 	k_mutex_lock(&s_lock, K_FOREVER);
 	PARK_ACQ();
-	int rc = refresh_locked(NULL);
+	int rc = mx2_refresh_locked(NULL);
 
 	if (!rc) {
-		afe_resend(NULL);
+		mx2_afe_resend(NULL);
 		s_diag = false;
 	}
 	UNPARK_ACQ();
@@ -528,10 +402,10 @@ int fpga_can_exit(uint32_t *back_us)
 
 	k_mutex_lock(&s_lock, K_FOREVER);
 	PARK_ACQ();
-	int rc = refresh_locked(NULL);
+	int rc = mx2_refresh_locked(NULL);
 
 	if (!rc) {
-		afe_resend(NULL);
+		mx2_afe_resend(NULL);
 		s_can = false;
 	}
 	UNPARK_ACQ();
@@ -542,157 +416,5 @@ int fpga_can_exit(uint32_t *back_us)
 	return rc;
 }
 #endif
-
-static int cmd_load_sram(const struct shell *sh, size_t argc, char **argv)
-{
-	if (argc < 2 || strcmp(argv[argc - 1], "--yes")) {
-		shell_error(sh, "refused: this reconfigures the FPGA SRAM (V07 is lost until refresh); add --yes");
-		return -EPERM;
-	}
-	k_mutex_lock(&s_lock, K_FOREVER);
-	PARK_ACQ();
-	int rc = load_sram(sh);
-
-	UNPARK_ACQ();
-	k_mutex_unlock(&s_lock);
-	return rc;
-}
-
-static int cmd_load_v07(const struct shell *sh, size_t argc, char **argv)
-{
-	return cmd_refresh(sh, argc, argv);
-}
-
-/* Probe image runtime frames on PA4 (docs: awto-2000#257 B3 comment).
- * read [A0][reg], FF until the 00 marker, then data; write [A8][reg][d...]. */
-#define PROBE_MAX_DUMMY 16
-#define PROBE_MAX_N     32
-
-static int cmd_probe_rd(const struct shell *sh, size_t argc, char **argv)
-{
-	uint8_t reg = strtoul(argv[1], NULL, 16);
-	size_t n = argc > 2 ? strtoul(argv[2], NULL, 0) : 1;
-	uint8_t tx[2 + PROBE_MAX_DUMMY + PROBE_MAX_N], rx[sizeof(tx)];
-
-	if (n < 1 || n > PROBE_MAX_N) {
-		shell_error(sh, "fpga probe rd: n is 1..%d", PROBE_MAX_N);
-		return -EINVAL;
-	}
-	size_t total = 2 + PROBE_MAX_DUMMY + n;
-
-	memset(tx, 0xFF, total);
-	tx[0] = 0xA0;
-	tx[1] = reg;
-	const struct spi_buf tb = { .buf = tx, .len = total }, rb = { .buf = rx, .len = total };
-	const struct spi_buf_set txs = { .buffers = &tb, .count = 1 };
-	const struct spi_buf_set rxs = { .buffers = &rb, .count = 1 };
-
-	k_mutex_lock(&s_lock, K_FOREVER);
-	int rc = aw2_spi1_transceive(&s_rt, &txs, &rxs);
-
-	k_mutex_unlock(&s_lock);
-	if (rc) {
-		shell_error(sh, "fpga probe rd: spi error %d", rc);
-		return rc;
-	}
-	int mi = a2k_probe_marker(rx, PROBE_MAX_DUMMY);
-	size_t m = (size_t)mi;
-
-	if (mi < 0) {
-		shell_error(sh, "fpga probe rd: no 00 marker in %d bytes (no probe image?)", PROBE_MAX_DUMMY);
-		shell_hexdump(sh, rx + 2, PROBE_MAX_DUMMY);
-		return -ENODEV;
-	}
-	shell_print(sh, "reg 0x%02x, marker after %u dummy bytes:", reg, (unsigned)(m - 2));
-	shell_hexdump(sh, &rx[m + 1], n);
-	return 0;
-}
-
-static int cmd_probe_wr(const struct shell *sh, size_t argc, char **argv)
-{
-	uint8_t tx[2 + PROBE_MAX_N];
-
-	if (argc - 2 > PROBE_MAX_N) {
-		return -EINVAL;
-	}
-	tx[0] = 0xA8;
-	tx[1] = strtoul(argv[1], NULL, 16);
-	for (size_t i = 2; i < argc; i++) {
-		tx[i] = strtoul(argv[i], NULL, 16);
-	}
-	const struct spi_buf tb = { .buf = tx, .len = argc };
-	const struct spi_buf_set txs = { .buffers = &tb, .count = 1 };
-
-	k_mutex_lock(&s_lock, K_FOREVER);
-	int rc = aw2_spi1_write(&s_rt, &txs);
-
-	k_mutex_unlock(&s_lock);
-	shell_print(sh, "fpga probe wr: reg 0x%02x, %u bytes, rc %d", tx[1], (unsigned)(argc - 2), rc);
-	return rc;
-}
-
-/* Heartbeat image: PA4 low enables its MISO-pad square wave; PA6 is read as plain GPIO meanwhile. */
-#define HB_MAX_MS 1000
-
-PINCTRL_DT_DEFINE(DT_NODELABEL(spi1));
-static const struct gpio_dt_spec s_hb_cs = GPIO_DT_SPEC_GET_BY_IDX(DT_NODELABEL(spi1), cs_gpios, 0);
-
-static int cmd_probe_hb(const struct shell *sh, size_t argc, char **argv)
-{
-	const struct device *gpioa = DEVICE_DT_GET(DT_NODELABEL(gpioa));
-	uint32_t ms = argc > 1 ? strtoul(argv[1], NULL, 0) : 100;
-
-	if (ms < 1 || ms > HB_MAX_MS) {
-		shell_error(sh, "fpga probe hb: ms is 1..%d", HB_MAX_MS);
-		return -EINVAL;
-	}
-	uint32_t span = (uint32_t)((uint64_t)sys_clock_hw_cycles_per_sec() * ms / 1000);
-	uint32_t edges = 0;
-
-	k_mutex_lock(&s_lock, K_FOREVER);
-	gpio_pin_set_dt(&s_hb_cs, 1);
-	gpio_pin_configure(gpioa, 6, GPIO_INPUT);
-	k_busy_wait(100);
-	int prev = gpio_pin_get_raw(gpioa, 6);
-	int lvl0 = prev;
-	uint32_t crl = sys_read32(DT_REG_ADDR(DT_NODELABEL(gpioa)));
-	uint32_t t0 = k_cycle_get_32();
-
-	while (k_cycle_get_32() - t0 < span) {
-		int v = gpio_pin_get_raw(gpioa, 6);
-
-		edges += (v != prev);
-		prev = v;
-	}
-	uint32_t dt = k_cycle_get_32() - t0;
-
-	int lvl1 = gpio_pin_get_raw(gpioa, 6);
-
-	pinctrl_apply_state(PINCTRL_DT_DEV_CONFIG_GET(DT_NODELABEL(spi1)), PINCTRL_STATE_DEFAULT);
-	gpio_pin_set_dt(&s_hb_cs, 0);
-	k_mutex_unlock(&s_lock);
-
-	uint64_t us = (uint64_t)dt * 1000000U / sys_clock_hw_cycles_per_sec();
-
-	shell_print(sh, "fpga probe hb: %u edges in %u us = %u Hz", edges, (unsigned)us,
-		    (unsigned)((uint64_t)edges * 500000U / (us ? us : 1)));
-	shell_print(sh, "PA6 level start %d end %d, GPIOA CRL 0x%08x (PA6 nibble %x)", lvl0, lvl1,
-		    (unsigned)crl, (unsigned)((crl >> 24) & 0xf));
-	return 0;
-}
-
-SHELL_STATIC_SUBCMD_SET_CREATE(sub_fpga_load,
-	SHELL_CMD_ARG(v07-refresh, NULL, "REFRESH: reload V07 from CF", cmd_load_v07, 1, 0),
-	SHELL_CMD_ARG(sram, NULL, "sram --yes: load the linked image into config SRAM", cmd_load_sram, 1, 1),
-	SHELL_SUBCMD_SET_END);
-SHELL_STATIC_SUBCMD_SET_CREATE(sub_fpga_probe,
-	SHELL_CMD_ARG(rd, NULL, "rd <reg hex> [n]: probe image read", cmd_probe_rd, 2, 1),
-	SHELL_CMD_ARG(wr, NULL, "wr <reg hex> <byte hex>...: probe image write", cmd_probe_wr, 3, 31),
-	SHELL_CMD_ARG(hb, NULL, "hb [ms]: count heartbeat edges on PA6 with PA4 low", cmd_probe_hb, 1, 1),
-	SHELL_SUBCMD_SET_END);
-SHELL_SUBCMD_ADD((fpga), status, NULL, "SSPI: IDCODE, USERCODE, TraceID, status", cmd_status, 1, 0);
-SHELL_SUBCMD_ADD((fpga), refresh, NULL, "REFRESH (reload from CF), then IDs", cmd_refresh, 1, 0);
-SHELL_SUBCMD_ADD((fpga), load, &sub_fpga_load, "SRAM load: v07-refresh | sram --yes", NULL, 1, 0);
-SHELL_SUBCMD_ADD((fpga), probe, &sub_fpga_probe, "probe image runtime SPI: rd | wr | hb", NULL, 1, 0);
 
 #endif
