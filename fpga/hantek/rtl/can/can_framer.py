@@ -130,7 +130,7 @@ class CanFramer(Elaboratable):
                 with m.Case(3):
                     with m.If(rec_ok):
                         m.d.comb += [self.wen.eq(1), self.waddr.eq(0),
-                                     self.wdata.eq(Cat(nb, viol_dom, overlong, self.lost_flag, self.rate, Const(0, 3), Const(1, 1)))]
+                                     self.wdata.eq(Cat(nb, viol_dom, overlong, self.lost_flag, self.rate, Const(0, 2), Const(1, 1)))]
                         m.d.comb += self.commit.eq(1)
                     with m.Else():
                         m.d.bus += [self.n_drop.eq(self.n_drop + 1), self.lost_flag.eq(1)]

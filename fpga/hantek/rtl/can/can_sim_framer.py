@@ -89,6 +89,7 @@ def decode(recs):
     out = []
     for r in recs:
         bits, info = M.unpack_record(r)
+        assert info["valid"], "record header without the valid bit"
         out.append((M.parse_bits(bits, info["viol_dom"]), info))
     return out
 
