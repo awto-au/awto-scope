@@ -7,6 +7,7 @@
 #include <string.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/shell/shell.h>
+#include <zephyr/sys/crc.h>
 #include "a2k/util/hexarg.h"
 #include "a2k_board/drv.h"
 #include "a2k_board/awg.h"
@@ -53,9 +54,40 @@ int awg_arb_read(unsigned slot, int16_t samples[A2K_AWG_PTS])
 	return 0;
 }
 
+/* CRC32 (IEEE) of the slot's 512 int16 as stored, for bench readback checks. */
+int awg_arb_crc(unsigned slot, uint32_t *crc)
+{
+	if (slot >= A2K_AWG_SLOTS) {
+		return -EINVAL;
+	}
+	if (!s_arb_ok[slot]) {
+		return -ENOENT;
+	}
+	k_mutex_lock(&s_lock, K_FOREVER);
+	*crc = crc32_ieee((const uint8_t *)s_arb_ram[slot], ARB_BYTES);
+	k_mutex_unlock(&s_lock);
+	return 0;
+}
+
 static int awg_apply(bool table);
 
-int awg_arb_store(unsigned slot, const int16_t samples[A2K_AWG_PTS])
+int awg_arb_load(unsigned slot, unsigned first, unsigned count, int16_t (*get)(void *ctx, unsigned i), void *ctx)
+{
+	if (slot >= A2K_AWG_SLOTS || first + count > A2K_AWG_PTS) {
+		return -EINVAL;
+	}
+	k_mutex_lock(&s_lock, K_FOREVER);
+	if (first == 0) {
+		s_arb_ok[slot] = false;   /* invalid until awg_arb_commit */
+	}
+	for (unsigned i = 0; i < count; i++) {
+		s_arb_ram[slot][first + i] = get(ctx, i);
+	}
+	k_mutex_unlock(&s_lock);
+	return 0;
+}
+
+int awg_arb_commit(unsigned slot)
 {
 	int rc = 0;
 
@@ -63,7 +95,6 @@ int awg_arb_store(unsigned slot, const int16_t samples[A2K_AWG_PTS])
 		return -EINVAL;
 	}
 	k_mutex_lock(&s_lock, K_FOREVER);
-	memcpy(s_arb_ram[slot], samples, ARB_BYTES);
 	s_arb_ok[slot] = true;
 	if (A2K_AWG_IS_ARB(s_cfg.type) && s_cfg.type - A2K_AWG_ARB1 == slot) {
 		s_table_ok = false;
@@ -350,12 +381,18 @@ static int cmd_awg(const struct shell *sh, size_t argc, char **argv)
 		      a2k_parse_num(argv[4], 100, &c)) ? awg_set_trap(a, b, c) : -EINVAL;
 	} else if (!strcmp(op, "on") || !strcmp(op, "off")) {
 		rc = awg_enable(op[1] == 'n');
+	} else if (argc > 2 && !strcmp(op, "crc")) {
+		uint32_t crc = 0;
+
+		rc = a2k_parse_num(argv[2], A2K_AWG_SLOTS, &a) && a ? awg_arb_crc(a - 1, &crc) : -EINVAL;
+		shell_print(sh, "arb%u crc32 %08x rc=%d", a, crc, rc);
+		return rc;
 	} else if (!strcmp(op, "failnext")) {
 		s_fail_next = true;
 	} else if (!strcmp(op, "defaults")) {
 		rc = awg_defaults();
 	} else if (strcmp(op, "show")) {
-		shell_error(sh, "awg show|type|freq|amp|offset|duty|trap|on|off|defaults|failnext");
+		shell_error(sh, "awg show|type|freq|amp|offset|duty|trap|crc|on|off|defaults|failnext");
 		return -EINVAL;
 	}
 	const struct awg_cfg *g = &s_cfg;
@@ -367,7 +404,7 @@ static int cmd_awg(const struct shell *sh, size_t argc, char **argv)
 		    awg_arb_valid(2), awg_arb_valid(3));
 	return rc;
 }
-SHELL_CMD_ARG_REGISTER(awg, NULL, "awg [show|type|freq|amp|offset|duty|trap|on|off|defaults] (awto-2000#280)",
+SHELL_CMD_ARG_REGISTER(awg, NULL, "awg [show|type|freq|amp|offset|duty|trap|crc|on|off|defaults] (awto-2000#280)",
 		       cmd_awg, 1, 4);
 #endif
 

@@ -9,9 +9,12 @@
 #define TRACE_W 300
 #define TRACE_H 175
 
+/* X-Y point i, computed from the live frame when drawn (no point buffer). */
+typedef void (*trace_xy_fn)(int i, int *x, int *y);
+
 struct trace {
     lv_obj_t *obj;
-    bool xy;
+    trace_xy_fn xy_fn;   /* set = X-Y points instead of the spans */
     bool stale;   /* drawn before the last change reached a capture: dashed (awto-2000#303) */
     uint8_t lo[TRACE_W], hi[TRACE_W];   /* lo > hi: column empty */
 };
@@ -22,6 +25,5 @@ void trace_span_begin(void);
 void trace_span_pt(int x, int y);
 /* Take the built spans; invalidate only what differs from the screen */
 void trace_commit(struct trace *t);
-void trace_xy_set(int i, int x, int y);
 
 #endif

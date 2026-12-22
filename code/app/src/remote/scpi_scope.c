@@ -433,7 +433,7 @@ static scpi_result_t meas_meter(scpi_t *ctx, int32_t item)
 		SCPI_ErrorPush(ctx, SCPI_ERROR_DATA_OUT_OF_RANGE);
 		return SCPI_RES_ERR;
 	}
-	int rc = meter_read(ch, (unsigned)frames, &r);
+	int rc = meter_read(ch, (unsigned)frames, &r, &((struct scpi_port *)ctx->user_context)->frame);
 
 	if (rc) {
 		SCPI_ErrorPush(ctx, rc == -ENODEV ? SCPI_ERROR_HARDWARE_ERROR : SCPI_ERROR_DATA_CORRUPT);

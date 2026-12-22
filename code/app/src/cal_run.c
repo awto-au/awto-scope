@@ -26,6 +26,7 @@
 #include "a2k_board/persist.h"
 #include "a2k_board/power.h"
 #include "scope_acq.h"
+#include "scope_arena.h"
 #include "scope_cfg.h"
 
 LOG_MODULE_REGISTER(a2k_cal, LOG_LEVEL_INF);
@@ -35,7 +36,6 @@ LOG_MODULE_REGISTER(a2k_cal, LOG_LEVEL_INF);
 #define VER_LIMIT_MS      22900   /* 1.25 x the two-channel verify stages (awto-2000#338) */
 
 static struct k_thread s_thread;
-static K_THREAD_STACK_DEFINE(s_stack, 4096);
 static volatile enum cal_state s_state;
 static volatile bool s_abort;
 static char s_msg[64] = "";
@@ -261,10 +261,15 @@ static int start(uint32_t unix_s, enum job job)
 	if (s_state == CAL_RUNNING) {
 		return -EBUSY;
 	}
+	void *stack = arena_take(&s_thread);   /* the 4 KB stack is shared with adcab step and CAN mode */
+
+	if (!stack) {
+		return -EBUSY;
+	}
 	s_abort = false;
 	s_state = CAL_RUNNING;
 	snprintf(s_msg, sizeof(s_msg), "starting");
-	k_thread_create(&s_thread, s_stack, K_THREAD_STACK_SIZEOF(s_stack), run, (void *)(uintptr_t)unix_s,
+	k_thread_create(&s_thread, (k_thread_stack_t *)stack, ARENA_SIZE, run, (void *)(uintptr_t)unix_s,
 			(void *)(uintptr_t)job, NULL, K_PRIO_PREEMPT(10), 0, K_NO_WAIT);
 	k_thread_name_set(&s_thread, "cal");
 	return 0;

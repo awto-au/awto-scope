@@ -1,21 +1,15 @@
 #ifndef A2K_BOARD_DIAG_LOG_H
 #define A2K_BOARD_DIAG_LOG_H
 
-/* Last lines of bench-command output, mirrored to the LCD diag screen. */
+/* Diag screen switch, FPGA status and calibration rows for the diag pages. */
 #include <stddef.h>
 #include <stdint.h>
-
-#define DIAG_LOG_LINES 16
-#define DIAG_LOG_COLS  40   /* max chars per diag row; aw_s12 rows are narrower */
 
 /* Virtual key posted as MSG_KEYPAD: bring up the diag screen (physical keys are 1-20). */
 #define DIAG_KEY_SHOW 21
 
-void diag_logf(const char *fmt, ...);
 /* Switch the LCD to the diag screen (posted to the UI thread). */
 void diag_log_show(void);
-/* Copy the log, oldest line first, '\n'-separated; returns the update sequence number. */
-uint32_t diag_log_copy(char *out, int len);
 
 /* Last FPGA REG 00 status seen by a bench command; -1 = not read yet. */
 void diag_fpga_status_set(uint8_t st);

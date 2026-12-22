@@ -28,6 +28,11 @@
 /* The one SSPI owner (recursive): held for a whole session, ISC_ENABLE_X .. ISC_DISABLE, and around REFRESH / SRAM load. */
 extern struct k_mutex mx2_sspi_lock;
 
+/* Page read scratch (33 x 16 B: a 32-page read returns the first page twice), shared by the UFM, config-flash CRC
+ * and sspi dump reads. Use only with mx2_sspi_lock held. */
+#define MX2_SSPI_PAGE_BUF_LEN (33 * 16)
+extern uint8_t mx2_sspi_page_buf[MX2_SSPI_PAGE_BUF_LEN];
+
 /* One CS-framed transaction: ncmd command bytes (opcode + operands), then n bytes read. */
 int mx2_sspi_xfer(const uint8_t *cmd, size_t ncmd, uint8_t *rd, size_t n);
 /* Command with a 4-byte big-endian reply. */

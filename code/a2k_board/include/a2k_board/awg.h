@@ -47,10 +47,12 @@ uint32_t awg_freq_get(void);
 int16_t  awg_sample(unsigned idx);
 
 /* Arb slots 0..3, 512 logical int16 each, held in RAM only, lost at power-off.
- * Store = RAM only (reloads the table if live). Save = erase + write that slot's flash page,
- * only on explicit request (awto-2000#307). */
-int  awg_arb_store(unsigned slot, const int16_t samples[A2K_AWG_PTS]);
+ * Upload: awg_arb_load writes get(ctx, i) straight into the slot from `first` (the slot is invalid from first == 0
+ * until awg_arb_commit; no staging copy), then awg_arb_commit makes it valid and reloads the table if live. */
+int  awg_arb_load(unsigned slot, unsigned first, unsigned count, int16_t (*get)(void *ctx, unsigned i), void *ctx);
+int  awg_arb_commit(unsigned slot);
 bool awg_arb_valid(unsigned slot);
 int  awg_arb_read(unsigned slot, int16_t samples[A2K_AWG_PTS]);
+int  awg_arb_crc(unsigned slot, uint32_t *crc);   /* shell `awg crc <n>` */
 
 #endif /* A2K_BOARD_AWG_H */

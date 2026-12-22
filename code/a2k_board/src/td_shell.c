@@ -35,7 +35,7 @@
 #define CTRL_AWG_STOP  BIT(3)
 
 static K_MUTEX_DEFINE(s_td_lock);   /* one capture / AWG sequence at a time: shell and Diag screen */
-static uint8_t s_buf[1024];
+static uint8_t s_buf[2 * AWG_CHUNK];   /* one 256 B page: capture read or AWG burst */
 static uint8_t s_awg_ctrl;    /* shadow of 0x1E20: bit0 dc_en, bit3 mute, bits5:4 pin 61 */
 
 static int wr8(uint16_t addr, uint8_t v)

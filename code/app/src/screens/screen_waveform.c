@@ -392,6 +392,14 @@ static void show_ch2(const struct scope_cfg *c, int i0, int i1, float first, flo
     trace_commit(t);
 }
 
+static int s_xy_vpos[2];   /* CH1, CH2 position codes of the X-Y points */
+
+static void xy_point(int i, int *px, int *py)
+{
+    *px = CLAMP(GRAT_W / 2 + (s_frame->s[i] - A2K_ZERO_CODE + s_xy_vpos[0]) * GRAT_H / CODES_FULL, 0, GRAT_W - 1);
+    *py = s_frame->mv_per_div2 ? code_to_y(s_frame->s2[i], s_xy_vpos[1]) : code_to_y(A2K_ZERO_CODE, 0);
+}
+
 /* X-Y: CH1 across, CH2 up, both on the vertical scale (square). */
 static void show_xy(const struct scope_cfg *c)
 {
@@ -399,14 +407,9 @@ static void show_xy(const struct scope_cfg *c)
         lv_obj_set_hidden(s_tr[0].obj, true);
         return;
     }
-    for (int i = 0; i < FPGA_CAPTURE_DEPTH; i++) {
-        int x = GRAT_W / 2 + (s_frame->s[i] - A2K_ZERO_CODE + scope_acq_vpos_view(c->ch[0].vpos)) * GRAT_H / CODES_FULL;
-
-        trace_xy_set(i, CLAMP(x, 0, GRAT_W - 1),
-                     s_frame->mv_per_div2 ? code_to_y(s_frame->s2[i], scope_acq_vpos_view(c->ch[1].vpos)) :
-                                            code_to_y(A2K_ZERO_CODE, 0));
-    }
-    s_tr[0].xy = true;
+    s_xy_vpos[0] = scope_acq_vpos_view(c->ch[0].vpos);
+    s_xy_vpos[1] = scope_acq_vpos_view(c->ch[1].vpos);
+    s_tr[0].xy_fn = xy_point;
     lv_obj_set_hidden(s_tr[0].obj, false);
     lv_obj_invalidate(s_tr[0].obj);
     if (s_tr[1].obj) {
@@ -456,7 +459,7 @@ void screen_waveform_render(void *ctx)
     }
     bool fresh = false;
 
-    if (scope_menus_take_recall(s_frame)) {
+    if (scope_menus_take_recall()) {
         s_recalled = true;
         fresh = true;
     } else if (!s_recalled && scope_acq_latest(s_frame, &s_seen)) {

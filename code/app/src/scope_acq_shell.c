@@ -1,5 +1,6 @@
 #include "scope_acq_priv.h"
 #include "scope_cfg.h"
+#include "scope_arena.h"
 
 #include <errno.h>
 #include <math.h>
@@ -83,8 +84,6 @@ static int cmd_adcab_cap(const struct shell *sh, size_t argc, char **argv)
 #define STEP_MAX 500
 static int cmd_adcab_step(const struct shell *sh, size_t argc, char **argv)
 {
-	static uint32_t s_t[STEP_MAX];
-	static int32_t s_m[STEP_MAX];
 	const unsigned int ch = CLAMP(strtoul(argv[1], NULL, 0), 0, 1);
 	const int p0 = strtol(argv[2], NULL, 0), p1 = strtol(argv[3], NULL, 0);
 	struct fpga_afe afe;
@@ -93,15 +92,25 @@ static int cmd_adcab_step(const struct shell *sh, size_t argc, char **argv)
 	const unsigned int gap = argc > 5 ? CLAMP(strtoul(argv[5], NULL, 0), 0, 100) : 0;
 	const bool was = scope_acq_running();
 	float a, b;
+	uint8_t *const mem = arena_take(NULL);   /* s_t then s_m: shared with cal and CAN mode */
+
+	if (!mem) {
+		shell_error(sh, "adcab step: busy (cal or CAN mode holds the buffer)");
+		return -EBUSY;
+	}
+	uint32_t *const s_t = (uint32_t *)mem;
+	int32_t *const s_m = (int32_t *)(mem + sizeof(uint32_t) * STEP_MAX);
 	int rc = scope_acq_cal_begin();
 
 	if (rc) {
+		arena_give();
 		shell_error(sh, "adcab step: acq not parked (%d)", rc);
 		return rc;
 	}
 	scope_acq_afe(ch, &afe);
 	if (!scope_acq_vpos_word(ch, p0, afe.mv_per_div, false, &w0) || !scope_acq_vpos_word(ch, p1, afe.mv_per_div, false, &w1)) {
 		scope_acq_cal_end();
+		arena_give();
 		shell_error(sh, "adcab step: no cal zero word for the channel and range");
 		return -ENOENT;
 	}
@@ -135,6 +144,7 @@ static int cmd_adcab_step(const struct shell *sh, size_t argc, char **argv)
 		}
 		shell_print(sh, "adcab step%s", ln);
 	}
+	arena_give();
 	shell_print(sh, "adcab step done ch %u pos %d -> %d (word %u -> %u) n %u", ch + 1, p0, p1, w0, w1, got);
 	return rc;
 }

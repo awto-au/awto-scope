@@ -15,6 +15,37 @@ static void feed_chunks(struct a2k_reduce *r, const uint8_t *b, size_t n, size_t
 	}
 }
 
+/* stride 2 equals feeding a de-interleaved copy, both parities, min/max */
+static void check_stride(const uint8_t *in)
+{
+	for (unsigned par = 0; par < 2; par++) {
+		uint8_t cp[300], o1[64], o2[64];
+		struct a2k_reduce r1, r2;
+
+		for (unsigned i = 0; i < 300; i++) {
+			cp[i] = in[2 * i + par];
+		}
+		a2k_reduce_init(&r1, o1, 64, 2);
+		a2k_reduce_init(&r2, o2, 64, 2);
+		for (size_t i = 0; i < 240; i += 30) {
+			a2k_reduce_feed_stride(&r1, &in[par + 2 * i], 30, 2);
+			a2k_reduce_feed(&r2, &cp[i], 30);
+		}
+		CHECK(memcmp(o1, o2, 64) == 0 && r1.o == r2.o, "stride feed parity %u", par);
+	}
+}
+
+static void check_short(const uint8_t *in)
+{
+	uint8_t out[4];
+	struct a2k_reduce r;
+
+	a2k_reduce_init(&r, out, 4, 2);
+	a2k_reduce_feed(&r, in, 5);
+	a2k_reduce_end(&r, 99);
+	CHECK(out[2] == 99 && out[3] == 99, "short input padded: %u %u", out[2], out[3]);
+}
+
 int main(void)
 {
 	uint8_t in[600], out[256], ref[256];
@@ -51,10 +82,8 @@ int main(void)
 			CHECK(out[2 * j] == mn && out[2 * j + 1] == mx, "k %u pair %u: %u %u want %u %u", k, j, out[2 * j], out[2 * j + 1], mn, mx);
 		}
 	}
-	a2k_reduce_init(&r, out, 4, 2);
-	a2k_reduce_feed(&r, in, 5);
-	a2k_reduce_end(&r, 99);
-	CHECK(out[2] == 99 && out[3] == 99, "short input padded: %u %u", out[2], out[3]);
+	check_short(in);
+	check_stride(in);
 	struct a2k_il_acc acc = { 0 };
 
 	a2k_il_acc_add(&acc, in, 4, 1);

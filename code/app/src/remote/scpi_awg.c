@@ -116,10 +116,23 @@ scpi_result_t scpi_awg_func_q(scpi_t *ctx)
 }
 
 /* SOURce:ARB<n>:DATA <#nLLL block of int16 LE>: 1..A2K_AWG_PTS points, held to the table length.
- * RAM only; :SAVE stores it. */
+ * RAM only. */
+struct arb_src {
+	const char *blk;
+	size_t n;   /* samples in blk */
+};
+
+static int16_t arb_get(void *c, unsigned i)
+{
+	const struct arb_src *b = c;
+	int16_t v;
+
+	memcpy(&v, b->blk + 2 * (i * b->n / A2K_AWG_PTS), sizeof(v));
+	return v;
+}
+
 scpi_result_t scpi_awg_arb_data(scpi_t *ctx)
 {
-	static int16_t s_arb[A2K_AWG_PTS];   /* SCPI thread only */
 	const char *blk;
 	size_t len;
 	int32_t slot;
@@ -138,10 +151,10 @@ scpi_result_t scpi_awg_arb_data(scpi_t *ctx)
 		SCPI_ErrorPush(ctx, SCPI_ERROR_DATA_OUT_OF_RANGE);
 		return SCPI_RES_ERR;
 	}
-	for (size_t i = 0; i < A2K_AWG_PTS; i++) {
-		memcpy(&s_arb[i], blk + 2 * (i * n / A2K_AWG_PTS), sizeof(int16_t));
-	}
-	return res(ctx, awg_arb_store(slot - 1, s_arb));
+	const struct arb_src b = { blk, n };
+	int rc = awg_arb_load(slot - 1, 0, A2K_AWG_PTS, arb_get, (void *)&b);
+
+	return res(ctx, rc ?: awg_arb_commit(slot - 1));
 }
 
 scpi_result_t scpi_awg_output(scpi_t *ctx)

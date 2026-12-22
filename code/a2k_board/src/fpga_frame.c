@@ -25,7 +25,9 @@ static int frame(uint8_t cmd, uint16_t addr, const uint8_t *wr, uint8_t *rd, siz
 	fpga_tx[0] = cmd;
 	fpga_tx[1] = addr >> 8;
 	fpga_tx[2] = addr & 0xFF;
-	if (wr) {
+	if (wr == &fpga_tx[HDR_LEN]) {
+		/* payload already built in place under fpga_lock (fpga_awg_table) */
+	} else if (wr) {
 		memcpy(&fpga_tx[HDR_LEN], wr, n);
 	} else {
 		memset(&fpga_tx[HDR_LEN], 0xFF, n);

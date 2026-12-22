@@ -5,23 +5,34 @@
 #include <zephyr/kernel.h>
 
 static unsigned int s_slot;          /* wave slot being edited */
-static const struct scope_frame *s_frame;
-static struct scope_frame s_recall;
+static struct scope_frame *s_frame;   /* the screen's frame; a recall loads straight into it, on the UI thread only */
 static bool s_recall_pending;
+static k_tid_t s_ui;                  /* the thread that renders: set by scope_menus_take_recall */
+static volatile bool s_wload_req;     /* a shell-thread recall waiting for the UI thread */
+static K_SEM_DEFINE(s_wload_done, 0, 1);
+/* The UI thread reaches take_recall once per supervisor loop. Expiry: the recall reports -ETIMEDOUT (the scope
+ * screen is not the active one). Basis: awto-2000#400. */
+#define WLOAD_WAIT_MS 100
 
-void scope_menus_set_frame(const struct scope_frame *f)
+void scope_menus_set_frame(struct scope_frame *f)
 {
 	s_frame = f;
 }
 
-bool scope_menus_take_recall(struct scope_frame *dst)
+static void wload_do(void);
+
+bool scope_menus_take_recall(void)
 {
-	if (!s_recall_pending) {
-		return false;
+	s_ui = k_current_get();
+	if (s_wload_req) {
+		s_wload_req = false;
+		wload_do();
+		k_sem_give(&s_wload_done);
 	}
-	*dst = s_recall;
+	bool p = s_recall_pending;
+
 	s_recall_pending = false;
-	return true;
+	return p;
 }
 
 /* ---- save / recall ---- */
@@ -69,14 +80,28 @@ void mn_a_wsave(void)
 		fb_set(mn_a_wsave, -ENODATA);
 	}
 }
-void mn_a_wload(void)
+static void wload_do(void)
 {
-	int rc = scope_store_load_wave(s_slot, &s_recall);
+	int rc = s_frame ? scope_store_load_wave(s_slot, s_frame) : -ENODATA;
 
 	fb_set(mn_a_wload, rc);
 	if (rc == 0) {
 		scope_acq_stop();
 		s_recall_pending = true;
+	}
+}
+
+void mn_a_wload(void)
+{
+	if (k_current_get() == s_ui) {
+		wload_do();
+		return;
+	}
+	k_sem_reset(&s_wload_done);
+	s_wload_req = true;   /* the frame is the UI thread's: it loads on its next render */
+	if (k_sem_take(&s_wload_done, K_MSEC(WLOAD_WAIT_MS)) != 0) {
+		s_wload_req = false;
+		fb_set(mn_a_wload, -ETIMEDOUT);
 	}
 }
 void mn_a_s1(void);

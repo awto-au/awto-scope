@@ -134,21 +134,42 @@ void scope_acq_cal_end(void)
 	k_mutex_unlock(&acq_hw);
 }
 
+struct cal_acc {
+	uint32_t sum[2];
+	uint32_t pos;       /* ring index of the next byte */
+	uint8_t lo, hi;
+	unsigned int par;
+	bool dual;
+};
+
+static void cal_chunk(uint8_t *t, size_t n, void *ctx)
+{
+	struct cal_acc *a = ctx;
+
+	for (size_t i = 0; i < n; i++) {   /* the chunk starts at ring index pos: t[i] has the parity of pos + i */
+		a->sum[(a->pos + i) & 1u] += t[i];
+		if (!a->dual || ((a->pos + i) & 1u) == a->par) {   /* dual: the other half carries the other channel */
+			a->lo = MIN(a->lo, t[i]);
+			a->hi = MAX(a->hi, t[i]);
+		}
+	}
+	a->pos += n;
+}
+
+/* Streams the ring in bursts through acq_chunk (the acq thread is parked under acq_hw). */
 int scope_acq_cal_capture(unsigned int ch, unsigned int n, float *mean_a, float *mean_b)
 {
-	static uint8_t buf[FPGA_CAPTURE_DEPTH * 4];
 	struct fpga_trigger t = { .edge = FPGA_EDGE_RISING, .level = A2K_ZERO_CODE, .hyst = SCOPE_ACQ_HYST,
 				  .post = CAL_POST, .force = true };
 	const uint16_t depth = fpga_ring_depth();
 	uint16_t wp;
-	uint32_t sum[2] = { 0, 0 };
 	bool clip = false;
 
 	if (ch > 1) {
 		return -EINVAL;
 	}
 	t.dual = s_cal_dual;
-	n = MIN(n, (unsigned int)sizeof(buf)) & ~1u;
+	n = MIN(n, (unsigned int)(FPGA_CAPTURE_DEPTH * 4)) & ~1u;
 	if (n == 0) {
 		return -EINVAL;
 	}
@@ -162,25 +183,18 @@ int scope_acq_cal_capture(unsigned int ch, unsigned int n, float *mean_a, float 
 	rc = rc ?: fpga_capture(&t, &wp);
 	const uint16_t first = (uint16_t)((wp + t.post + 2u + depth - n) % depth);   /* the ring's newest byte is at wp + post + 1 */
 
-	rc = rc ?: fpga_ring_read(first, buf, n);
+	struct cal_acc acc = { .pos = first, .lo = 255, .par = par, .dual = s_cal_dual };
+
+	rc = rc ?: fpga_ring_stream(first, n, acq_chunk, cal_chunk, &acc);   /* n and depth are even */
 	if (rc) {
 		return rc;
 	}
-	uint8_t lo = 255, hi = 0;
-
-	for (unsigned int i = 0; i < n; i++) {   /* n and depth are even: buf[i] has the parity of first + i */
-		sum[(first + i) & 1u] += buf[i];
-		if (!s_cal_dual || ((first + i) & 1u) == par) {   /* dual: the other half carries the other channel */
-			lo = MIN(lo, buf[i]);
-			hi = MAX(hi, buf[i]);
-		}
-	}
-	clip = lo == 0 || hi == 255;
+	clip = acc.lo == 0 || acc.hi == 255;
 	if (clip) {
-		LOG_WRN("scope_acq: cal capture clipped, bytes %u..%u", lo, hi);
+		LOG_WRN("scope_acq: cal capture clipped, bytes %u..%u", acc.lo, acc.hi);
 	}
-	*mean_a = (float)sum[0] / ((float)n / 2.0f);   /* even ring bytes: slice A, the reference of the interleave balance */
-	*mean_b = (float)sum[1] / ((float)n / 2.0f);
+	*mean_a = (float)acc.sum[0] / ((float)n / 2.0f);   /* even ring bytes: slice A, the reference of the interleave balance */
+	*mean_b = (float)acc.sum[1] / ((float)n / 2.0f);
 	if (s_cal_dual) {   /* the channel's own ADC half: both means are its bytes */
 		*mean_a = *mean_b = (par ? *mean_b : *mean_a);
 	}

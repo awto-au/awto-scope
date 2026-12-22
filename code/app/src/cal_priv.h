@@ -53,17 +53,15 @@
 #define CAL_NOM_WORD_N PERSIST_STEPS
 #define MILLI(x) ((int)lroundf((x) * 1000.0f))
 
-struct vrow {
+struct vrow {   /* kept until reboot for the results screen: one row per channel and range */
 	uint16_t mv;
+	int16_t worst_mv;       /* AWG level of the worst point (|level| <= LEVEL_MAX_MV) */
+	bool gain_checked, pass;
 	int32_t gain_ppm;       /* fitted slope - 1 */
 	int32_t off_mcode;      /* fitted reading at 0 V, milli-codes */
 	int32_t inl_mcode;      /* max |reading - fit|, milli-codes */
-	int32_t inl_ppm_span;   /* the same as ppm of the tested span */
-	int32_t worst_mv;       /* AWG level of the worst point */
 	int32_t span_mcode;     /* tested span, milli-codes */
-	int32_t lim_inl_mcode, lim_off_mcode, lim_gain_ppm, se_mcode;
-	int32_t ab_mcode;       /* max |ADC B trimmed - ADC A| over the points, milli-codes (#340) */
-	bool gain_checked, pass;
+	int32_t lim_inl_mcode, lim_off_mcode, se_mcode;
 };
 
 struct cal_vawg {

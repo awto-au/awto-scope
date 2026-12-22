@@ -13,8 +13,8 @@
 
 /* ---- bus health ---- */
 
-static bool s_dom[SNAP_N];
-static uint8_t s_snap[SNAP_N * 2];   /* time order: [2i] = B, [2i + 1] = A */
+#define s_dom  (cm_mem->dom)
+#define s_snap (cm_mem->snap)
 
 /* Arm the snapshot at 2^div bus clocks per sample; trigger on a dominant edge or at once; false on timeout. */
 __noinline static bool snap_take(unsigned int div, bool force)
@@ -181,24 +181,17 @@ static void health_edges(struct can_health *h, const bool *dom, unsigned int e, 
 	}
 }
 
-int can_health(struct can_health *h)
+/* cm_io held and the mode open: the snapshot lives in the arena only until close, which needs cm_io. */
+static int health_locked(struct can_health *h)
 {
-	bool *const dom = s_dom;
+	bool *const dom = cm_mem->dom;
 	struct acc hr = { 0 }, hd = { 0 }, lr = { 0 }, ld = { 0 }, vr = { 0 }, vd = { 0 }, cr = { 0 }, cd = { 0 };
 	const bool dif = cm_input == CAN_IN_DIFF, lline = cm_input == CAN_IN_CH2;
 	unsigned int e = 0;
 
-	memset(h, 0, sizeof(*h));
-	h->input = cm_input;
-	h->rise_ns = h->fall_ns = h->skew_ns = h->over_h_mv = h->under_l_mv = h->bit_ns = -1;
-	if (!cm_open) {
-		return h->rc = -ENODEV;
-	}
-	k_mutex_lock(&cm_io, K_FOREVER);
 	/* One snapshot: 128 samples before the first dominant edge, 384 after. */
 	const bool got = snap_take(0, false);
 
-	k_mutex_unlock(&cm_io);
 	if (!got) {
 		return h->rc = -ENODATA;
 	}
@@ -231,6 +224,19 @@ int can_health(struct can_health *h)
 	health_checks(h, dif, lline);
 	health_edges(h, dom, e, dif);
 	return 0;
+}
+
+int can_health(struct can_health *h)
+{
+	int rc;
+
+	memset(h, 0, sizeof(*h));
+	h->input = cm_input;
+	h->rise_ns = h->fall_ns = h->skew_ns = h->over_h_mv = h->under_l_mv = h->bit_ns = -1;
+	k_mutex_lock(&cm_io, K_FOREVER);
+	rc = cm_open ? health_locked(h) : (h->rc = -ENODEV);
+	k_mutex_unlock(&cm_io);
+	return rc;
 }
 
 /* ---- auto-find ---- */
@@ -328,14 +334,15 @@ int can_find(char *msg, size_t n)
 	static const uint8_t cand[][2] = { { CAN_IN_DIFF, 0 }, { CAN_IN_DIFF, 1 }, { CAN_IN_CH1, 0 }, { CAN_IN_CH1, 1 },
 					   { CAN_IN_CH2, 0 }, { CAN_IN_CH2, 1 } };
 
+	k_mutex_lock(&cm_io, K_FOREVER);
 	if (!cm_open) {
+		k_mutex_unlock(&cm_io);
 		snprintf(msg, n, "not open");
 		return -ENODEV;
 	}
 	const uint8_t sel = cm_rate_sel;
 
 	cm_rate_sel = 0;   /* stop the background rate scan while searching */
-	k_mutex_lock(&cm_io, K_FOREVER);
 	find_span(&s);
 	/* activity = a swing of at least 3 codes (about 120 mV at 1 V/div) */
 	const bool act_a = s.hi_a - s.lo_a >= 3, act_b = s.hi_b - s.lo_b >= 3;

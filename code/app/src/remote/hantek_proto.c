@@ -145,10 +145,17 @@ static void dmm_read(void)
 
 static uint16_t s_arb_n;   /* bytes of the slot being uploaded */
 
-/* Stock: samples are int16 big endian, packet byte 1 is the total length, data from byte 6. */
+static int16_t arb_get(void *ctx, unsigned i)
+{
+	const uint8_t *d = ctx;
+
+	return (int16_t)((d[2 * i] << 8) | d[2 * i + 1]);
+}
+
+/* Stock: samples are int16 big endian, packet byte 1 is the total length, data from byte 6. Written straight
+ * into the slot (invalid until the last packet commits it). */
 static void arb_upload(const struct ht_req *r)
 {
-	static int16_t s_arb[A2K_AWG_PTS];
 	const unsigned int slot = ht_d8(r, 0);
 	const size_t n = (r->nd > 1 && r->len > 6) ? MIN((size_t)r->len - 6, r->nd - 1) : 0;
 
@@ -156,12 +163,14 @@ static void arb_upload(const struct ht_req *r)
 		s_arb_n = 0;
 		return;
 	}
-	for (size_t i = 0; i + 1 < n && s_arb_n < ARB_BYTES; i += 2, s_arb_n += 2) {
-		s_arb[s_arb_n / 2] = (int16_t)((r->d[1 + i] << 8) | r->d[2 + i]);
+	const size_t pairs = MIN(n / 2, (ARB_BYTES - s_arb_n) / 2);
+
+	if (pairs && awg_arb_load(slot - 1, s_arb_n / 2, pairs, arb_get, (void *)&r->d[1]) == 0) {
+		s_arb_n += 2 * pairs;
 	}
 	if (s_arb_n >= ARB_BYTES) {
 		s_arb_n = 0;
-		if (awg_arb_store(slot - 1, s_arb) == 0 && slot == 1) {
+		if (awg_arb_commit(slot - 1) == 0 && slot == 1) {
 			awg_set_type(A2K_AWG_ARB1);
 		}
 	}

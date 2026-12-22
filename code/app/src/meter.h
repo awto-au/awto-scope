@@ -33,11 +33,12 @@ struct meter_stream {
  * Restarts on a V/div or timebase change, and after `frames` frames. */
 bool meter_stream_feed(struct meter_stream *st, const struct scope_frame *f, unsigned ch, unsigned frames);
 
-/* Blocking: `frames` fresh captures (1 if acquisition is stopped). 0, or -ENODATA / -ENODEV. */
-int meter_read(unsigned ch, unsigned frames, struct meter_reading *out);
+/* scratch: caller-owned frame buffer (a port's, no static copy here).
+ * Blocking: `frames` fresh captures (1 if acquisition is stopped). 0, or -ENODATA / -ENODEV. */
+int meter_read(unsigned ch, unsigned frames, struct meter_reading *out, struct scope_frame *scratch);
 
 /* Input at 0 V: store the residual DC as this channel and V/div's zero trim. Needs the
  * acquisition running. 0 or -errno. */
-int meter_zero(unsigned ch, unsigned frames);
+int meter_zero(unsigned ch, unsigned frames, struct scope_frame *scratch);
 
 #endif /* METER_H */

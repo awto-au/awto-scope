@@ -94,7 +94,8 @@ static int cmd_vtable(const struct shell *sh, size_t argc, char **argv)
 
 			shell_print(sh, "VR CH%u mv %u gain_ppm %d%s off_mcode %d inl_mcode %d inl_ppm_span %d span_mcode %d "
 				    "worst_mv %d lim_inl_mcode %d lim_off_mcode %d se_mcode %d %s", ch + 1, v->mv, v->gain_ppm,
-				    v->gain_checked ? "" : "(n/a)", v->off_mcode, v->inl_mcode, v->inl_ppm_span, v->span_mcode,
+				    v->gain_checked ? "" : "(n/a)", v->off_mcode, v->inl_mcode,
+				    v->span_mcode ? (int32_t)((int64_t)v->inl_mcode * 1000000 / v->span_mcode) : 0, v->span_mcode,
 				    v->worst_mv, v->lim_inl_mcode, v->lim_off_mcode, v->se_mcode,
 				    v->pass ? "PASS" : "FAIL");
 		}

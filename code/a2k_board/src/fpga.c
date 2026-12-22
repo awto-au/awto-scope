@@ -377,7 +377,7 @@ static uint16_t awg_code(int16_t smp, uint16_t amp, uint16_t off)
 
 int fpga_awg_table(int16_t (*sample)(void *ctx, unsigned int i), void *ctx, uint16_t amp, uint16_t off, bool force)
 {
-	static uint8_t page[256];   /* one page frame: the gateware address wraps inside a 256 B page */
+	uint8_t *const page = &fpga_tx[HDR_LEN];   /* built in place under fpga_lock; the gateware address wraps inside a 256 B page */
 	const uint8_t hold[4] = { 0 };
 
 	if (!fpga_has_awg_table()) {
@@ -390,13 +390,15 @@ int fpga_awg_table(int16_t (*sample)(void *ctx, unsigned int i), void *ctx, uint
 	int rc = fpga_write(FPGA_REG_AWG_FREQ, hold, sizeof(hold));
 
 	for (unsigned int p = 0; rc == 0 && p < FPGA_AWG_PTS / 128; p++) {
+		k_mutex_lock(&fpga_lock, K_FOREVER);
 		for (unsigned int i = 0; i < 128; i++) {
 			const uint16_t c = awg_code(sample(ctx, p * 128 + i), amp, off);
 
 			page[2 * i] = c;
 			page[2 * i + 1] = c >> 8;
 		}
-		rc = fpga_write(FPGA_REG_AWG_TAB + p * sizeof(page), page, sizeof(page));
+		rc = fpga_write(FPGA_REG_AWG_TAB + p * 256u, page, 256u);
+		k_mutex_unlock(&fpga_lock);
 	}
 	s_tab_ok = rc == 0;
 	s_tab_amp = amp;

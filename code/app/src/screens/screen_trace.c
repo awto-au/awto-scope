@@ -8,13 +8,6 @@
 static uint8_t s_nlo[TRACE_W], s_nhi[TRACE_W];   /* spans being built */
 static int s_px, s_py;
 static bool s_havep;
-static struct { uint16_t x, y; } s_xy[FPGA_CAPTURE_DEPTH];
-
-void trace_xy_set(int i, int x, int y)
-{
-    s_xy[i].x = (uint16_t)x;
-    s_xy[i].y = (uint16_t)y;
-}
 
 static void span_add(int x, int a, int b)
 {
@@ -73,8 +66,8 @@ void trace_commit(struct trace *t)
     }
     memcpy(t->lo, s_nlo, sizeof(t->lo));
     memcpy(t->hi, s_nhi, sizeof(t->hi));
-    if (t->xy) {
-        t->xy = false;
+    if (t->xy_fn) {
+        t->xy_fn = NULL;
         lv_obj_invalidate(t->obj);
     } else if (c1 >= 0) {
         lv_area_t a;
@@ -100,12 +93,16 @@ static void trace_draw(lv_event_t *e)
     lv_draw_line_dsc_init(&ld);
     ld.base.layer = layer;
     lv_obj_init_draw_line_dsc(t->obj, LV_PART_MAIN, &ld);
-    if (t->xy) {
+    if (t->xy_fn) {
+        int x, y;
+
+        t->xy_fn(0, &x, &y);
         for (int i = 0; i + 1 < FPGA_CAPTURE_DEPTH; i++) {
-            ld.p1.x = a.x1 + s_xy[i].x;
-            ld.p1.y = a.y1 + s_xy[i].y;
-            ld.p2.x = a.x1 + s_xy[i + 1].x;
-            ld.p2.y = a.y1 + s_xy[i + 1].y;
+            ld.p1.x = a.x1 + x;
+            ld.p1.y = a.y1 + y;
+            t->xy_fn(i + 1, &x, &y);
+            ld.p2.x = a.x1 + x;
+            ld.p2.y = a.y1 + y;
             lv_draw_line(layer, &ld);
         }
         return;

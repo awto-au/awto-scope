@@ -232,16 +232,13 @@ struct il_state acq_il[2][10];   /* slice B (odd ring bytes) follows slice A; th
 
 void acq_dual_chunk(uint8_t *t, size_t n, void *ctx)
 {
-	static uint8_t par[2][FPGA_MAX_BURST / 2];
 	struct dual_stream *d = ctx;
 
 	for (size_t i = 0; i + 1 < n; i += 2) {
-		par[0][i / 2] = t[i];
-		par[1][i / 2] = t[i + 1];
-		par[AW2_DUAL_CH1_PAR][i / 2] = a2k_adc_b_apply(&d->b1, par[AW2_DUAL_CH1_PAR][i / 2]);
+		t[i + AW2_DUAL_CH1_PAR] = a2k_adc_b_apply(&d->b1, t[i + AW2_DUAL_CH1_PAR]);
 	}
-	a2k_reduce_feed(&d->red[0], par[0], n / 2);
-	a2k_reduce_feed(&d->red[1], par[1], n / 2);
+	a2k_reduce_feed_stride(&d->red[0], t, n / 2, 2);
+	a2k_reduce_feed_stride(&d->red[1], t + 1, n / 2, 2);
 }
 
 int scope_acq_ring(scope_ring_fn fn, void *ctx)

@@ -13,7 +13,6 @@
 /* One SCPI session: parser state, error queue and output sink. One per transport. */
 struct scpi_port {
 	scpi_t ctx;
-	char in[SCPI_PORT_INPUT_LEN];
 	scpi_error_t errq[SCPI_PORT_ERRQ_LEN];
 	void (*out)(void *arg, const char *data, size_t len);
 	void *arg;
@@ -24,7 +23,11 @@ struct scpi_port {
 
 extern const scpi_command_t scpi_cmds[];
 
-void scpi_port_init(struct scpi_port *p, void (*out)(void *arg, const char *data, size_t len));
+/* in/in_len: the line buffer (USB takes SCPI_PORT_INPUT_LEN, the shell only its command line). */
+void scpi_port_init(struct scpi_port *p, void (*out)(void *arg, const char *data, size_t len), char *in,
+		    size_t in_len);
+/* The shell port's scratch frame, for shell commands (shell thread only). */
+struct scope_frame *scpi_shell_frame(void);
 /* Start the USB CDC ACM transport; the `scpi` shell command needs no start. */
 int scpi_usb_init(void);
 const struct usb_cdc_stats *scpi_usb_stats(void);

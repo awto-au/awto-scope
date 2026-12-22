@@ -6,6 +6,8 @@
 #include <stdint.h>
 #include <zephyr/kernel.h>
 #include <zephyr/sys/util.h>
+#include "a2k/dsp/can_parse.h"
+#include "scope_arena.h"
 
 #define RD       0x1F00u
 #define R_CMD    0x2000u
@@ -35,6 +37,17 @@
 #define BUS_HZ   62500000u
 #define FIND_WAIT_MS  700   /* find: wait per attempt for a good frame */
 #define SNAP_WAIT_MS  500   /* wait for a dominant edge to trigger a snapshot */
+
+/* Everything CAN mode keeps lives in the shared arena while the mode is open (scope_arena.h); NULL when closed. */
+#define CM_STACK 1536u   /* the worker's stack, at the start of the block */
+#define CM_RING_N 32u
+struct can_mem {
+	uint8_t stack[CM_STACK];
+	struct a2k_can_frame ring[CM_RING_N];
+	bool dom[SNAP_N];
+	uint8_t snap[SNAP_N * 2];   /* time order: [2i] = B, [2i + 1] = A */
+};
+extern struct can_mem *cm_mem;
 
 extern struct k_mutex cm_io;
 extern bool cm_open, cm_locked;

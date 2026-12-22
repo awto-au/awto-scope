@@ -87,6 +87,7 @@ static int verify_range(unsigned int ch, unsigned int step)
 	const float upc = cal_uv_per_code(step);
 	struct fit f = { 0 };
 	float tru[VER_POINTS], rd[VER_POINTS], m, tr, eq, a, b, inl = 0, se_max = 0, ab_max = 0;
+	int32_t lim_gain_ppm;
 	struct vrow *v = &cal_v[ch][step];
 	int worst = 0;
 
@@ -121,13 +122,11 @@ static int verify_range(unsigned int ch, unsigned int step)
 		}
 	}
 	v->mv = scope_vdiv_mv(step);
-	v->ab_mcode = MILLI(ab_max);
 	v->gain_ppm = (int32_t)lroundf((a - 1.0f) * 1e6f);
 	v->off_mcode = MILLI((rd[VER_POINTS / 2] - tru[VER_POINTS / 2]) / upc);   /* the point at the AWG's 0: what the cal trimmed */
 	v->inl_mcode = MILLI(inl / upc);
 	v->span_mcode = MILLI((tru[VER_POINTS - 1] - tru[0]) / upc);
-	v->inl_ppm_span = v->span_mcode ? (int32_t)((int64_t)v->inl_mcode * 1000000 / v->span_mcode) : 0;
-	v->worst_mv = (int32_t)(tru[worst] / 1000.0f);
+	v->worst_mv = (int16_t)(tru[worst] / 1000.0f);
 	v->gain_checked = v->mv >= NOISY_MV && v->span_mcode >= 2 * GAIN_MIN_CODES * 1000;
 	/* the AWG's own deviation at levels inside this range's span widens the limit; below 0.5 V the AWG's DMM-measured
 	 * deviation is DMM-digit limited, so one DAC LSB (2.5 V / 4096 x 1.1) stands in */
@@ -142,11 +141,11 @@ static int verify_range(unsigned int ch, unsigned int step)
 	v->lim_off_mcode = LIM_OFF_MCODE + MILLI(3.0f * se_max);
 	v->se_mcode = MILLI(se_max);
 	/* slope noise: the two ends of the span each carry se_max; 3 sigma of their difference over the span */
-	v->lim_gain_ppm = LIM_GAIN_PPM + (int32_t)(3.0e6f * 1.414f * se_max / MAX(fabsf(tru[VER_POINTS - 1] - tru[0]) / upc, 1.0f));
+	lim_gain_ppm = LIM_GAIN_PPM + (int32_t)(3.0e6f * 1.414f * se_max / MAX(fabsf(tru[VER_POINTS - 1] - tru[0]) / upc, 1.0f));
 	v->pass = v->inl_mcode <= v->lim_inl_mcode && labs(v->off_mcode) <= v->lim_off_mcode &&
-		  (!v->gain_checked || labs(v->gain_ppm) <= v->lim_gain_ppm);
+		  (!v->gain_checked || labs(v->gain_ppm) <= lim_gain_ppm);
 	LOG_INF("cal: verify CH%u %u mV: gain %d ppm off %d mcode inl %d mcode (limit %d) span %d mcode, A-B %d mcode: %s", ch + 1, v->mv,
-		v->gain_ppm, v->off_mcode, v->inl_mcode, v->lim_inl_mcode, v->span_mcode, v->ab_mcode, v->pass ? "PASS" : "FAIL");
+		v->gain_ppm, v->off_mcode, v->inl_mcode, v->lim_inl_mcode, v->span_mcode, MILLI(ab_max), v->pass ? "PASS" : "FAIL");
 	return 0;
 }
 

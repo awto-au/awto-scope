@@ -69,6 +69,8 @@ int mx2_sspi_enable_x(void)
 	return (busy & 0x80) ? -ETIMEDOUT : 0;
 }
 
+uint8_t mx2_sspi_page_buf[MX2_SSPI_PAGE_BUF_LEN];
+
 void mx2_sspi_disable(void)
 {
 	const uint8_t d[4] = { MX2_OP_DISABLE, 0, 0, 0 }, n[4] = { MX2_OP_NOOP, 0xFF, 0xFF, 0xFF };
@@ -119,7 +121,7 @@ void mx2_sspi_print_ids(const struct shell *sh, const struct mx2_ids *i)
 #define UFM_PAGES   511
 #define CHUNK       32        /* pages per read command (+1 duplicate page, TN p75) */
 
-static uint8_t s_buf[4 + (CHUNK + 1) * PAGE];
+#define s_buf mx2_sspi_page_buf
 
 static int xfer(const uint8_t cmd[4], uint8_t *rd, size_t n)
 {

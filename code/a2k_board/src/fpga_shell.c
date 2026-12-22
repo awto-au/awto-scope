@@ -48,6 +48,9 @@ static int cmd_ident(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+/* One scratch for every command: the UART shell runs them on one thread. */
+static uint8_t s_scratch[FPGA_MAX_BURST];
+
 static void hexdump(const struct shell *sh, uint16_t addr, const uint8_t *buf, size_t n)
 {
 	for (size_t i = 0; i < n; i += 16) {
@@ -64,7 +67,7 @@ static void hexdump(const struct shell *sh, uint16_t addr, const uint8_t *buf, s
 static int cmd_read(const struct shell *sh, size_t argc, char **argv)
 {
 	uint32_t addr, n = 1;
-	static uint8_t buf[FPGA_MAX_BURST];
+	uint8_t *buf = s_scratch;
 
 	/* address is hex with or without 0x ("fpga read 1f10"); count is decimal or 0x */
 	if (!a2k_parse_hex(argv[1], 0xFFFF, &addr) ||
@@ -110,11 +113,11 @@ static int cmd_write(const struct shell *sh, size_t argc, char **argv)
 /* Digital capture: the last FPGA_CAPTURE_DEPTH / 2 words (up to the newest), with the time of each run's first sample from the trigger sample. */
 static int dig_print(const struct shell *sh, const struct fpga_trigger *trig, uint16_t wp)
 {
-	static uint8_t ring[FPGA_CAPTURE_DEPTH];
+	uint8_t *ring = s_scratch;
 	const uint16_t depth = fpga_ring_depth();
 	const uint16_t oldest = (uint16_t)((wp + trig->post + 2) % depth);
 	const unsigned int tw = (unsigned int)(depth - trig->post - 2) / 2 - (depth - FPGA_CAPTURE_DEPTH) / 2;   /* trigger word in the printed window */
-	int rc = fpga_ring_read((uint16_t)((oldest + depth - FPGA_CAPTURE_DEPTH) % depth), ring, sizeof(ring));
+	int rc = fpga_ring_read((uint16_t)((oldest + depth - FPGA_CAPTURE_DEPTH) % depth), ring, FPGA_CAPTURE_DEPTH);
 
 	if (rc) {
 		shell_error(sh, "fpga capture: ring read rc=%d", rc);
@@ -161,7 +164,7 @@ static int cmd_capture(const struct shell *sh, size_t argc, char **argv)
 {
 	struct fpga_trigger trig = { .edge = FPGA_EDGE_RISING, .level = 128, .hyst = 8 };
 	uint32_t n = 16, level = 128, decim = 0;
-	static uint8_t win[FPGA_CAPTURE_DEPTH];
+	uint8_t *win = s_scratch;
 	uint16_t wp = 0;
 
 	if ((argc > 1 && !a2k_parse_hex(argv[1], 0xFF, &level)) ||
@@ -209,7 +212,7 @@ static int cmd_capture(const struct shell *sh, size_t argc, char **argv)
  * the dual bit set on image >= 8); per ring parity (even = slice a) min / mean / max of the newest 256 bytes. */
 static int cmd_par(const struct shell *sh, size_t argc, char **argv)
 {
-	static uint8_t buf[FPGA_MAX_BURST];
+	uint8_t *buf = s_scratch;
 	struct fpga_trigger t = { .edge = FPGA_EDGE_RISING, .level = 128, .hyst = 8, .post = 16, .force = true };
 	uint32_t decim = 0;
 	uint16_t wp;
@@ -228,18 +231,18 @@ static int cmd_par(const struct shell *sh, size_t argc, char **argv)
 	rc = rc ?: fpga_capture(&t, &wp);
 	const uint16_t depth = fpga_ring_depth();
 
-	rc = rc ?: fpga_ring_read((uint16_t)((wp + t.post + 2u + depth - sizeof(buf)) % depth), buf, sizeof(buf));
+	rc = rc ?: fpga_ring_read((uint16_t)((wp + t.post + 2u + depth - FPGA_MAX_BURST) % depth), buf, FPGA_MAX_BURST);
 	if (rc) {
 		shell_error(sh, "fpga par: rc=%d", rc);
 		return rc;
 	}
-	const uint16_t first = (uint16_t)((wp + t.post + 2u + depth - sizeof(buf)) % depth);
+	const uint16_t first = (uint16_t)((wp + t.post + 2u + depth - FPGA_MAX_BURST) % depth);
 
 	for (unsigned int p = 0; p < 2; p++) {
 		uint32_t sum = 0, n = 0;
 		uint8_t lo = 255, hi = 0;
 
-		for (size_t i = 0; i < sizeof(buf); i++) {
+		for (size_t i = 0; i < FPGA_MAX_BURST; i++) {
 			if (((first + i) & 1u) == p) {
 				sum += buf[i];
 				n++;
@@ -265,7 +268,7 @@ static void ring_sum_fn(uint8_t *c, size_t n, void *ctx)
 /* fpga ring [reps]: read the whole ring in page-bounded bursts (frozen or not), print the time per pass */
 static int cmd_ring(const struct shell *sh, size_t argc, char **argv)
 {
-	static uint8_t page[FPGA_MAX_BURST];
+	uint8_t *page = s_scratch;
 	uint32_t reps = 10, sum = 0;
 	const uint16_t depth = fpga_ring_depth();
 

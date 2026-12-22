@@ -46,7 +46,7 @@ LOG_MODULE_REGISTER(a2k_xo2cfg, LOG_LEVEL_INF);
 
 static uint32_t s_max_us;   /* slowest page-program busy time since the last erase */
 static bool s_open;   /* erased by this session; `wr` and `done` refuse otherwise */
-static uint8_t s_rd[(RD_CHUNK + 1) * PAGE];
+#define s_rd mx2_sspi_page_buf   /* under ufm_lock */
 
 static int frame(uint8_t op, const uint8_t arg[3], const uint8_t *wr, size_t nw)
 {

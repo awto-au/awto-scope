@@ -19,16 +19,20 @@
 #include "can_priv.h"
 
 #define POLL_MS  2          /* Poll faster than the record FIFO fills at the shortest frame and top bit rate (docs/hantek/code-facts-app-lib.md) */
-#define RING_N   32
+#define RING_N   CM_RING_N
 #define RATE_DWELL_MS 250   /* auto-rate: time per rate before trying the next; bus traffic period is unknown */
 #define TS_SYNC_MS    1000  /* 24-bit us timestamp wraps every 16.7 s: sample it at least this often */
 #define MV_CENTRE     2500  /* recessive level: ISO 11898-2 nominal, used as the display centre */
 
 K_MUTEX_DEFINE(cm_io);
 static K_MUTEX_DEFINE(s_rlock);
-static K_THREAD_STACK_DEFINE(s_stack, 1536);
 static struct k_thread s_thread;
-static bool s_thread_up;
+static volatile bool s_quit;   /* the worker leaves its loop (can_close) */
+/* Worker exit after close: it wakes within POLL_MS (+ one tick) and has nothing else to finish; x1.25 + tick. */
+#define EXIT_WAIT_MS 5
+
+struct can_mem *cm_mem;   /* the arena block while open */
+BUILD_ASSERT(sizeof(struct can_mem) <= ARENA_SIZE, "CAN mode memory exceeds the shared arena");
 
 bool cm_open, cm_locked;
 static bool s_hold, s_was_running;
@@ -39,7 +43,6 @@ static int s_vpos[2];
 static float s_mv_code[2];
 static uint16_t s_gain[2];
 
-static struct a2k_can_frame s_ring[RING_N];
 uint32_t cm_ok;
 static uint32_t s_total, s_stream, s_ts_hi, s_ts_last, s_err, s_fdrop, s_lost;
 static int64_t s_rate_ms, s_good_ms, s_ts_ms;
@@ -157,7 +160,7 @@ __noinline static void push(const uint8_t *rec)
 		s_good_ms = k_uptime_get();
 	}
 	k_mutex_lock(&s_rlock, K_FOREVER);
-	s_ring[(s_total + 1) % RING_N] = f;
+	cm_mem->ring[(s_total + 1) % RING_N] = f;
 	s_total++;
 	k_mutex_unlock(&s_rlock);
 }
@@ -207,7 +210,7 @@ __noinline void cm_poll_once(void)
 static void worker(void *a, void *b, void *c)
 {
 	ARG_UNUSED(a); ARG_UNUSED(b); ARG_UNUSED(c);
-	for (;;) {
+	while (!s_quit) {
 		k_msleep(POLL_MS);
 		if (cm_open && k_mutex_lock(&cm_io, K_NO_WAIT) == 0) {
 			cm_poll_once();
@@ -218,28 +221,32 @@ static void worker(void *a, void *b, void *c)
 
 bool can_frame_at(unsigned int idx, struct a2k_can_frame *f)
 {
-	if (idx >= MIN(s_total, RING_N)) {
-		return false;
-	}
+	bool ok = false;
+
 	k_mutex_lock(&s_rlock, K_FOREVER);
-	*f = s_ring[(s_total - idx) % RING_N];
+	if (cm_mem && idx < MIN(s_total, RING_N)) {
+		*f = cm_mem->ring[(s_total - idx) % RING_N];
+		ok = true;
+	}
 	k_mutex_unlock(&s_rlock);
-	return true;
+	return ok;
 }
 
 bool can_frame_next(struct a2k_can_frame *f)
 {
-	if (s_total - s_stream > RING_N) {
+	bool ok = false;
+
+	k_mutex_lock(&s_rlock, K_FOREVER);
+	if (cm_mem && s_total - s_stream > RING_N) {
 		s_lost += s_total - s_stream - RING_N;
 		s_stream = s_total - RING_N;
 	}
-	if (s_stream == s_total) {
-		return false;
+	if (cm_mem && s_stream != s_total) {
+		*f = cm_mem->ring[(++s_stream) % RING_N];
+		ok = true;
 	}
-	k_mutex_lock(&s_rlock, K_FOREVER);
-	*f = s_ring[(++s_stream) % RING_N];
 	k_mutex_unlock(&s_rlock);
-	return true;
+	return ok;
 }
 
 size_t can_frame_line(char *buf, size_t n, const struct a2k_can_frame *f)
@@ -316,13 +323,14 @@ int can_open(void)
 	if (cm_open) {
 		return 0;
 	}
-	if (!s_thread_up) {
-		k_thread_create(&s_thread, s_stack, K_THREAD_STACK_SIZEOF(s_stack), worker, NULL, NULL, NULL, K_PRIO_PREEMPT(10), 0, K_NO_WAIT);
-		k_thread_name_set(&s_thread, "can");
-		s_thread_up = true;
+	struct can_mem *const mem = arena_take(&s_thread);   /* shared with cal and adcab step */
+
+	if (!mem) {
+		return -EBUSY;
 	}
 	s_was_running = scope_acq_running();
 	if (scope_acq_cal_begin()) {
+		arena_give();
 		return -EBUSY;
 	}
 	s_hold = true;
@@ -345,6 +353,14 @@ int can_open(void)
 		rc = cm_apply_cfg();
 		}
 	cm_open = rc == 0;
+	if (rc == 0) {
+		s_quit = false;
+		k_mutex_lock(&s_rlock, K_FOREVER);
+		cm_mem = mem;
+		k_mutex_unlock(&s_rlock);
+		k_thread_create(&s_thread, (k_thread_stack_t *)mem->stack, CM_STACK, worker, NULL, NULL, NULL, K_PRIO_PREEMPT(10), 0, K_NO_WAIT);
+		k_thread_name_set(&s_thread, "can");
+	}
 	k_mutex_unlock(&cm_io);
 	if (rc) {
 		if (fpga_can_active()) {
@@ -353,6 +369,7 @@ int can_open(void)
 		scope_cfg_touch();
 		scope_acq_cal_end();
 		s_hold = false;
+		arena_give();
 	}
 	return rc;
 #else
@@ -373,6 +390,11 @@ void can_close(void)
 		scope_cfg_touch();
 	}
 	k_mutex_unlock(&cm_io);
+	s_quit = true;
+	k_mutex_lock(&s_rlock, K_FOREVER);
+	cm_mem = NULL;   /* the ring and snapshot go with the block */
+	k_mutex_unlock(&s_rlock);
+	(void)arena_end(K_MSEC(EXIT_WAIT_MS));   /* worker exits; if not, the next take joins it again */
 	scope_acq_cal_end();
 	if (s_was_running) {
 		scope_acq_start();

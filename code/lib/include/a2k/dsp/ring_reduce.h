@@ -19,6 +19,8 @@ void a2k_reduce_init(struct a2k_reduce *r, uint8_t *out, size_t ncols, unsigned 
 /* Each group of k bytes becomes their mean in one output byte (unbiased: DC and RMS readings, no envelope). */
 void a2k_reduce_init_mean(struct a2k_reduce *r, uint8_t *out, size_t ncols, unsigned k);
 void a2k_reduce_feed(struct a2k_reduce *r, const uint8_t *b, size_t n);
+/* n bytes taken from b at b[0], b[stride], ...: one parity of an interleaved ring, without a copy. */
+void a2k_reduce_feed_stride(struct a2k_reduce *r, const uint8_t *b, size_t n, size_t stride);
 /* Output bytes not reached (short input) are set to fill. */
 void a2k_reduce_end(struct a2k_reduce *r, uint8_t fill);
 

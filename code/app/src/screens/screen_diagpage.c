@@ -18,7 +18,7 @@
 
 #define REFRESH_MS 250   /* registers change at human speed */
 #define LINE_H     12    /* aw_s12 row pitch: its line_height packed by negative line_space */
-#define COLS       DIAG_LOG_COLS
+#define COLS       40   /* max chars per diag row; aw_s12 rows are narrower */
 #define LCD_H      240   /* 2D82 panel: 320x240 */
 #define LINES      (LCD_H / LINE_H)
 #define BLK_LINES  4

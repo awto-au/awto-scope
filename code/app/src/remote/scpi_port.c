@@ -43,11 +43,12 @@ static scpi_interface_t s_iface = {
 	.write = port_write,
 };
 
-void scpi_port_init(struct scpi_port *p, void (*out)(void *arg, const char *data, size_t len))
+void scpi_port_init(struct scpi_port *p, void (*out)(void *arg, const char *data, size_t len), char *in,
+		    size_t in_len)
 {
 	SCPI_Init(&p->ctx, scpi_cmds, &s_iface, scpi_units_def, IDN_MAKER, unit_id_model(),
 		  unit_id_serial(),
-		  IDN_VERSION, p->in, sizeof(p->in), p->errq, ARRAY_SIZE(p->errq));
+		  IDN_VERSION, in, in_len, p->errq, ARRAY_SIZE(p->errq));
 	p->ctx.user_context = p;
 	p->out = out;
 }
@@ -67,6 +68,7 @@ void scpi_port_init(struct scpi_port *p, void (*out)(void *arg, const char *data
 
 static const struct device *const s_cdc = DEVICE_DT_GET(DT_NODELABEL(cdc_acm_uart0));
 static struct scpi_port s_usb;
+static char s_usb_in[SCPI_PORT_INPUT_LEN];
 static struct usb_cdc_stats s_st;
 RING_BUF_DECLARE(s_rx, RX_RING_SIZE);
 RING_BUF_DECLARE(s_scpi_tx, TX_RING_SIZE);
@@ -215,7 +217,7 @@ int scpi_usb_init(void)
 		LOG_ERR("scpi: usbd enable failed (%d)", rc);
 		return rc;
 	}
-	scpi_port_init(&s_usb, usb_out);
+	scpi_port_init(&s_usb, usb_out, s_usb_in, sizeof(s_usb_in));
 	k_thread_create(&s_usb_thread, s_usb_stack, K_THREAD_STACK_SIZEOF(s_usb_stack), usb_thread,
 			NULL, NULL, NULL, USB_PRIORITY, 0, K_NO_WAIT);
 	k_thread_name_set(&s_usb_thread, "scpi_usb");
@@ -228,6 +230,12 @@ int scpi_usb_init(void)
 /* ── shell: `scpi <command line>` (UART, and Renode, which has no USB) ── */
 
 static struct scpi_port s_sh;
+static char s_sh_in[CONFIG_SHELL_CMD_BUFF_SIZE];   /* the longest line the shell hands over */
+
+struct scope_frame *scpi_shell_frame(void)
+{
+	return &s_sh.frame;
+}
 
 /* Binary block bytes would garble the terminal: print them as \xNN. */
 static void sh_out(void *arg, const char *data, size_t len)
@@ -250,7 +258,7 @@ static int cmd_scpi(const struct shell *sh, size_t argc, char **argv)
 	static bool ready;
 
 	if (!ready) {
-		scpi_port_init(&s_sh, sh_out);
+		scpi_port_init(&s_sh, sh_out, s_sh_in, sizeof(s_sh_in));
 		ready = true;
 	}
 	if (argc < 2) {

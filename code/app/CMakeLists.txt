@@ -34,6 +34,7 @@ target_sources(app PRIVATE
     src/scope_acq_roll.c
     src/scope_acq_shell.c
     src/meter.c
+    src/scope_arena.c
     src/cal_run.c
     src/cal_stage.c
     src/cal_verify.c

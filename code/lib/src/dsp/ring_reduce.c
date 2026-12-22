@@ -13,13 +13,20 @@ void a2k_reduce_init_mean(struct a2k_reduce *r, uint8_t *out, size_t ncols, unsi
 
 void a2k_reduce_feed(struct a2k_reduce *r, const uint8_t *b, size_t n)
 {
+	a2k_reduce_feed_stride(r, b, n, 1);
+}
+
+void a2k_reduce_feed_stride(struct a2k_reduce *r, const uint8_t *b, size_t n, size_t stride)
+{
 	for (size_t i = 0; i < n && r->o < r->ncols; i++) {
+		const uint8_t v = b[i * stride];
+
 		if (r->k == 1) {
-			r->out[r->o++] = b[i];
+			r->out[r->o++] = v;
 			continue;
 		}
 		if (r->mean) {
-			r->sum += b[i];
+			r->sum += v;
 			if (++r->cnt == r->k) {
 				r->out[r->o++] = (uint8_t)((r->sum + r->k / 2) / r->k);
 				r->sum = r->cnt = 0;
@@ -27,11 +34,11 @@ void a2k_reduce_feed(struct a2k_reduce *r, const uint8_t *b, size_t n)
 			continue;
 		}
 		if (r->cnt == 0) {
-			r->mn = r->mx = b[i];
-		} else if (b[i] < r->mn) {
-			r->mn = b[i];
-		} else if (b[i] > r->mx) {
-			r->mx = b[i];
+			r->mn = r->mx = v;
+		} else if (v < r->mn) {
+			r->mn = v;
+		} else if (v > r->mx) {
+			r->mx = v;
 		}
 		if (++r->cnt == 2 * r->k) {
 			r->cnt = 0;

@@ -37,7 +37,6 @@ static int64_t s_next;
 #define ROW_FONT (&aw_s12)
 #define VAL_X    64
 #define ROW_H    13
-#define LOG_LINE_H 13
 #else
 #define ROW_FONT (&aw_b16)
 #define VAL_X    96
@@ -65,13 +64,9 @@ static const struct {
 #define N_TAGS  (N_PINS + N_FBITS + 1)   /* + status byte */
 #define PER_ROW 6
 #define TAG_H   14
-static lv_obj_t *s_tag[N_TAGS], *s_log;
+static lv_obj_t *s_tag[N_TAGS];
 static lv_style_t st_tag, st_on, st_off, st_unk;
 static char s_fpga_tag[12];
-#define S_TEXT_LEN (DIAG_LOG_LINES * (DIAG_LOG_COLS + 1) + 1)
-static char *s_text;   /* heap-allocated while the screen is open */
-static uint32_t s_seq;
-static int s_log_lines;   /* lines that fit under the summary */
 
 static void styles_init(void)
 {
@@ -123,20 +118,6 @@ static int diag_build(lv_obj_t *scr)
 	return ((N_TAGS + PER_ROW - 1) / PER_ROW) * (TAG_H + 1) + 2;
 }
 
-static void diag_log_build(lv_obj_t *scr, int y)
-{
-	s_log = lv_label_create(scr);
-	lv_obj_set_style_text_font(s_log, &aw_s12, LV_PART_MAIN);
-	lv_obj_set_style_text_line_space(s_log, LOG_LINE_H - lv_font_get_line_height(&aw_s12), LV_PART_MAIN);
-	lv_obj_set_style_text_color(s_log, lv_color_white(), LV_PART_MAIN);
-	lv_obj_set_pos(s_log, 0, y);
-	lv_obj_set_size(s_log, LV_HOR_RES, LV_VER_RES - y);
-	lv_label_set_long_mode(s_log, LV_LABEL_LONG_CLIP);
-	lv_label_set_text_static(s_log, "");
-	s_log_lines = (LV_VER_RES - y) / LOG_LINE_H;
-	s_seq = 0;
-}
-
 static void diag_refresh(void)
 {
 	for (int i = 0; i < N_PINS; i++) {
@@ -150,22 +131,6 @@ static void diag_refresh(void)
 	snprintf(s_fpga_tag, sizeof(s_fpga_tag), st < 0 ? "ST --" : "ST %02x", st);
 	lv_label_set_text_static(s_tag[N_TAGS - 1], s_fpga_tag);
 	tag_set(N_TAGS - 1, st < 0 ? -1 : 0);
-
-	/* newest lines at the bottom: the label clips, so show only the tail that fits */
-	uint32_t seq = diag_log_copy(s_text, S_TEXT_LEN);
-
-	if (seq != s_seq) {
-		const char *tail = s_text + strlen(s_text);
-		int n = 0;
-
-		while (tail > s_text && n < s_log_lines) {
-			if (*--tail == '\n' && ++n == s_log_lines) {
-				tail++;
-			}
-		}
-		s_seq = seq;
-		lv_label_set_text_static(s_log, tail);
-	}
 }
 #endif /* CONFIG_AW2_KEY_TEST */
 
@@ -257,9 +222,6 @@ static void home_enter(void *ctx)
 
 	ARG_UNUSED(ctx);
 	s_val = lv_malloc_zeroed(N_ROWS * VAL_LEN);
-#if defined(CONFIG_AW2_KEY_TEST)
-	s_text = lv_malloc_zeroed(S_TEXT_LEN);
-#endif
 	s_scr = lv_obj_create(NULL);
 	lv_obj_set_style_bg_color(s_scr, lv_color_black(), LV_PART_MAIN);
 #if defined(CONFIG_AW2_KEY_TEST)
@@ -285,9 +247,6 @@ static void home_enter(void *ctx)
 		}
 		y += ROW_H;
 	}
-#if defined(CONFIG_AW2_KEY_TEST)
-	diag_log_build(s_scr, y + 2);
-#endif
 	s_next = 0;
 	lv_screen_load(s_scr);
 }
@@ -300,10 +259,6 @@ static void home_exit(void *ctx)
 		s_scr = NULL;
 		lv_free(s_val);
 		s_val = NULL;
-#if defined(CONFIG_AW2_KEY_TEST)
-		lv_free(s_text);
-		s_text = NULL;
-#endif
 	}
 }
 

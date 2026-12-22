@@ -1,4 +1,5 @@
 #include "meter.h"
+#include "remote/scpi_port.h"
 
 #include <errno.h>
 #include <string.h>
@@ -12,8 +13,7 @@
 #include "a2k_board/persist.h"
 #endif
 
-static K_MUTEX_DEFINE(s_lock);     /* guards s_f: SCPI and shell threads share it */
-static struct scope_frame s_f;
+static K_MUTEX_DEFINE(s_lock);     /* one read at a time: SCPI and shell share the acquisition mean mode */
 
 #define UV_PER_MV_DIV (1000u / A2K_CODES_PER_DIV)   /* uV per code = mV/div * 40 */
 
@@ -83,7 +83,7 @@ bool meter_stream_feed(struct meter_stream *st, const struct scope_frame *f, uns
 	return true;
 }
 
-int meter_read(unsigned ch, unsigned frames, struct meter_reading *out)
+int meter_read(unsigned ch, unsigned frames, struct meter_reading *out, struct scope_frame *f)
 {
 	struct meter_stream st = { 0 };
 	int rc = 0;
@@ -95,15 +95,15 @@ int meter_read(unsigned ch, unsigned frames, struct meter_reading *out)
 	scope_acq_set_mean_mode(true);   /* (min, max) frames bias the mean with the noise skew (#341) */
 	for (unsigned i = 0; i < frames; i++) {
 		/* first frame begins after the call; the rest are consecutive (a fresh one each would take two captures) */
-		if (i == 0 ? !scope_acq_fresh(&s_f) : !scope_acq_next(&s_f, &seen)) {
+		if (i == 0 ? !scope_acq_fresh(f) : !scope_acq_next(f, &seen)) {
 			rc = -ENODATA;
 			break;
 		}
-		seen = s_f.seq;
-		if (st.acc.frames && (s_f.seq == st.seq || st.mv != (ch ? s_f.mv_per_div2 : s_f.mv_per_div))) {
+		seen = f->seq;
+		if (st.acc.frames && (f->seq == st.seq || st.mv != (ch ? f->mv_per_div2 : f->mv_per_div))) {
 			break;     /* stopped (same frame again), or the range changed mid-read */
 		}
-		if (!meter_stream_feed(&st, &s_f, ch, frames)) {
+		if (!meter_stream_feed(&st, f, ch, frames)) {
 			rc = -ENODEV;
 			break;
 		}
@@ -118,10 +118,10 @@ int meter_read(unsigned ch, unsigned frames, struct meter_reading *out)
 	return rc ? rc : (st.last.valid ? 0 : -ENODATA);
 }
 
-int meter_zero(unsigned ch, unsigned frames)
+int meter_zero(unsigned ch, unsigned frames, struct scope_frame *scratch)
 {
 #if !defined(CONFIG_AW2_UFM)
-	ARG_UNUSED(ch); ARG_UNUSED(frames);
+	ARG_UNUSED(ch); ARG_UNUSED(frames); ARG_UNUSED(scratch);
 	return -ENOTSUP;
 #else
 	struct meter_reading r;
@@ -131,7 +131,7 @@ int meter_zero(unsigned ch, unsigned frames)
 	if (ch > 1 || !scope_acq_running()) {
 		return -EINVAL;
 	}
-	rc = meter_read(ch, frames, &r);
+	rc = meter_read(ch, frames, &r, scratch);
 	if (rc) {
 		return rc;
 	}
@@ -169,7 +169,7 @@ static int cmd_meter(const struct shell *sh, size_t argc, char **argv)
 	unsigned ch = (argc > i && !strcmp(argv[i], "2")) ? 1 : 0;
 	unsigned frames = argc > i + 1 ? (unsigned)strtoul(argv[i + 1], NULL, 0) : METER_FRAMES_DEFAULT;
 	struct meter_reading r;
-	int rc = zero ? meter_zero(ch, frames) : meter_read(ch, frames, &r);
+	int rc = zero ? meter_zero(ch, frames, scpi_shell_frame()) : meter_read(ch, frames, &r, scpi_shell_frame());
 
 	if (rc) {
 		shell_error(sh, "meter: %d (needs the scope running and a capture)", rc);
