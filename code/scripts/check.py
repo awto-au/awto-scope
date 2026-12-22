@@ -122,7 +122,7 @@ def stage_size(F: Findings):
             "-DEXTRA_CONF_FILE=hw.conf;lcd_dma.conf", f"-DDTC_OVERLAY_FILE={app / 'boards' / 'hantek_2d82_hw.overlay'}",
             *signing_args()]
     rc, lines = run(argv, "west build size (sysbuild)", LIMIT_S["size"], cwd=str(ZEPHYR_WS), env=env)
-    region = next((int(m.group(2)) for ln in lines if (m := re.match(r"^\s*FLASH:\s+(\d+) B\s+(\d+) B\s", ln))), None)
+    region = next((int(m.group(2)) for ln in lines if (m := re.match(r"^\s*FLASH:\s+(\d+) K?B\s+(\d+) B\s", ln))), None)
     signed = bd / "app" / "zephyr" / "zephyr.signed.bin"
     dts = bd / "app" / "zephyr" / "zephyr.dts"
     slot = None

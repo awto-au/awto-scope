@@ -23,6 +23,8 @@ static const char * const PHYS_ROW_PINS[KP_ROWS] = { "PD13", "PD12", "PC3", "PB1
 static lv_obj_t *s_scr;
 static lv_obj_t *s_cells[KP_KEYS];   /* one per key, 1-based index = cell[key-1] */
 static lv_obj_t *s_info;             /* bottom status line */
+static lv_timer_t *s_flash[KP_KEYS]; /* pending yellow->green timers, one per cell */
+static lv_timer_t *s_done;           /* pending "all keys seen" timer */
 static uint32_t s_seen;              /* bit (key-1) set once pressed */
 #define KT_ALL (KP_KEYS - 1)          /* key 17 is the power button: never fires */
 #define KT_DONE_MS 1000               /* show the full grid, then go home */
@@ -194,6 +196,17 @@ void screen_boot_enter(void *ctx)
 void screen_boot_exit(void *ctx)
 {
     ARG_UNUSED(ctx);
+    /* pending timers point at the cells about to be deleted (awto-2000#415) */
+    for (int i = 0; i < KP_KEYS; i++) {
+        if (s_flash[i]) {
+            lv_timer_delete(s_flash[i]);
+            s_flash[i] = NULL;
+        }
+    }
+    if (s_done) {
+        lv_timer_delete(s_done);
+        s_done = NULL;
+    }
     if (s_scr) {
         lv_obj_delete(s_scr);
         s_scr = NULL;
@@ -206,6 +219,11 @@ void screen_boot_exit(void *ctx)
 static void cell_reset_cb(lv_timer_t *t)
 {
     lv_obj_t *cell = (lv_obj_t *)lv_timer_get_user_data(t);
+    for (int i = 0; i < KP_KEYS; i++) {
+        if (s_cells[i] == cell) {
+            s_flash[i] = NULL;
+        }
+    }
     lv_obj_set_style_bg_color(cell, lv_color_make(0x20, 0xA0, 0x40), LV_PART_MAIN);
 }
 
@@ -213,6 +231,7 @@ static void cell_reset_cb(lv_timer_t *t)
 static void all_seen_cb(lv_timer_t *t)
 {
     ARG_UNUSED(t);
+    s_done = NULL;
     (void)supervisor_post(MSG_KEYPAD, DIAG_KEY_SHOW);
 }
 
@@ -222,15 +241,21 @@ static void key_test_mark(uint8_t key, int phys_row, int phys_col)
     s_seen |= BIT(key - 1);
     if (cell) {
         lv_obj_set_style_bg_color(cell, lv_color_make(0xFF, 0xE0, 0x00), LV_PART_MAIN);
+        if (s_flash[key - 1]) {
+            lv_timer_delete(s_flash[key - 1]);
+        }
         lv_timer_t *t = lv_timer_create(cell_reset_cb, KT_FLASH_MS, cell);
         lv_timer_set_repeat_count(t, 1);
+        s_flash[key - 1] = t;
     }
     lv_label_set_text_fmt(s_info, "key %u  %s x %s  seen %u/%u", key,
         PHYS_ROW_PINS[phys_row], PHYS_COL_PINS[phys_col],
         (unsigned)__builtin_popcount(s_seen), KT_ALL);
     if (__builtin_popcount(s_seen) == KT_ALL) {
-        lv_timer_t *t = lv_timer_create(all_seen_cb, KT_DONE_MS, NULL);
-        lv_timer_set_repeat_count(t, 1);
+        if (!s_done) {
+            s_done = lv_timer_create(all_seen_cb, KT_DONE_MS, NULL);
+            lv_timer_set_repeat_count(s_done, 1);
+        }
     }
 }
 
