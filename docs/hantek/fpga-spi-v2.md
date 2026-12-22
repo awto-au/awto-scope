@@ -201,6 +201,7 @@ chip-ID, pin-status and the JTAG hooks; none of it is in `aw2_gateware` yet.
 - Word: 16 bits = ring bytes (low, high): `[15:14]` = (b, a) bit of every clock in the run, `[13:0]` = clocks - 1 (a clock = 2 samples, a first, 4 ns each).
   - A run closes when the symbol changes, after 16384 clocks, or at a trigger-edge clock. One word per clock at worst = the raw ring's rate.
   - Decoder: `code/lib/src/dsp/dig_decode.c` (host test `test_dig_decode.c`); shell `fpga capture ... dig`, `fpga dig on|off` (scope backend).
+  - Both channels on (image >= 8, `0x1C14` bits 5 + 6): one sample per clock (8 ns); symbol bit 1 = CH1 (ring slice b), bit 0 = CH2; `0x1C14` bit 7 selects the trigger channel. Scope backend: `aw2_capture_dual_dig`, `a2k_dig_stream_init_dual`; trigger word centred, `:TRIG:EDG:SOUR` picks the channel (awto-2000#380).
 - Trigger: the word opened by the trigger clock is named by `0x1C04` (even byte index = word start); it is written when its run ends. `0x1C18` post counts ring bytes, 2 per word, even.
   Fill hold-off counts words: a flat signal fills the 128-word ring in 128 x 131 us at most.
 - Not carried over from `rtl/capture/dig_enc.py`: LIT windows and the 16-bit-count RUN word (18 bits); the one 16-bit word format needs no window logic at 2 samples per clock.

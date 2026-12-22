@@ -709,6 +709,14 @@ static struct aw2_plan aw2_plan_dual(uint8_t tb)
 	return p;
 }
 
+/* Dual digital: one sample per 8 ns clock, so column n is 8 ns << (deff - 1); the fastest is 125 MSa/s. */
+static struct aw2_plan aw2_plan_dual_dig(uint8_t tb)
+{
+	const uint8_t d = (uint8_t)MAX(a2k_tb_decim(a2k_tb_ns[tb], FPGA_CAPTURE_DEPTH), 1);
+
+	return (struct aw2_plan){ .decim = (uint8_t)(d - 1), .k = 1, .deff = d };
+}
+
 static struct aw2_plan aw2_plan_for(uint8_t tb, bool dig)
 {
 	const uint64_t ns = a2k_tb_ns[tb];
@@ -767,7 +775,10 @@ unsigned int scope_acq_trig_src(void)
 /* Plan of the current mode (dual or single) for tb. */
 static struct aw2_plan aw2_plan_cur(uint8_t tb, bool dig)
 {
-	return acq_mode_now().dual ? aw2_plan_dual(tb) : aw2_plan_for(tb, dig);
+	if (acq_mode_now().dual) {
+		return dig ? aw2_plan_dual_dig(tb) : aw2_plan_dual(tb);
+	}
+	return aw2_plan_for(tb, dig);
 }
 
 static bool aw2_dig(void)
@@ -808,15 +819,26 @@ static void aw2_chunk(uint8_t *t, size_t n, void *ctx)
 	s->idx = (s->idx + n) % s->depth;
 }
 
+struct dig_streams {
+	struct a2k_dig_stream ds[2];
+	unsigned int n;
+};
+
 static void dig_feed(uint8_t *c, size_t n, void *ctx)
 {
-	a2k_dig_stream_feed(ctx, c, n);
+	struct dig_streams *d = ctx;
+
+	for (unsigned int i = 0; i < d->n; i++) {
+		a2k_dig_stream_feed(&d->ds[i], c, n);
+	}
 }
 
-static int aw2_capture_dig(struct scope_frame *f, uint8_t *dst, uint16_t oldest, unsigned tw, unsigned lw, uint16_t depth, uint8_t decim, uint8_t *chunk)
+/* Digital words -> one level per column. dst2 set: dual words (one sample per clock, CH1 -> dst, CH2 -> dst2), else single (2 samples per clock). */
+static int aw2_capture_dig(struct scope_frame *f, uint8_t *dst, uint8_t *dst2, uint16_t oldest, unsigned tw, unsigned lw, uint16_t depth, uint8_t decim, uint8_t *chunk)
 {
 	const uint8_t hi = (uint8_t)MIN(f->level + SCOPE_ACQ_HYST, 255), lo = (uint8_t)MAX(f->level - SCOPE_ACQ_HYST, 0);
 	const uint32_t need = (uint32_t)SCOPE_ACQ_TRIG_INDEX << decim;   /* samples before the trigger the first column needs */
+	const bool dual = dst2 != NULL;
 	unsigned first = tw;
 	uint32_t acc = 0;
 	int rc = 0;
@@ -829,18 +851,29 @@ static int aw2_capture_dig(struct scope_frame *f, uint8_t *dst, uint16_t oldest,
 		n = MIN(n, end - 2u * lw);
 		rc = fpga_ring_read((uint16_t)((oldest + end - n) % depth), chunk, n);
 		for (size_t i = n; rc == 0 && i >= 2 && acc < need; i -= 2) {
-			acc += a2k_dig_word_samples(&chunk[i - 2]);
+			acc += a2k_dig_word_samples(&chunk[i - 2]) / (dual ? 2u : 1u);
 			first--;
 		}
 	}
-	struct a2k_dig_stream ds;
+	struct dig_streams d = { .n = dual ? 2u : 1u };
 
-	a2k_dig_stream_init(&ds, dst, FPGA_CAPTURE_DEPTH, SCOPE_ACQ_TRIG_INDEX, decim, hi, lo, A2K_ZERO_CODE, decim >= 1, -(int32_t)acc);
+	for (unsigned int i = 0; i < d.n; i++) {
+		uint8_t *const out = i ? dst2 : dst;
+
+		if (dual) {   /* CH1 / CH2: the symbol bit of the ring slice each is on */
+			a2k_dig_stream_init_dual(&d.ds[i], out, FPGA_CAPTURE_DEPTH, SCOPE_ACQ_TRIG_INDEX, decim, hi, lo, A2K_ZERO_CODE, decim >= 1,
+						 -(int32_t)acc, i ? AW2_DUAL_CH1_PAR ^ 1u : AW2_DUAL_CH1_PAR);
+		} else {
+			a2k_dig_stream_init(&d.ds[i], out, FPGA_CAPTURE_DEPTH, SCOPE_ACQ_TRIG_INDEX, decim, hi, lo, A2K_ZERO_CODE, decim >= 1, -(int32_t)acc);
+		}
+	}
 	/* pass 2: forward from that word to the newest */
-	rc = rc ?: fpga_ring_stream((uint16_t)((oldest + 2u * first) % depth), (size_t)depth - 2u * first, chunk, dig_feed, &ds);
-	a2k_dig_stream_end(&ds);
-	if (rc == 0 && decim >= 1) {
-		minmax_order(dst, FPGA_CAPTURE_DEPTH);
+	rc = rc ?: fpga_ring_stream((uint16_t)((oldest + 2u * first) % depth), (size_t)depth - 2u * first, chunk, dig_feed, &d);
+	for (unsigned int i = 0; i < d.n; i++) {
+		a2k_dig_stream_end(&d.ds[i]);
+		if (rc == 0 && decim >= 1) {
+			minmax_order(i ? dst2 : dst, FPGA_CAPTURE_DEPTH);
+		}
 	}
 	return rc;
 }
@@ -1054,10 +1087,8 @@ int scope_acq_hpos_applied(void)
 
 void scope_acq_hpos_range(int *lo, int *hi)
 {
-	const struct acq_mode md = acq_mode_now();
-
 	*lo = *hi = 0;
-	if (scope_acq_get_timebase() >= A2K_TB_AW2_ROLL || (aw2_dig() && !md.dual)) {
+	if (scope_acq_get_timebase() >= A2K_TB_AW2_ROLL || aw2_dig()) {
 		return;   /* roll has no trigger, digital words stay centred */
 	}
 	*lo = -SCOPE_HPOS_MAX;   /* the plan takes a coarser decimation until the ring holds the position */
@@ -1312,7 +1343,7 @@ static int aw2_capture_single(struct scope_frame *f, atomic_val_t gen, unsigned 
 		if (dig) {   /* edge words -> one level per column, trigger word at the trigger column */
 			const unsigned tw = (depth - trig.post - 2) / 2;   /* trigger word, counted from the oldest */
 
-			rc = aw2_capture_dig(f, dst, oldest, tw, trig.pre ? tw - trig.pre / 2 : 0, depth, pl.decim, chunk);
+			rc = aw2_capture_dig(f, dst, NULL, oldest, tw, trig.pre ? tw - trig.pre / 2 : 0, depth, pl.decim, chunk);
 		} else {
 			/* the trigger sits depth / 2 ring bytes after the oldest, at frame byte idx: byte 0 is idx k before it */
 			const uint16_t first = (uint16_t)((oldest + depth / 2 - idx * pl.k) % depth);
@@ -1470,6 +1501,68 @@ static int aw2_capture_dual(struct scope_frame *f, atomic_val_t gen, const struc
 	return rc;
 }
 
+/* Dual digital: both channels' Schmitt bits as run-length words, one sample per clock; the trigger word is centred like single digital. */
+static int aw2_capture_dual_dig(struct scope_frame *f, atomic_val_t gen, const struct scope_cfg *cfg)
+{
+	const uint16_t depth = fpga_ring_depth();
+	const struct aw2_plan pl = aw2_plan_dual_dig(f->tb);
+
+	if (a2k_tb_decim(a2k_tb_ns[f->tb], FPGA_CAPTURE_DEPTH) < 0) {
+		return -ERANGE;   /* 256 columns of 8 ns << 14 don't span the screen: no frame rather than a wrong time scale */
+	}
+	const struct aw2_plan tp = { .decim = pl.deff, .k = 1, .deff = pl.deff };   /* trigger plan: pre words in 4 ns sample units */
+	struct fpga_trigger trig = { .edge = f->edge, .level = f->level, .hyst = SCOPE_ACQ_HYST, .dual = true,
+				     .tsel_b = (cfg->trig_src ? (AW2_DUAL_CH1_PAR ^ 1u) : AW2_DUAL_CH1_PAR) == 1u };
+	uint8_t *const chunk = s_chunk;
+	struct fpga_afe afe[2];
+	uint16_t wp;
+	bool forced;
+
+	f->roll_primed = false;
+	s_hpos_applied = 0;
+	aw2_trig_plan(&trig, tp, true, SCOPE_ACQ_TRIG_INDEX);
+	sweep_apply(&trig, f);
+	const int afe_rc = scope_acq_afe(0, &afe[0]) ?: scope_acq_afe(1, &afe[1]);
+	const uint32_t t0 = k_cycle_get_32();
+	int rc = afe_rc ?: fast_route(-1);
+
+	rc = rc ?: capture(&trig, gen, &wp, &forced);
+	const uint32_t t1 = k_cycle_get_32();
+
+	if (rc == 0) {
+		const uint16_t oldest = (wp + trig.post + 2) % depth;
+		const unsigned tw = (depth - trig.post - 2) / 2;   /* trigger word, counted from the oldest */
+
+		if (atomic_get(&s_ring.req) && f->start > s_ring.after) {
+			f->mv_per_div = afe[0].mv_per_div;
+			f->mv_per_div2 = afe[1].mv_per_div;
+			ring_serve(f, oldest, depth, true, chunk, -1);
+		}
+		rc = aw2_capture_dig(f, f->s, f->s2, oldest, tw, trig.pre ? tw - trig.pre / 2 : 0, depth, pl.decim, chunk);
+	}
+	const uint32_t t2 = k_cycle_get_32();
+
+	f->decim = pl.deff;
+	f->trig_idx = SCOPE_ACQ_TRIG_INDEX;
+	f->triggered = rc == 0 && !forced && !f->src_off;
+	f->valid_from = 0;
+	f->have = 3u;
+	f->pairs = pl.decim >= 1;
+	f->mv_per_div = afe[0].mv_per_div;
+	f->mv_per_div2 = afe[1].mv_per_div;
+	f->gain = scope_acq_cal_gain(1, 0, afe[0].mv_per_div);
+	f->gain2 = scope_acq_cal_gain(1, 1, afe[1].mv_per_div);
+	a2k_cal_apply(f->gain, f->s, sizeof(f->s));
+	a2k_cal_apply(f->gain2, f->s2, sizeof(f->s2));
+	f->ts = a2k_sample_s(pl.deff);
+	f->ring_ts = a2k_sample_s(pl.deff);
+	s_perf.arm_us = k_cyc_to_us_floor32(t1 - t0);
+	s_perf.read_us = k_cyc_to_us_floor32(t2 - t1);
+	s_perf.proc_us = k_cyc_to_us_floor32(k_cycle_get_32() - t2);
+	s_perf.n += rc == 0;   /* completed captures */
+	return rc;
+}
+
 static int aw2_capture(struct scope_frame *f, atomic_val_t gen)
 {
 	struct scope_cfg cfg;
@@ -1477,6 +1570,9 @@ static int aw2_capture(struct scope_frame *f, atomic_val_t gen)
 	scope_cfg_get(&cfg);
 	const struct acq_mode md = acq_mode_of(&cfg);
 
+	if (md.dual && aw2_dig()) {
+		return aw2_capture_dual_dig(f, gen, &cfg);
+	}
 	if (md.dual) {
 		return f->roll ? aw2_roll(f, gen, true, 0) : aw2_capture_dual(f, gen, &cfg);
 	}
@@ -1500,7 +1596,7 @@ static float aw2_sample_s(uint8_t tb)
 static uint32_t aw2_worst_ms(uint8_t tb)
 {
 	const bool dual = acq_mode_now().dual;
-	const bool dig = aw2_dig() && !dual;
+	const bool dig = aw2_dig();
 	const struct aw2_plan pl = aw2_plan_cur(tb, dig);
 
 	if (dig) {   /* the ring fills with edges, not samples: pre + post words need ~80 periods; 1 s = signals above ~100 Hz */
@@ -1783,7 +1879,7 @@ static void acq_thread(void *a, void *b, void *c)
 		s_work.vpos[1] = (int16_t)s_pos_applied[1];
 		s_work.force = atomic_get(&s_force) != 0;
 		s_work.triggered = false;
-		s_work.roll = s_work.tb >= A2K_TB_AW2_ROLL && (md.dual || !aw2_dig());
+		s_work.roll = s_work.tb >= A2K_TB_AW2_ROLL && !aw2_dig();
 		s_work.trig_idx = SCOPE_ACQ_TRIG_INDEX;
 		s_work.decim = 0;   /* aw2_capture sets the ring decimation */
 		s_work.start = (uint32_t)atomic_inc(&s_started) + 1u;

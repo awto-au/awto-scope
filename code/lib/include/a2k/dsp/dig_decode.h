@@ -30,9 +30,13 @@ struct a2k_dig_stream {
 	int32_t pos;      /* sample index of the next word's first sample */
 	size_t j;         /* next column (mm: first column of the open pair) */
 	unsigned seen;    /* mm: bit 0 low seen, bit 1 high seen in the open window */
+	int sel;          /* dual: symbol bit of this channel; -1: single (a, b are two samples of a clock) */
 };
 void a2k_dig_stream_init(struct a2k_dig_stream *s, uint8_t *out, size_t ncols, unsigned trig_col, unsigned shift,
 			 uint8_t hi, uint8_t lo, uint8_t unknown, bool mm, int32_t first_pos);
+/* Dual-channel words (gateware dual + digital): one sample per clock, unit = clock; sel = symbol bit of the channel (0 = a, 1 = b). */
+void a2k_dig_stream_init_dual(struct a2k_dig_stream *s, uint8_t *out, size_t ncols, unsigned trig_col, unsigned shift,
+			      uint8_t hi, uint8_t lo, uint8_t unknown, bool mm, int32_t first_pos, unsigned sel);
 void a2k_dig_stream_feed(struct a2k_dig_stream *s, const uint8_t *w, size_t n_bytes);
 void a2k_dig_stream_end(struct a2k_dig_stream *s);
 /* Samples of the 2-byte word at w. */

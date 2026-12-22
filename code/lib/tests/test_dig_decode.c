@@ -56,6 +56,34 @@ int main(void)
 	}
 	CHECK(nhi == 1 && out[20] == 50 && out[21] == 200, "narrow pulse: %d windows high, pair 10 = %u %u", nhi, out[20], out[21]);
 	CHECK(out[0] == 128 && out[1] == 128, "before the words");
+	/* dual: one sample per clock, each channel its own symbol bit: sym (b, a) = 0, 1 x 2, 2 x 1, 3 x 3, 0 x 1; trigger word 1 */
+	put(w, 0, 0, 4);
+	put(w, 1, 1, 2);
+	put(w, 2, 2, 1);
+	put(w, 3, 3, 3);
+	put(w, 4, 0, 1);
+	{
+		uint8_t oa[16], ob[16];
+		struct a2k_dig_stream sa, sb;
+
+		a2k_dig_stream_init_dual(&sa, oa, 16, 4, 0, 200, 50, 128, false, -4, 0);
+		a2k_dig_stream_init_dual(&sb, ob, 16, 4, 0, 200, 50, 128, false, -4, 1);
+		a2k_dig_stream_feed(&sa, w, 10);
+		a2k_dig_stream_feed(&sb, w, 6);
+		a2k_dig_stream_feed(&sb, &w[6], 4);
+		a2k_dig_stream_end(&sa);
+		a2k_dig_stream_end(&sb);
+		const uint8_t wa[] = { 50, 50, 50, 50, 200, 200, 50, 200, 200, 200, 50, 128 };   /* clocks -4 .. 6 */
+		const uint8_t wb[] = { 50, 50, 50, 50, 50, 50, 200, 200, 200, 200, 50, 128 };
+
+		for (unsigned i = 0; i < sizeof(wa); i++) {
+			CHECK(oa[i] == wa[i] && ob[i] == wb[i], "dual col %u: a %u want %u, b %u want %u", i, oa[i], wa[i], ob[i], wb[i]);
+		}
+		a2k_dig_stream_init_dual(&sa, oa, 16, 2, 1, 200, 50, 128, true, -4, 1);   /* MINMAX, 2 clocks per column */
+		a2k_dig_stream_feed(&sa, w, 10);
+		a2k_dig_stream_end(&sa);
+		CHECK(oa[2] == 50 && oa[3] == 200 && oa[4] == 50 && oa[5] == 200 && oa[6] == 128, "dual mm: %u %u %u %u %u", oa[2], oa[3], oa[4], oa[5], oa[6]);
+	}
 	printf("test_dig_decode: %s\n", s_fail ? "FAIL" : "PASS");
 	return s_fail != 0;
 }

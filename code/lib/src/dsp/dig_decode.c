@@ -94,7 +94,14 @@ void a2k_dig_stream_init(struct a2k_dig_stream *s, uint8_t *out, size_t ncols, u
 			 uint8_t hi, uint8_t lo, uint8_t unknown, bool mm, int32_t first_pos)
 {
 	*s = (struct a2k_dig_stream){ .out = out, .ncols = ncols, .trig_col = trig_col, .shift = shift, .hi = hi, .lo = lo,
-				      .unknown = unknown, .mm = mm, .pos = first_pos };
+				      .unknown = unknown, .mm = mm, .pos = first_pos, .sel = -1 };
+}
+
+void a2k_dig_stream_init_dual(struct a2k_dig_stream *s, uint8_t *out, size_t ncols, unsigned trig_col, unsigned shift,
+			      uint8_t hi, uint8_t lo, uint8_t unknown, bool mm, int32_t first_pos, unsigned sel)
+{
+	a2k_dig_stream_init(s, out, ncols, trig_col, shift, hi, lo, unknown, mm, first_pos);
+	s->sel = (int)sel;
 }
 
 static void mm_close(struct a2k_dig_stream *s)
@@ -108,7 +115,7 @@ static void mm_close(struct a2k_dig_stream *s)
 void a2k_dig_stream_feed(struct a2k_dig_stream *s, const uint8_t *w, size_t n_bytes)
 {
 	for (size_t i = 0; i + 1 < n_bytes; i += 2) {
-		const int32_t p = s->pos, len = (int32_t)word_samples(&w[i]);
+		const int32_t p = s->pos, len = s->sel < 0 ? (int32_t)word_samples(&w[i]) : (int32_t)word_samples(&w[i]) / 2;
 		const unsigned sym = w[i + 1] >> 6;
 
 		if (!s->mm) {
@@ -118,7 +125,7 @@ void a2k_dig_stream_feed(struct a2k_dig_stream *s, const uint8_t *w, size_t n_by
 				if (t >= p + len) {
 					break;
 				}
-				s->out[s->j++] = t < p ? s->unknown : ((sym >> ((t - p) & 1)) & 1u) ? s->hi : s->lo;
+				s->out[s->j++] = t < p ? s->unknown : ((sym >> (s->sel < 0 ? ((t - p) & 1) : (unsigned)s->sel)) & 1u) ? s->hi : s->lo;
 			}
 		} else {
 			while (s->j + 1 < s->ncols) {
@@ -131,7 +138,8 @@ void a2k_dig_stream_feed(struct a2k_dig_stream *s, const uint8_t *w, size_t n_by
 				const int32_t from = s0 > p ? s0 : p, to = s1 < p + len ? s1 : p + len;
 
 				if (to > from) {
-					const unsigned a = sym & 1u, b = (sym >> 1) & 1u;
+					const unsigned a = s->sel < 0 ? sym & 1u : (sym >> s->sel) & 1u;
+					const unsigned b = s->sel < 0 ? (sym >> 1) & 1u : a;
 
 					if (to - from >= 2) {
 						s->seen |= 1u << a | 1u << b;
