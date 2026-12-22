@@ -79,13 +79,12 @@ static struct fpga_afe s_afe[2];
 static bool s_afe_known[2];
 static K_MUTEX_DEFINE(s_afe_lock);
 
-/* Only the channel-off bit differs from what the relays already hold. */
-static bool only_off_changed(unsigned int ch, const struct fpga_afe *a)
-{
-	const struct fpga_afe *h = &s_afe[ch];
+static uint8_t s_afe_cfg[2];   /* cfg byte of the last applied settings */
+static uint32_t s_afe_pulses[2];
 
-	return s_afe_known[ch] && h->mv_per_div == a->mv_per_div && h->dc == a->dc &&
-	       h->bw_limit == a->bw_limit && h->gnd == a->gnd && h->off != a->off;
+uint32_t fpga_afe_pulses(unsigned int ch)
+{
+	return ch < 2 ? s_afe_pulses[ch] : 0;
 }
 
 static bool s_afe_fail[2];   /* test hook: that channel's relay write fails (shell `fpga afe_fail`) */
@@ -106,12 +105,22 @@ int fpga_afe_apply(unsigned int ch, const struct fpga_afe *a)
 		return rc;
 	}
 	k_mutex_lock(&s_afe_lock, K_FOREVER);
-	const bool hold = only_off_changed(ch, a);
+	const enum a2k_afe_act act = a2k_afe_plan(s_afe_known[ch], s_afe_cfg[ch], cfg);
 
 	s_afe_known[ch] = false;   /* a failed write leaves the relays unknown */
-	rc = s_afe_fail[ch] ? -EIO : hold ? afe_hold(ch, cfg) : fpga_afe_set(ch, cfg);
+	if (s_afe_fail[ch]) {
+		rc = -EIO;
+	} else if (act == A2K_AFE_SKIP) {
+		rc = 0;
+	} else if (act == A2K_AFE_HOLD) {
+		rc = afe_hold(ch, cfg);
+	} else {
+		rc = fpga_afe_set(ch, cfg);
+		s_afe_pulses[ch] += rc == 0 && (cfg & FPGA_AFE_COILS);
+	}
 	if (rc == 0) {
 		s_afe[ch] = *a;
+		s_afe_cfg[ch] = cfg;
 		s_afe_known[ch] = true;
 #ifdef CONFIG_AW2_UFM
 		persist_settings_touch();

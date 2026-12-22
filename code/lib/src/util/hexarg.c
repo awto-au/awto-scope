@@ -51,6 +51,17 @@ size_t a2k_afe_relay_seq(uint8_t cfg, struct a2k_afe_step steps[2])
 	return 2;
 }
 
+enum a2k_afe_act a2k_afe_plan(bool known, uint8_t last_cfg, uint8_t cfg)
+{
+	if (!known) {
+		return A2K_AFE_PULSE;
+	}
+	if (last_cfg == cfg) {
+		return A2K_AFE_SKIP;
+	}
+	return (last_cfg & A2K_AFE_COILS) == (cfg & A2K_AFE_COILS) ? A2K_AFE_HOLD : A2K_AFE_PULSE;
+}
+
 bool a2k_use_dma(uint32_t n, uint32_t min_n)
 {
 	return n >= min_n;

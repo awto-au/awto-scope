@@ -25,6 +25,14 @@ struct a2k_afe_step {
 /* Fills steps[0..1]; returns the step count (1 when no coil bit is set, else 2). */
 size_t a2k_afe_relay_seq(uint8_t cfg, struct a2k_afe_step steps[2]);
 
+/* What an AFE apply must do given the last applied cfg byte (coil bits = which relay coil was last pulsed). */
+enum a2k_afe_act {
+	A2K_AFE_SKIP,    /* identical to the last applied cfg: no write */
+	A2K_AFE_HOLD,    /* same coil group: one write, coil bits cleared, no pulse or settle */
+	A2K_AFE_PULSE,   /* group changed or state unknown: pulse sequence */
+};
+enum a2k_afe_act a2k_afe_plan(bool known, uint8_t last_cfg, uint8_t cfg);
+
 /* Pixel-fill / transfer: true when DMA setup cost is below the polled cost. */
 bool a2k_use_dma(uint32_t n, uint32_t min_n);
 

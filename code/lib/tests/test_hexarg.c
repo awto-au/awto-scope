@@ -55,6 +55,19 @@ static void test_relay(void)
 	CHECK(a2k_afe_relay_seq(0x10, st) == 1 && !st[0].wait_pulse, "no coil");
 }
 
+static void test_afe_plan(void)
+{
+	CHECK(a2k_afe_plan(false, 0x81, 0x81) == A2K_AFE_PULSE, "unknown state pulses");
+	CHECK(a2k_afe_plan(true, 0x81, 0x81) == A2K_AFE_SKIP, "identical skips");
+	CHECK(a2k_afe_plan(true, 0x81, 0xC1) == A2K_AFE_HOLD, "10 -> 20 mV holds");
+	CHECK(a2k_afe_plan(true, 0x61, 0x71) == A2K_AFE_HOLD, "200 mV AC -> DC holds");
+	CHECK(a2k_afe_plan(true, 0x61, 0xE1) == A2K_AFE_HOLD, "200 mV -> GND holds");
+	CHECK(a2k_afe_plan(true, 0x08, 0x0C) == A2K_AFE_HOLD, "5 V BW on holds");
+	CHECK(a2k_afe_plan(true, 0x61, 0x88) == A2K_AFE_PULSE, "200 -> 500 mV pulses");
+	CHECK(a2k_afe_plan(true, 0x68, 0x01) == A2K_AFE_PULSE, "10 V -> 100 mV pulses");
+	CHECK(a2k_afe_plan(true, 0x61, 0x63) == A2K_AFE_HOLD, "channel off holds");
+}
+
 static void test_dma(void)
 {
 	CHECK(!a2k_use_dma(15, 16) && a2k_use_dma(16, 16) && a2k_use_dma(1000, 16), "threshold");
@@ -65,6 +78,7 @@ int main(void)
 	test_hex();
 	test_marker();
 	test_relay();
+	test_afe_plan();
 	test_dma();
 	puts(s_fail ? "test_hexarg: FAIL" : "test_hexarg: ok");
 	return s_fail != 0;

@@ -399,6 +399,12 @@ static int cmd_afe_fail(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+static int cmd_afe_pulses(const struct shell *sh, size_t argc, char **argv)
+{
+	shell_print(sh, "fpga afe_pulses: CH1=%u CH2=%u", fpga_afe_pulses(0), fpga_afe_pulses(1));
+	return 0;
+}
+
 #if defined(CONFIG_AW2_BENCH_LOAD)
 /* Counter thread below every other thread (idle level; shell, usb, acq are at <= 14), started
  * only for a run and told to exit after it. Its count rate is the CPU left over. */
@@ -502,6 +508,7 @@ SHELL_SUBCMD_ADD((fpga), offset, NULL, "offset <1|2> <hex word>: front-end offse
 SHELL_SUBCMD_ADD((fpga), awg, NULL, "awg <sine|square|ramp|tri|off> [hz] [peak_mV] [off_mV] [raw] [mute0] [p61=0..3]", cmd_awg, 2, 6);
 SHELL_SUBCMD_ADD((fpga), afe, NULL, "afe <1|2> <mV/div> [ac|dc|gnd] [bw]: set front end", cmd_afe, 3, 2);
 SHELL_SUBCMD_ADD((fpga), afe_fail, NULL, "afe_fail <1|2> <on|off>: relay writes of that channel fail (test hook)", cmd_afe_fail, 3, 0);
+SHELL_SUBCMD_ADD((fpga), afe_pulses, NULL, "afe_pulses: relay coil pulses issued since boot, per channel", cmd_afe_pulses, 1, 0);
 #if defined(CONFIG_AW2_BENCH_LOAD)
 SHELL_SUBCMD_ADD((fpga), bench, NULL, "bench spi <bytes> [iters]: fast/zephyr poll vs DMA, CPU free", cmd_bench, 3, 1);
 #endif
