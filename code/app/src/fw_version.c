@@ -3,7 +3,8 @@
 #include <stdint.h>
 #include <string.h>
 #include <zephyr/devicetree.h>
-#include <zephyr/storage/flash_map.h>
+#include <scpi/scpi.h>
+#include "remote/scpi_misc.h"
 #include <zephyr/shell/shell.h>
 #include "aw2_version.h"
 
@@ -37,7 +38,7 @@ static uint16_t rd16(const uint8_t *p)
 /* MCUboot layout: header (hdr_size) + image (img_size) + TLV areas, protected first. */
 void fw_image_id(char *buf, size_t n)
 {
-	const uint8_t *img = (const uint8_t *)(CONFIG_FLASH_BASE_ADDRESS + FIXED_PARTITION_OFFSET(slot0_partition));
+	const uint8_t *img = (const uint8_t *)DT_FIXED_PARTITION_ADDR(DT_NODELABEL(slot0_partition));
 	const uint8_t *tlv = img + rd16(img + 8) + rd32(img + 12);
 
 	if (n == 0) {
@@ -72,6 +73,18 @@ void fw_image_id(char *buf, size_t n)
 		}
 		tlv += tot;
 	}
+}
+
+/* :SYSTem:BUILD? "<git describe>","<date>","<slot0 SHA-256 prefix>": identity of the running image */
+scpi_result_t scpi_sys_build_q(scpi_t *ctx)
+{
+	char id[20];
+
+	fw_image_id(id, sizeof(id));
+	SCPI_ResultText(ctx, fw_ver_git);
+	SCPI_ResultText(ctx, fw_ver_date);
+	SCPI_ResultText(ctx, id);
+	return SCPI_RES_OK;
 }
 
 static int cmd_fwver(const struct shell *sh, size_t argc, char **argv)

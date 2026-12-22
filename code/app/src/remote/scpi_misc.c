@@ -468,18 +468,6 @@ scpi_result_t scpi_sys_info_q(scpi_t *ctx)
 	return SCPI_RES_OK;
 }
 
-/* :SYSTem:BUILD? "<git describe>","<date>","<slot0 SHA-256 prefix>": identity of the running image */
-scpi_result_t scpi_sys_build_q(scpi_t *ctx)
-{
-	char id[20];
-
-	fw_image_id(id, sizeof(id));
-	SCPI_ResultText(ctx, fw_ver_git);
-	SCPI_ResultText(ctx, fw_ver_date);
-	SCPI_ResultText(ctx, id);
-	return SCPI_RES_OK;
-}
-
 /* :SYSTem:SERial "<text>": store the Hantek serial as a UFM record; :SYSTem:SERial? reads it */
 scpi_result_t scpi_sys_serial(scpi_t *ctx)
 {
