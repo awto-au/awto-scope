@@ -46,7 +46,7 @@ LOG_MODULE_REGISTER(a2k_cal, LOG_LEVEL_INF);
 #define CAP_BYTES         512
 #define CAP_GAP_MS        1
 /* Wall-clock limits: measured stage times x 1.25 (#246 comment). Expiry: the run fails, the log names the stage. */
-#define CAL_LIMIT_MS      15850   /* 1.25 x the two-channel cal stages (awto-2000#338) */
+#define CAL_LIMIT_MS      17400   /* 1.25 x the two-channel cal stages incl. the signal probe (awto-2000#386) */
 #define VER_LIMIT_MS      22900   /* 1.25 x the two-channel verify stages (awto-2000#338) */
 
 /* ---- design constants ---- */
@@ -55,7 +55,7 @@ LOG_MODULE_REGISTER(a2k_cal, LOG_LEVEL_INF);
 #define GROUP_LO_LAST     4       /* steps 0..4 = 10..200 mV: no input attenuator; 5..9 = 500 mV..10 V: attenuator in */
 #define ZERO_TOL_MCODE    1000    /* word accepted inside +-1 code: the trim stores the exact residual; run-to-run drift is ~0.3 code */
 #define ZERO_AVG_CAPS     3       /* captures averaged at the final word for the trim (drift ~0.3 code at 10 V/div) */
-#define ZERO_STEPS        3       /* nominal capture, one change, one confirm; a third only if the slope was off */
+#define ZERO_STEPS        4       /* nominal capture, one change, one confirm; more only if the slope was off (CH2 1 V/div moves 0.04 then 0.13 code/word) */
 #define LEVEL_MAX_MV      2000    /* AWG output compresses beyond about -2.2 V (DMM: +40 mV deviation at a -2.4 V request, #246 comment) */
 #define LEVEL_DIV_X2      6       /* test level +-3 div (75 codes) */
 /* Per-sample noise is ~0.3 mV rms at every range, i.e. 32 codes at 10 mV/div and 16 at 20 mV/div (#246 comment): +-3 div clips
@@ -351,8 +351,8 @@ static int level_mv(unsigned int step)
 	return MIN(mv * x2 / 2, LEVEL_MAX_MV);
 }
 
-/* Zero word for one range: nominal word, measure, change by error / slope, confirm. A third capture only when the
- * confirm is still outside tolerance (the table slope was off): the slope is then taken from the two points. */
+/* Zero word for one range: nominal word, measure, change by error / slope, confirm. Further captures only while the
+ * confirm is still outside tolerance (the table slope was off): the slope is then taken from the last two points. */
 static int zero_range(unsigned int ch, unsigned int step, float v0_uv, uint16_t *word, float *m_final, float *mo_final)
 {
 	const float want = (float)A2K_ZERO_CODE + v0_uv / uv_per_code(step);
