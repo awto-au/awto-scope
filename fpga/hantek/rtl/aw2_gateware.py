@@ -50,6 +50,7 @@ AFE_DIV_INIT       = 31
 # byte-frontend (Diamond) variant only
 R_PWM1L, R_PWM1H   = 0x1D10, 0x1D11   # CH1 offset PWM word (pin 3)
 R_PWM2L, R_PWM2H   = 0x1D12, 0x1D13   # CH2 offset PWM word (pin 2, drive enabled by R_FAST bit 2)
+R_PHASE            = 0x1F20           # write: [1:0] PLL output select, [2] direction, [7] one PHASESTEP pulse (ENC phase sweep, awto-2000#373)
 R_FAST             = 0x1D20           # bit0 FAST CH1 (pin 4), bit1 FAST CH2 (pin 99), bit2 drive CH2 offset PWM (pin 2)
 R_FORCE            = 0x1C08           # bit0: forced trigger (fires once the ring is full)
 R_AWG_CTRL         = 0x1E20           # [0] run + DAC_PD low, [3] pin 60 level (role unconfirmed),
@@ -98,13 +99,14 @@ class Aw2Gateware(Elaboratable):
         self.fast_ch1    = Signal(); self.fast_ch2 = Signal()
         self.dac_d       = Signal(12, init=0x800); self.dac_pd = Signal(init=1); self.awg_mute = Signal()
         self.p61         = Signal(2)
+        self.ph_sel      = Signal(2); self.ph_dir = Signal(); self.ph_step = Signal()   # PLL dynamic phase pins
 
     def ports(self):
         if self.byte_mode:
             return [self.adc_a, self.adc_b, self.stb, self.frame_end, self.rx_valid, self.rx_data,
                     self.tx_en, self.tx_data, self.tx_pop, self.pll_lock,
                     self.pwm_ch1, self.pwm_ch2, self.pwm2_oe, self.fast_ch1, self.fast_ch2,
-                    self.dac_d, self.dac_pd, self.awg_mute, self.p61,
+                    self.dac_d, self.dac_pd, self.awg_mute, self.p61, self.ph_sel, self.ph_dir, self.ph_step,
                     *self.afe_ds, *self.afe_sclk, *self.afe_latch,
                     ClockSignal("bus"), ResetSignal("bus")]
         return [self.adc_a, self.adc_b, self.stb, self.sck, self.cs_n, self.mosi, self.miso,
@@ -192,6 +194,7 @@ class Aw2Gateware(Elaboratable):
             pcnt = Signal(16)
             m.d.bus += pcnt.eq(pcnt + 4)
             m.d.bus += [self.pwm_ch1.eq(pcnt >= r_pwm[0]), self.pwm_ch2.eq(pcnt >= r_pwm[1])]
+            m.d.bus += self.ph_step.eq(0)   # a write below overrides: one bus clock
             m.d.comb += [self.fast_ch1.eq(r_fast[0]), self.fast_ch2.eq(r_fast[1]), self.pwm2_oe.eq(r_fast[2])]
             # ── AWG: 32-bit DDS phase counter at the 125 MHz DAC clock indexes an MCU-written table of
             # final DAC codes (amplitude and offset are baked in); config is quasi-static (bus -> sync).
@@ -241,7 +244,7 @@ class Aw2Gateware(Elaboratable):
             if bm:
                 w += [(R_PWM1L, [r_pwm[0][:8].eq(data)]), (R_PWM1H, [r_pwm[0][8:].eq(data)]),
                       (R_PWM2L, [r_pwm[1][:8].eq(data)]), (R_PWM2H, [r_pwm[1][8:].eq(data)]),
-                      (R_FAST, [r_fast.eq(data)]), (R_FORCE, [r_force.eq(data)]),
+                      (R_FAST, [r_fast.eq(data)]), (R_PHASE, [self.ph_sel.eq(data[:2]), self.ph_dir.eq(data[2]), self.ph_step.eq(data[7])]), (R_FORCE, [r_force.eq(data)]),
                       (R_AWG_CTRL, [r_awg.eq(data)])]
                 w += [(R_POSTDLY + 1, [r_post[8:].eq(data)]),
                       (R_FILL, [r_fill[:8].eq(data)]), (R_FILL + 1, [r_fill[8:].eq(data[:POST_BITS - 8]), r_fill_en.eq(data[7])])]
