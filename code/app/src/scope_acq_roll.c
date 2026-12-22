@@ -100,6 +100,7 @@ static void roll_header(struct scope_frame *f, int mode, const struct fpga_afe *
 	f->have = mode == 2 ? 3u : mode == 1 ? 2u : (cfg->ch[0].on ? 1u : 0u);
 	f->ts = s_roll_ts;
 	f->ring_ts = 0;
+	f->ring_stride = 1;
 	f->decim = 0;
 	f->pairs = false;
 	f->trig_idx = SCOPE_ACQ_TRIG_INDEX;

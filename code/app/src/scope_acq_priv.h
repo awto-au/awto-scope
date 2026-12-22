@@ -61,8 +61,7 @@ extern const struct acq_backend acq_aw2;
 #define WAIT_POLL_MS SCOPE_ACQ_POLL_MS
 #define AUTO_MIN_MS 50   /* AUTO force delay floor: a slow edge still wins; the frame rate of an untriggered DC input */
 
-/* Ring slice (byte parity) of CH1 in dual mode; CH2 is the other. awto-2000#338 */
-#define AW2_DUAL_CH1_PAR 1u
+#define AW2_DUAL_CH1_PAR SCOPE_DUAL_CH1_PAR
 /* Dual: stream bytes per channel the frame can use. The ring has depth / 2 per channel; 4 ring bytes of window alignment slack. */
 #define AW2_DUAL_USABLE (((FPGA_RING_DEPTH / 2u - 4u) / FPGA_CAPTURE_DEPTH) * FPGA_CAPTURE_DEPTH)
 

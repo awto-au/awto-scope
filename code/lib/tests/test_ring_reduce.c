@@ -46,6 +46,17 @@ static void check_short(const uint8_t *in)
 	CHECK(out[2] == 99 && out[3] == 99, "short input padded: %u %u", out[2], out[3]);
 }
 
+static void pick_tests(void)
+{
+	const uint8_t d[6] = { 10, 11, 12, 13, 14, 15 };
+	uint8_t o[6];
+
+	CHECK(a2k_ring_pick(d, 6, 0, 0, o) == 3 && o[0] == 10 && o[1] == 12 && o[2] == 14, "pick even");
+	CHECK(a2k_ring_pick(d, 6, 0, 1, o) == 3 && o[0] == 11 && o[2] == 15, "pick odd");
+	CHECK(a2k_ring_pick(d, 6, 7, 1, o) == 3 && o[0] == 10 && o[1] == 12, "pick odd from an odd chunk start");
+	CHECK(a2k_ring_pick(d, 1, 0, 1, o) == 0, "pick none");
+}
+
 int main(void)
 {
 	uint8_t in[600], out[256], ref[256];
@@ -120,6 +131,7 @@ int main(void)
 			}
 		}
 	}
+	pick_tests();
 	(void)ref;
 	printf("test_ring_reduce: %s\n", s_fail ? "FAIL" : "PASS");
 	return s_fail != 0;

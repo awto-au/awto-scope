@@ -67,3 +67,13 @@ void a2k_il_acc_add(struct a2k_il_acc *a, const uint8_t *b, size_t n, uint32_t f
 		a->clipped |= b[i] == 0 || b[i] == 255;
 	}
 }
+
+size_t a2k_ring_pick(const uint8_t *d, size_t n, uint32_t first_index, unsigned par, uint8_t *out)
+{
+	size_t o = 0;
+
+	for (size_t i = (par ^ first_index) & 1u; i < n; i += 2) {
+		out[o++] = d[i];
+	}
+	return o;
+}

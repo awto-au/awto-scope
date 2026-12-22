@@ -154,6 +154,7 @@ static int aw2_capture_single(struct scope_frame *f, atomic_val_t gen, unsigned 
 	single_header(f, ch, &cfg, &afe);
 	f->ts = a2k_sample_s(pl.decim) * pl.k;
 	f->ring_ts = a2k_sample_s(pl.decim);
+	f->ring_stride = 1;
 	perf_note(t0, t1, t2, rc);
 	return rc;
 }
@@ -227,6 +228,7 @@ static int aw2_capture_dual(struct scope_frame *f, atomic_val_t gen, const struc
 	a2k_cal_apply(f->gain2, f->s2, sizeof(f->s2));
 	f->ts = a2k_sample_s(pl.deff) * pl.k;
 	f->ring_ts = pl.mm ? a2k_sample_s(pl.decim) / 2.0f : a2k_sample_s(pl.decim);
+	f->ring_stride = 2;
 	perf_note(t0, t1, t2, rc);
 	return rc;
 }
@@ -290,6 +292,7 @@ static int aw2_capture_dual_dig(struct scope_frame *f, atomic_val_t gen, const s
 	a2k_cal_apply(f->gain2, f->s2, sizeof(f->s2));
 	f->ts = a2k_sample_s(pl.deff);
 	f->ring_ts = a2k_sample_s(pl.deff);
+	f->ring_stride = 1;
 	perf_note(t0, t1, t2, rc);
 	return rc;
 }

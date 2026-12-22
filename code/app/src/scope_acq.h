@@ -21,6 +21,9 @@
 #define SCOPE_ACQ_LEVEL_MIN SCOPE_ACQ_HYST
 #define SCOPE_ACQ_LEVEL_MAX (255u - SCOPE_ACQ_HYST)
 
+/* Ring slice (byte parity) of CH1 in dual mode; CH2 is the other. awto-2000#338 */
+#define SCOPE_DUAL_CH1_PAR 1u
+
 struct scope_frame {
 	uint32_t seq;                          /* increments per completed capture */
 	uint32_t start;                        /* capture-start count when this one began */
@@ -46,6 +49,7 @@ struct scope_frame {
 	uint16_t gain2;                        /* same for s2[] */
 	float    ts;                           /* seconds per sample */
 	float    ring_ts;                      /* aw2 gateware: seconds per ring byte (:WAV:MODE RAW); 0 = no ring */
+	uint8_t  ring_stride;                  /* ring bytes per sample of one channel: 2 = analog dual (CH1 odd, CH2 even bytes) */
 	uint8_t  s[FPGA_CAPTURE_DEPTH];        /* CH1, oldest first, trigger at SCOPE_ACQ_TRIG_INDEX */
 	uint8_t  s2[FPGA_CAPTURE_DEPTH];       /* CH2, same time base; valid if mv_per_div2 */
 };

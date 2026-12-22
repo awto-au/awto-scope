@@ -7,6 +7,7 @@
 #include "remote/scpi_img.h"
 #include "remote/scpi_scope.h"
 #include "remote/scpi_misc.h"
+#include "remote/scpi_wave_ring.h"
 
 #include <errno.h>
 #include <math.h>
@@ -307,12 +308,18 @@ static bool wav_raw(scpi_t *ctx)
 	return port(ctx)->raw && port(ctx)->frame.ring_ts > 0.0f && fpga_ring_depth() > FPGA_CAPTURE_DEPTH;
 }
 
+/* Ring bytes per sample of the source channel: 2 in analog dual (the ring alternates CH1 / CH2), else 1. */
+static unsigned int wav_stride(scpi_t *ctx)
+{
+	return wav_raw(ctx) && port(ctx)->frame.ring_stride == 2 ? 2u : 1u;
+}
+
 static scpi_result_t wav_points_q(scpi_t *ctx)
 {
 	uint32_t n = FPGA_CAPTURE_DEPTH;
 
 	if (scope_acq_latest_clean(&port(ctx)->frame)) {
-		n = wav_raw(ctx) ? fpga_ring_depth() : FPGA_CAPTURE_DEPTH - port(ctx)->frame.valid_from;   /* roll: real points only */
+		n = wav_raw(ctx) ? fpga_ring_depth() / wav_stride(ctx) : FPGA_CAPTURE_DEPTH - port(ctx)->frame.valid_from;   /* roll: real points only */
 	}
 	SCPI_ResultUInt32(ctx, n);
 	return SCPI_RES_OK;
@@ -329,8 +336,8 @@ static scpi_result_t wav_preamble_q(scpi_t *ctx)
 	const uint8_t *s;
 	uint16_t mv;
 	const bool raw = wav_raw(ctx);
-	const float xinc = raw ? f->ring_ts : f->ts;
-	const uint32_t points = raw ? fpga_ring_depth() : FPGA_CAPTURE_DEPTH - f->valid_from;
+	const float xinc = raw ? f->ring_ts * (float)wav_stride(ctx) : f->ts;
+	const uint32_t points = raw ? fpga_ring_depth() / wav_stride(ctx) : FPGA_CAPTURE_DEPTH - f->valid_from;
 
 	if (!scpi_chan_data(ctx, port(ctx)->src, &s, &mv)) {
 		return scpi_qfail(ctx);
@@ -349,42 +356,6 @@ static scpi_result_t wav_preamble_q(scpi_t *ctx)
 	return SCPI_RES_OK;
 }
 
-/* RAW: block header, then each ring chunk as it arrives (no copy of the ring); a short stream is zero padded. */
-struct ring_out {
-	scpi_t *ctx;
-	size_t sent, total;
-};
-
-static void ring_emit(const uint8_t *d, size_t n, void *arg)
-{
-	struct ring_out *o = arg;
-
-	n = MIN(n, o->total - o->sent);
-	SCPI_ResultArbitraryBlockData(o->ctx, d, n);
-	o->sent += n;
-}
-
-static scpi_result_t wav_data_ring(scpi_t *ctx)
-{
-	static const uint8_t zeros[16];
-	struct ring_out o = { .ctx = ctx, .total = fpga_ring_depth() };
-
-	SCPI_ResultArbitraryBlockHeader(ctx, o.total);
-	int rc = scope_acq_ring(ring_emit, &o);
-
-	while (o.sent < o.total) {
-		const size_t n = MIN(sizeof(zeros), o.total - o.sent);
-
-		SCPI_ResultArbitraryBlockData(ctx, zeros, n);
-		o.sent += n;
-	}
-	if (rc < 0) {
-		SCPI_ErrorPush(ctx, rc == -ETIMEDOUT ? SCPI_ERROR_EXECUTION_ERROR : SCPI_ERROR_HARDWARE_ERROR);
-		return SCPI_RES_ERR;
-	}
-	return SCPI_RES_OK;
-}
-
 /* Raw ADC codes, oldest first, trigger at sample FPGA_CAPTURE_DEPTH / 2 (:WAV:MODE RAW: the ring, trigger at depth / 2). */
 static scpi_result_t wav_data_q(scpi_t *ctx)
 {
@@ -398,7 +369,7 @@ static scpi_result_t wav_data_q(scpi_t *ctx)
 		return SCPI_RES_ERR;
 	}
 	if (wav_raw(ctx)) {
-		return wav_data_ring(ctx);
+		return scpi_wav_ring_data(ctx, wav_stride(ctx), port(ctx)->src == 0 ? SCOPE_DUAL_CH1_PAR : SCOPE_DUAL_CH1_PAR ^ 1u);
 	}
 	SCPI_ResultArbitraryBlock(ctx, s + port(ctx)->frame.valid_from, FPGA_CAPTURE_DEPTH - port(ctx)->frame.valid_from);
 	return SCPI_RES_OK;

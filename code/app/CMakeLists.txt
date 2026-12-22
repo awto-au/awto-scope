@@ -72,6 +72,7 @@ target_sources(app PRIVATE
     src/remote/scpi_port.c
     src/remote/scpi_feed.c
     src/remote/scpi_cmds.c
+    src/remote/scpi_wave_ring.c
     src/remote/scpi_scope.c
     src/remote/scpi_dmm.c
     src/remote/scpi_awg.c

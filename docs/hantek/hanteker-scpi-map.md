@@ -21,7 +21,7 @@
 | `channel --scale` | 0 set `0x03` / `0x09` | `:CHANnel<n>:SCALe` | existing |
 | `channel --enable/--disable-bandwidth-limit` | 0 set `0x04` / `0x0a` | `:CHANnel<n>:BWLimit` | existing |
 | `channel --offset` | 0 set `0x05` / `0x0b` | `:CHANnel<n>:OFFSet` | existing |
-| `capture` 1 channel, up to 6144 | 0 read `0x16` | `:WAVeform:MODE RAW`, `:WAVeform:DATA?` | existing (CH1; CH2 raw ring waits for #338) |
+| `capture` 1 channel, up to 6144 | 0 read `0x16` | `:WAVeform:MODE RAW`, `:WAVeform:DATA?` | existing (CH1 or CH2; both channels on: only the source channel's ring bytes, half the points at twice xinc, awto-2000#392) |
 | `capture` 2 channels, up to 3072 each | 0 read `0x16`, `0x17` | `:WAVeform:SOURce CHAN2`, `:WAVeform:DATA?` | existing (256 samples per channel; deeper two-channel capture waits for #338) |
 | `awg --type` | 2 set `0x00` | `:SOURce:FUNCtion` (SQU RAMP SIN TRAP ARB1-4) | existing |
 | `awg --frequency` | 2 set `0x01` | `:SOURce:FREQuency` | existing |
