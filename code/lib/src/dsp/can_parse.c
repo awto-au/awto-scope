@@ -46,7 +46,7 @@ static unsigned int crc15(const uint8_t *rec, unsigned int nb, unsigned int n)
 
 bool a2k_can_parse(const uint8_t rec[A2K_CAN_REC_BYTES], struct a2k_can_frame *f)
 {
-	const unsigned int w0 = rec[0] | rec[1] << 8;
+	const unsigned int w0 = (unsigned int)rec[0] | (unsigned int)rec[1] << 8;
 	struct pc c = { rec, 0, w0 & 0xFF };
 	unsigned int v = 0, idh = 0, b1 = 0, ide = 0, idl = 0, rtr = 0, dlc = 0;
 
@@ -55,7 +55,7 @@ bool a2k_can_parse(const uint8_t rec[A2K_CAN_REC_BYTES], struct a2k_can_frame *f
 		return false;
 	}
 	f->ts_us = (uint32_t)rec[2] | (uint32_t)rec[3] << 8 | (uint32_t)rec[4] << 16;
-	f->rate = w0 >> 11 & 3;
+	f->rate = (uint8_t)(w0 >> 11 & 3);
 	f->flags = (w0 & 0x100 ? A2K_CAN_STUFF : 0) | (w0 & 0x200 ? A2K_CAN_OVERLONG : 0);
 	if (!take(&c, 1, &v) || v) {
 		f->flags |= v ? A2K_CAN_FORM : A2K_CAN_SHORT;
@@ -81,7 +81,7 @@ bool a2k_can_parse(const uint8_t rec[A2K_CAN_REC_BYTES], struct a2k_can_frame *f
 	}
 	f->rtr = rtr;
 	ok = ok && take(&c, 4, &dlc);
-	f->dlc = dlc;
+	f->dlc = (uint8_t)dlc;
 	for (unsigned int i = 0, n = rtr ? 0 : (dlc < 8u ? dlc : 8u); ok && i < n; i++) {
 		ok = take(&c, 8, &v);
 		f->data[i] = (uint8_t)v;
