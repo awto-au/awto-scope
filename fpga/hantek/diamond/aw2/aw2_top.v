@@ -28,17 +28,17 @@ module aw2_top #(
     output wire [11:0] dac_d
 );
     // ---- PLL: 25 MHz -> VCO 500 -> 250 / 125 / 62.5 MHz ----
-    wire clkop, clkos, clkos2, clkos3, clkintfb, pll_lock;
+    wire clkop, clkos, clkos2, clkintfb, pll_lock;
     wire [1:0] ph_sel; wire ph_dir, ph_step;
     wire [7:0] pllc_dato, pll_dati;
     wire [4:0] pllc_adr;
     wire pllc_clk, pllc_rst, pllc_stb, pllc_we, pll_ack;
     EHXPLLJ #(
         .CLKI_DIV(1), .CLKFB_DIV(10),
-        .CLKOP_DIV(2), .CLKOS_DIV(4), .CLKOS2_DIV(8), .CLKOS3_DIV(4),
+        .CLKOP_DIV(4), .CLKOS_DIV(4), .CLKOS2_DIV(8), .CLKOS3_DIV(2),
         .CLKOP_ENABLE("ENABLED"), .CLKOS_ENABLE("ENABLED"),
         .CLKOS2_ENABLE("ENABLED"), .CLKOS3_ENABLE("ENABLED"),
-        .CLKOP_CPHASE(1), .CLKOS_CPHASE(3), .CLKOS2_CPHASE(7), .CLKOS3_CPHASE(3),
+        .CLKOP_CPHASE(3), .CLKOS_CPHASE(3), .CLKOS2_CPHASE(7), .CLKOS3_CPHASE(1),
         .CLKOP_FPHASE(0), .CLKOS_FPHASE(0), .CLKOS2_FPHASE(0), .CLKOS3_FPHASE(0),
         .FEEDBK_PATH("INT_DIVD"), .PLL_USE_WB("ENABLED"), .STDBY_ENABLE("DISABLED"),
         .PLLRST_ENA("DISABLED"), .MRST_ENA("DISABLED"), .DPHASE_SOURCE("ENABLED"),
@@ -56,15 +56,15 @@ module aw2_top #(
         .PLLDATO7(pll_dati[7]), .PLLDATO6(pll_dati[6]), .PLLDATO5(pll_dati[5]), .PLLDATO4(pll_dati[4]),
         .PLLDATO3(pll_dati[3]), .PLLDATO2(pll_dati[2]), .PLLDATO1(pll_dati[1]), .PLLDATO0(pll_dati[0]),
         .PLLACK(pll_ack),
-        .CLKOP(clkop), .CLKOS(clkos), .CLKOS2(clkos2), .CLKOS3(clkos3),
+        .CLKOP(clkop), .CLKOS(clkos), .CLKOS2(clkos2), .CLKOS3(),
         .LOCK(pll_lock), .INTLOCK(), .REFCLK(), .CLKINTFB(clkintfb)
-    ) /* synthesis FREQUENCY_PIN_CLKI="25.000000" FREQUENCY_PIN_CLKOP="250.000000" FREQUENCY_PIN_CLKOS="125.000000" FREQUENCY_PIN_CLKOS2="62.500000" FREQUENCY_PIN_CLKOS3="125.000000" ICP_CURRENT="7" LPF_RESISTOR="8" */;
+    ) /* synthesis FREQUENCY_PIN_CLKI="25.000000" FREQUENCY_PIN_CLKOP="125.000000" FREQUENCY_PIN_CLKOS="125.000000" FREQUENCY_PIN_CLKOS2="62.500000" FREQUENCY_PIN_CLKOS3="250.000000" ICP_CURRENT="7" LPF_RESISTOR="8" */;
 
     // ENCA/ENCB 125 MHz, 180 deg apart (ODDR); DAC_CLK repeats ENCB (same board net), so ENCB's phase is fixed by the DAC
     // Bench: with this phase the DB sample leads DA by 4 ns (awto-2000#316); the core's A input is DB
-    ODDRXE oddr_a (.D0(1'b1), .D1(1'b0), .SCLK(clkos3), .RST(1'b0), .Q(enca));
-    ODDRXE oddr_b (.D0(1'b0), .D1(1'b1), .SCLK(clkos3), .RST(1'b0), .Q(encb));
-    ODDRXE oddr_d (.D0(1'b0), .D1(1'b1), .SCLK(clkos3), .RST(1'b0), .Q(dac_clk));
+    ODDRXE oddr_a (.D0(1'b1), .D1(1'b0), .SCLK(clkop), .RST(1'b0), .Q(enca));
+    ODDRXE oddr_b (.D0(1'b0), .D1(1'b1), .SCLK(clkop), .RST(1'b0), .Q(encb));
+    ODDRXE oddr_d (.D0(1'b0), .D1(1'b1), .SCLK(clkop), .RST(1'b0), .Q(dac_clk));
     wire [1:0] p61;
     ODDRXE oddr_61 (.D0(p61[0]), .D1(p61[1]), .SCLK(clkos), .RST(1'b0), .Q(aux61));
 
