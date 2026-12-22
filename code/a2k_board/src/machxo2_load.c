@@ -16,8 +16,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include "a2k/util/hexarg.h"
-#include "a2k/util/img_upload.h"
 #include "a2k_board/fpga_image.h"
+#include "mx2_load_priv.h"
 #include "a2k_board/machxo2_sspi.h"
 #include "a2k_board/fpga.h"
 #ifdef CONFIG_AW2_FPGA
@@ -318,83 +318,13 @@ static int cmd_refresh(const struct shell *sh, size_t argc, char **argv)
 INCBIN_IMAGE(aw2_fpga_image, AW2_FPGA_IMAGE_FILE);
 extern const uint8_t aw2_fpga_image[];
 #endif
-#if defined(CONFIG_AW2_DIAG_MODE) || defined(CONFIG_AW2_CAN_MODE)
-static int load_image(const struct shell *sh, const uint8_t *img, uint32_t img_len, uint32_t img_crc);
-
-/* Diag / CAN images are uploaded by the host (fpga_image.h); one buffer, the last upload wins. */
-static uint8_t s_img_buf[CONFIG_AW2_FPGA_IMG_BUF];
-static struct a2k_img s_img = { .buf = s_img_buf, .cap = sizeof(s_img_buf) };
-
-static uint32_t img_crc(const uint8_t *d, size_t n)
+/* Before the burst: IDCODE, REFRESH, ENABLE (offline), SRAM erase. Caller holds s_lock, parks acquisition, and
+ * calls mx2_load_recover on failure. */
+int mx2_load_prep(const struct shell *sh)
 {
-	return crc32_ieee(d, n);
-}
-
-int fpga_img_begin(uint8_t kind, uint32_t len, uint32_t crc)
-{
-	k_mutex_lock(&s_lock, K_FOREVER);
-	int rc = a2k_img_begin(&s_img, kind, len, crc);
-
-	k_mutex_unlock(&s_lock);
-	return rc;
-}
-
-int fpga_img_put(const uint8_t *d, size_t n)
-{
-	k_mutex_lock(&s_lock, K_FOREVER);
-	int rc = a2k_img_put(&s_img, d, n);
-
-	k_mutex_unlock(&s_lock);
-	return rc;
-}
-
-int fpga_img_end(void)
-{
-	k_mutex_lock(&s_lock, K_FOREVER);
-	int rc = a2k_img_end(&s_img, img_crc);
-
-	k_mutex_unlock(&s_lock);
-	return rc;
-}
-
-bool fpga_img_info(uint8_t kind, uint32_t *len, uint32_t *crc)
-{
-	uint32_t l, c;
-
-	k_mutex_lock(&s_lock, K_FOREVER);
-	const bool ok = a2k_img_get(&s_img, kind, &l, &c) != NULL;
-
-	k_mutex_unlock(&s_lock);
-	if (ok && len) {
-		*len = l;
-	}
-	if (ok && crc) {
-		*crc = c;
-	}
-	return ok;
-}
-
-/* Caller holds s_lock. -ENOEXEC: no uploaded image of this kind, the FPGA is untouched. */
-static int load_uploaded(uint8_t kind)
-{
-	uint32_t len, crc;
-	const uint8_t *img = a2k_img_get(&s_img, kind, &len, &crc);
-
-	return img ? load_image(NULL, img, len, crc) : -ENOEXEC;
-}
-#endif
-
-/* Whole Diamond .bit (header included: a stripped stream aborts, awto-2000#257) -> SRAM; caller holds s_lock and parks acquisition. */
-__maybe_unused static int load_image(const struct shell *sh, const uint8_t *img, uint32_t img_len, uint32_t img_crc)
-{
-	const uint32_t t_all = k_cycle_get_32();
-	uint32_t id = 0, uc, st = 0, t0;
+	uint32_t id = 0, st = 0, t0;
 	int rc;
 
-	if (crc32_ieee(img, img_len) != img_crc) {
-		SH_ERR(sh, "fpga: image CRC mismatch, nothing sent");
-		return -EBADMSG;
-	}
 	if (read32(F_IDCODE, &id) || id != IDCODE_1200) {
 		SH_ERR(sh, "fpga: IDCODE 0x%08x, want 0x%08x, nothing sent", id, IDCODE_1200);
 		return -ENODEV;
@@ -406,7 +336,7 @@ __maybe_unused static int load_image(const struct shell *sh, const uint8_t *img,
 	}
 	rc = xfer(F_ENABLE_OFFLINE, NULL, 0);
 	if (rc) {
-		goto fail;
+		return rc;
 	}
 	k_busy_wait(ENABLE_WAIT_US);
 	for (int i = 0; i < ENABLE_POLLS; i++) {
@@ -418,51 +348,35 @@ __maybe_unused static int load_image(const struct shell *sh, const uint8_t *img,
 	}
 	if (rc) {
 		LOG_ERR("ISC_ENABLE: no ISC_EN/!BUSY after %d polls, status 0x%08x", ENABLE_POLLS, st);
-		goto fail;
+		return rc;
 	}
 	rc = xfer(F_ERASE_SRAM, NULL, 0);
 	if (rc) {
-		goto fail;
+		return rc;
 	}
 	t0 = k_cycle_get_32();
 	k_busy_wait(ERASE_WAIT_US);
-	rc = wait_status("SRAM erase", ST_ERASE_MASK, 0, ERASE_LIMIT_US, t0, &st);
-	if (rc) {
-		goto fail;
-	}
-	/* LSC_BITSTREAM_BURST + whole Diamond .bit (header included: stripped stream aborts, awto-2000#257) */
-	const struct spi_buf tb[2] = {
-		{ .buf = (void *)s_frames[F_BURST].b, .len = s_frames[F_BURST].len },
-		{ .buf = (void *)img, .len = img_len },
-	};
-	const struct spi_buf_set txs = { .buffers = tb, .count = 2 };
+	return wait_status("SRAM erase", ST_ERASE_MASK, 0, ERASE_LIMIT_US, t0, &st);
+}
 
-	struct burst_probe bp;
-
-	burst_probe_start(&bp);
-	t0 = k_cycle_get_32();
-	rc = aw2_spi1_write(mx2_sspi_spec(), &txs);
-	uint32_t burst_us = us_since(t0);
+/* After the burst: DONE, USERCODE, ISC_DISABLE, runtime framing, front-end resend. t_all = k_cycle_get_32() at the start. */
+int mx2_load_post(const struct shell *sh, uint32_t img_len, uint32_t burst_us, uint32_t t_all)
+{
+	uint32_t uc, st = 0, t0 = k_cycle_get_32();
+	int rc = wait_status("config DONE", ST_DONE | ST_FAIL, ST_DONE, BURST_DONE_LIMIT_US, t0, &st);
 
 	if (rc) {
-		LOG_ERR("burst: spi error %d after %u us", rc, burst_us);
-		goto fail;
-	}
-	t0 = k_cycle_get_32();
-	rc = wait_status("config DONE", ST_DONE | ST_FAIL, ST_DONE, BURST_DONE_LIMIT_US, t0, &st);
-	if (rc) {
-		goto fail;
+		return rc;
 	}
 	const uint32_t done_us = last_wait_us;
 
 	rc = read32(F_USERCODE, &uc);
 	if (rc) {
-		goto fail;
+		return rc;
 	}
 	if (CONFIG_AW2_FPGA_IMAGE_USERCODE && uc != CONFIG_AW2_FPGA_IMAGE_USERCODE) {
 		LOG_ERR("USERCODE 0x%08x, want 0x%08x", uc, (uint32_t)CONFIG_AW2_FPGA_IMAGE_USERCODE);
-		rc = -EBADMSG;
-		goto fail;
+		return -EBADMSG;
 	}
 	xfer(F_DISABLE, NULL, 0);
 	xfer(F_NOOP, NULL, 0);
@@ -471,8 +385,58 @@ __maybe_unused static int load_image(const struct shell *sh, const uint8_t *img,
 #endif
 	SH_PRINT(sh, "fpga: loaded %u B, burst %u us, DONE +%u us, at SCK cfg %u Hz, total %u us, USERCODE 0x%08x status 0x%08x",
 		    img_len, burst_us, done_us, (unsigned int)mx2_sspi_spec()->config.frequency, us_since(t_all), uc, st);
-	burst_probe_report(sh, &bp, img_len + s_frames[F_BURST].len, burst_us);
 	afe_resend(sh);
+	return 0;
+}
+
+/* The LSC_BITSTREAM_BURST command; the whole Diamond .bit follows in the same CS-low transaction. */
+const uint8_t *mx2_burst_cmd(size_t *len)
+{
+	*len = s_frames[F_BURST].len;
+	return s_frames[F_BURST].b;
+}
+
+void mx2_load_recover(void)
+{
+	recover(NULL);
+}
+
+/* Whole Diamond .bit (header included: a stripped stream aborts, awto-2000#257) -> SRAM; caller holds s_lock and parks acquisition. */
+__maybe_unused static int load_image(const struct shell *sh, const uint8_t *img, uint32_t img_len, uint32_t img_crc)
+{
+	const uint32_t t_all = k_cycle_get_32();
+	uint32_t t0;
+	int rc;
+
+	if (crc32_ieee(img, img_len) != img_crc) {
+		SH_ERR(sh, "fpga: image CRC mismatch, nothing sent");
+		return -EBADMSG;
+	}
+	rc = mx2_load_prep(sh);
+	if (rc) {
+		goto fail;
+	}
+	const struct spi_buf tb[2] = {
+		{ .buf = (void *)s_frames[F_BURST].b, .len = s_frames[F_BURST].len },
+		{ .buf = (void *)img, .len = img_len },
+	};
+	const struct spi_buf_set txs = { .buffers = tb, .count = 2 };
+	struct burst_probe bp;
+
+	burst_probe_start(&bp);
+	t0 = k_cycle_get_32();
+	rc = aw2_spi1_write(mx2_sspi_spec(), &txs);
+	const uint32_t burst_us = us_since(t0);
+
+	if (rc) {
+		LOG_ERR("burst: spi error %d after %u us", rc, burst_us);
+		goto fail;
+	}
+	rc = mx2_load_post(sh, img_len, burst_us, t_all);
+	if (rc) {
+		goto fail;
+	}
+	burst_probe_report(sh, &bp, img_len + s_frames[F_BURST].len, burst_us);
 	return 0;
 fail:
 	recover(sh);
@@ -503,9 +467,8 @@ int fpga_diag_enter(uint32_t *load_us)
 
 	k_mutex_lock(&s_lock, K_FOREVER);
 	PARK_ACQ();
-	int rc = load_uploaded(FPGA_IMG_DIAG);
+	int rc = mx2_stream_load(FPGA_IMG_DIAG, &s_diag);
 
-	s_diag = rc == 0;
 	UNPARK_ACQ();
 	k_mutex_unlock(&s_lock);
 	if (load_us) {
@@ -549,9 +512,8 @@ int fpga_can_enter(uint32_t *load_us)
 
 	k_mutex_lock(&s_lock, K_FOREVER);
 	PARK_ACQ();
-	int rc = load_uploaded(FPGA_IMG_CAN);
+	int rc = mx2_stream_load(FPGA_IMG_CAN, &s_can);
 
-	s_can = rc == 0;
 	UNPARK_ACQ();
 	k_mutex_unlock(&s_lock);
 	if (load_us) {
@@ -723,71 +685,6 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sub_fpga_load,
 	SHELL_CMD_ARG(v07-refresh, NULL, "REFRESH: reload V07 from CF", cmd_load_v07, 1, 0),
 	SHELL_CMD_ARG(sram, NULL, "sram --yes: load the linked image into config SRAM", cmd_load_sram, 1, 1),
 	SHELL_SUBCMD_SET_END);
-#if defined(CONFIG_AW2_DIAG_MODE) || defined(CONFIG_AW2_CAN_MODE)
-static int img_kind(const char *n)
-{
-	return !strcmp(n, "diag") ? FPGA_IMG_DIAG : !strcmp(n, "can") ? FPGA_IMG_CAN : 0;
-}
-
-static int cmd_img_begin(const struct shell *sh, size_t argc, char **argv)
-{
-	const int kind = img_kind(argv[1]);
-	int rc = kind ? fpga_img_begin(kind, strtoul(argv[2], NULL, 0), strtoul(argv[3], NULL, 16)) : -EINVAL;
-
-	shell_print(sh, "img begin rc %d", rc);
-	return rc;
-}
-
-/* put <hex bytes>: up to 100 bytes per line (shell line limit) */
-static int cmd_img_put(const struct shell *sh, size_t argc, char **argv)
-{
-	uint8_t b[100];
-	const size_t hl = strlen(argv[1]);
-	int rc = hl % 2 || hl / 2 > sizeof(b) ? -EINVAL : 0;
-
-	for (size_t i = 0; !rc && i < hl / 2; i++) {
-		char t[3] = { argv[1][2 * i], argv[1][2 * i + 1], 0 };
-		char *e;
-
-		b[i] = strtoul(t, &e, 16);
-		rc = *e ? -EINVAL : 0;
-	}
-	rc = rc ?: fpga_img_put(b, hl / 2);
-	shell_print(sh, "img put rc %d", rc);
-	return rc;
-}
-
-static int cmd_img_end(const struct shell *sh, size_t argc, char **argv)
-{
-	int rc = fpga_img_end();
-
-	shell_print(sh, "img end rc %d", rc);
-	return rc;
-}
-
-static int cmd_img_info(const struct shell *sh, size_t argc, char **argv)
-{
-	uint32_t len, crc;
-
-	for (unsigned int k = FPGA_IMG_DIAG; k <= FPGA_IMG_CAN; k++) {
-		if (fpga_img_info(k, &len, &crc)) {
-			shell_print(sh, "img %s: %u B crc32 %08x", k == FPGA_IMG_CAN ? "can" : "diag", len, crc);
-			return 0;
-		}
-	}
-	shell_print(sh, "img: none loaded");
-	return 0;
-}
-
-SHELL_STATIC_SUBCMD_SET_CREATE(sub_fpga_img,
-	SHELL_CMD_ARG(begin, NULL, "begin <diag|can> <len> <crc32 hex>: start an image upload", cmd_img_begin, 4, 0),
-	SHELL_CMD_ARG(put, NULL, "put <hex>: append bytes (max 100)", cmd_img_put, 2, 0),
-	SHELL_CMD(end, NULL, "end: check length + CRC32, make the image loadable", cmd_img_end),
-	SHELL_CMD(info, NULL, "info: the uploaded image", cmd_img_info),
-	SHELL_SUBCMD_SET_END);
-SHELL_SUBCMD_ADD((fpga), img, &sub_fpga_img, "host image upload for Diag / CAN: begin | put | end | info", NULL, 1, 0);
-#endif
-
 SHELL_STATIC_SUBCMD_SET_CREATE(sub_fpga_probe,
 	SHELL_CMD_ARG(rd, NULL, "rd <reg hex> [n]: probe image read", cmd_probe_rd, 2, 1),
 	SHELL_CMD_ARG(wr, NULL, "wr <reg hex> <byte hex>...: probe image write", cmd_probe_wr, 3, 31),

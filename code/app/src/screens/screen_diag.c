@@ -1,4 +1,4 @@
-/* Diag screen (awto-2000#328): Menu > Diag parks acquisition, loads the Test & Diag image from MCU flash into the FPGA
+/* Diag screen (awto-2000#328): Menu > Diag parks acquisition, loads the Test & Diag image, streamed by the host, into the FPGA
  * and shows a raw capture summary plus an AWG player (td_shell.c). Leaving refreshes the FPGA to the scope image in
  * config flash, restores front end / AWG and resumes acquisition. Keys: ENTER wave, UP/DN rate, F4 / LEFT exit. */
 #include "screens/screen_diag.h"
@@ -112,6 +112,8 @@ static void screen_diag_enter(void *ctx)
 	lv_screen_load(s_scr);
 
 	if (!s_hold) {
+		set_text(s_l[0], "Diag: loading image from PC ...");
+		lv_refr_now(NULL);   /* fpga_diag_enter blocks until the host has streamed the image */
 		s_was_running = scope_acq_running();
 		s_hold = scope_acq_cal_begin() == 0;   /* stops acquisition, takes the capture hardware */
 		s_err = s_hold ? fpga_diag_enter(&s_load_us) : -EBUSY;
@@ -151,6 +153,11 @@ static void release(void)
 		scope_acq_start();
 	}
 	s_hold = false;
+}
+
+bool screen_diag_loaded(void)
+{
+	return s_loaded;
 }
 
 static void screen_diag_exit(void *ctx)

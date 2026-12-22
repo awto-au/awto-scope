@@ -22,4 +22,22 @@ int aw2_spi1_hz_set(uint32_t hz);
 uint32_t aw2_spi1_hz_actual(uint32_t hz);   /* 0 = unsupported */
 int aw2_spi1_write(const struct spi_dt_spec *spec, const struct spi_buf_set *tx);
 
+/* The SPI1 bus lock every transfer above takes; held by the stream below for its whole length. */
+void aw2_spi1_bus_lock(void);
+void aw2_spi1_bus_unlock(void);
+
+/* Stream: ONE CS-low transaction fed by many puts, possibly from another thread (a host upload, one SCPI call per block).
+ * The owner thread (begin / wait / release) holds the bus lock from begin to release, so all other SPI1 users wait.
+ * Clock pauses between puts need CS held low; SCK idles at CPOL. */
+/* Takes the bus lock; CS goes low with the first put. idle_ms: longest allowed gap between puts. */
+int aw2_spi1_stream_begin(const struct spi_dt_spec *spec, uint32_t idle_ms);
+/* Any thread. -ECANCELED when no stream is open (never begun, finished, aborted by idle expiry). */
+int aw2_spi1_stream_put(const uint8_t *d, size_t n);
+/* Putter: the stream is complete (rc 0) or failed (rc != 0). Wakes the owner. */
+void aw2_spi1_stream_finish(int rc);
+/* Owner: blocks until finish (its rc) or idle expiry (-ETIMEDOUT, the stream is aborted, logged). */
+int aw2_spi1_stream_wait(void);
+/* Owner: CS high, SPI released, bus lock dropped. Also after a failed wait. Returns the longest put gap, ms. */
+uint32_t aw2_spi1_stream_release(void);
+
 #endif

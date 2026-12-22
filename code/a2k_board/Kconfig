@@ -113,13 +113,41 @@ config AW2_CAN_MODE
       The image is built and uploaded by awto-2000 scripts/fpga_image_tool.py (fpga_image.h).
       Exit refreshes the FPGA back to the scope image in config flash.
 
-config AW2_FPGA_IMG_BUF
-    int "RAM buffer for a host-uploaded Diag / CAN image, bytes"
+config AW2_FPGA_IMG_MAX
+    int "Longest host-streamed Diag / CAN image, bytes"
     default 22528
     depends on AW2_DIAG_MODE || AW2_CAN_MODE
     help
-      Largest image: CAN bench image with the AWG test source 22,037 B (product CAN 19,533 B, Diag 16,579 B).
-      Overflowing RAM fails the link; an upload longer than this is rejected.
+      The image is streamed into FPGA SRAM, never held. Largest known: CAN bench image with the AWG test source,
+      22,037 B. A longer BEGin is rejected.
+
+config AW2_FPGA_IMG_IDLE_MS
+    int "Longest gap between DATA blocks of a streamed image, ms"
+    default 50
+    depends on AW2_DIAG_MODE || AW2_CAN_MODE
+    help
+      Worst block gap seen 40 ms (host jitter; typical 8 ms), x1.25: awto-2000#391. Expiry aborts the stream (CS high, bus released) and REFRESHes the FPGA back to the scope image.
+
+config AW2_FPGA_IMG_LOAD_MS
+    int "END waits this long for the streamed load to finish, ms"
+    default 80
+    help
+      Whole END seen 64 ms (load tail + mode open) x1.25: awto-2000#391.
+    depends on AW2_DIAG_MODE || AW2_CAN_MODE
+
+config AW2_FPGA_IMG_BEGIN_MS
+    int "BEGin waits this long for the mode's open routine to start the stream, ms"
+    default 335
+    help
+      Worst BEGin seen 266 ms (UI thread stops acquisition, SSPI prep) x1.25: awto-2000#391.
+    depends on AW2_DIAG_MODE || AW2_CAN_MODE
+
+config AW2_FPGA_IMG_OPEN_MS
+    int "END waits this long for the mode to finish opening after the load, ms"
+    default 80
+    help
+      Whole END seen 64 ms (load tail + mode open) x1.25: awto-2000#391.
+    depends on AW2_DIAG_MODE || AW2_CAN_MODE
 
 config AW2_CAN_TEST
     bool "CAN bench test source: shell can play drives the AWG of the --awg CAN image (the host must upload that build)"

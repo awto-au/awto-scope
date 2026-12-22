@@ -64,6 +64,16 @@ static int br_for(uint32_t clk, uint32_t hz)
 	return (clk >> (br + 1)) > hz ? -1 : br;
 }
 
+void aw2_spi1_bus_lock(void)
+{
+	k_mutex_lock(&s_lock, K_FOREVER);
+}
+
+void aw2_spi1_bus_unlock(void)
+{
+	k_mutex_unlock(&s_lock);
+}
+
 uint32_t aw2_spi1_pclk(void)
 {
 	return pclk();
