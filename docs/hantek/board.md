@@ -265,7 +265,8 @@ ADC1 purpose [V], HSE = 8 MHz [V].
 **Don't expect metrology. This is a toy-grade scope front-end** (real-world observation):
 - **No voltage reference** on the scope path -> readings track the supply rail. **Traces
   visibly jump when switching battery <-> USB power** (the rail moves, nothing compensates).
-- **The AD9288 is run ~6x over its rated clock** (40 MS/s part driven at ~250 MS/s) --
+- **The AD9288 is run ~3.1x over its rated clock** (40 MS/s part; each converter clocked at
+  125 MHz, A/B antiphase = 250 MS/s interleaved) --
   cheap-scope practice (Tekway and others have done it for years; add a heatsink), but it
   costs accuracy/linearity.
 - **The DMM (CS7721) is the more trustworthy path** -- a dedicated dual-slope multimeter
