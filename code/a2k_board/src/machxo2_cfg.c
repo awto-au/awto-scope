@@ -11,6 +11,7 @@
 #include <string.h>
 #include "a2k/util/hexarg.h"
 #include "a2k_board/machxo2_sspi.h"
+#include "a2k_board/fpga_cfg_upload.h"
 #include "ufm_priv.h"
 
 #if DT_NODE_HAS_STATUS(SSPI_NODE, okay) && defined(CONFIG_AW2_FPGA_CFG_WRITE)
@@ -275,6 +276,148 @@ static int cmd_done(const struct shell *sh, size_t argc, char **argv)
 		s_open = false;
 	}
 	shell_print(sh, "cfg done: %s (%d), status 0x%08x DONE=%d, %u us", rc ? "FAIL" : "ok", rc, st, !!(st & ST_DONE), took);
+	return rc;
+}
+
+/* Host upload (SCPI :FPGA:IMAGe:* kind CFG, awto-2000#399): erase at begin, program each block as it arrives,
+ * END checks the received CRC32, the read-back CRC32, then programs DONE. Nothing is held in RAM beyond one page. */
+static struct {
+	bool open;
+	uint32_t want_crc, crc, got, page;
+	uint8_t carry[PAGE];
+	uint8_t ncarry;
+} s_up;
+
+static int up_fail(int rc)
+{
+	s_up.open = false;
+	s_open = false;
+	return rc;
+}
+
+int fpga_cfg_up_begin(uint32_t len, uint32_t crc)
+{
+	const uint8_t arg[3] = { ERASE_CFG_ARG, 0, 0 };
+	uint32_t took = 0;
+	int rc;
+
+	s_up.open = false;
+	if (len != CFG_PAGES * PAGE) {
+		return -EINVAL;
+	}
+	k_mutex_lock(&ufm_lock, K_FOREVER);
+	s_open = false;
+	rc = session_begin();
+	if (!rc) {
+		rc = frame(OP_ERASE, arg, NULL, 0);
+		rc = rc ?: wait_idle("erase cfg", ERASE_LIMIT_US, 1000, &took);
+		mx2_sspi_disable();
+	}
+	k_mutex_unlock(&ufm_lock);
+	if (rc) {
+		return rc;
+	}
+	memset(&s_up, 0, sizeof(s_up));
+	s_up.open = true;
+	s_up.want_crc = crc;
+	s_open = true;
+	s_max_us = 0;
+	return 0;
+}
+
+/* Programs the whole pages in d (page = s_up.page onward) in one SSPI session. */
+static int up_prog(const uint8_t *d, size_t pages)
+{
+	static const uint8_t arg[3] = { 0, 0, 1 };
+	uint32_t took;
+	int rc;
+
+	k_mutex_lock(&ufm_lock, K_FOREVER);
+	rc = session_begin();
+	if (!rc) {
+		rc = set_cfg_addr(s_up.page);
+		for (size_t i = 0; !rc && i < pages; i++) {
+			rc = frame(OP_PROG_CFG, arg, &d[i * PAGE], PAGE);
+			rc = rc ?: wait_idle("prog cfg page", PROG_LIMIT_US, 0, &took);
+			s_max_us = MAX(s_max_us, took);
+		}
+		mx2_sspi_disable();
+	}
+	k_mutex_unlock(&ufm_lock);
+	s_up.page += pages;
+	return rc;
+}
+
+int fpga_cfg_up_put(const uint8_t *d, size_t n)
+{
+	size_t take;
+
+	if (!s_up.open) {
+		return -EPROTO;
+	}
+	if (n > CFG_PAGES * PAGE - s_up.got) {
+		return up_fail(-ENOSPC);
+	}
+	s_up.crc = crc32_ieee_update(s_up.crc, d, n);
+	s_up.got += n;
+	if (s_up.ncarry) {
+		take = MIN((size_t)(PAGE - s_up.ncarry), n);
+		memcpy(&s_up.carry[s_up.ncarry], d, take);
+		s_up.ncarry += take;
+		d += take;
+		n -= take;
+		if (s_up.ncarry == PAGE) {
+			s_up.ncarry = 0;
+			if (up_prog(s_up.carry, 1)) {
+				return up_fail(-EIO);
+			}
+		}
+	}
+	if (n / PAGE && up_prog(d, n / PAGE)) {
+		return up_fail(-EIO);
+	}
+	d += n / PAGE * PAGE;
+	n %= PAGE;
+	memcpy(s_up.carry, d, n);
+	s_up.ncarry = n;
+	return 0;
+}
+
+int fpga_cfg_up_end(void)
+{
+	uint32_t crc = 0, st = 0, took = 0;
+	int rc;
+
+	if (!s_up.open) {
+		return -EPROTO;
+	}
+	if (s_up.got != CFG_PAGES * PAGE) {
+		return up_fail(-EMSGSIZE);
+	}
+	if (s_up.crc != s_up.want_crc) {
+		return up_fail(-EBADMSG);
+	}
+	k_mutex_lock(&ufm_lock, K_FOREVER);
+	rc = session_begin();
+	if (!rc) {
+		rc = cfg_crc_locked(&crc);
+		if (!rc && crc != s_up.want_crc) {
+			LOG_ERR("cfg upload: read-back crc32 0x%08x, want 0x%08x", crc, s_up.want_crc);
+			rc = -EILSEQ;
+		}
+		if (!rc) {
+			rc = frame(OP_PROG_DONE, Z3, NULL, 0);
+			rc = rc ?: wait_idle("program done", DONE_LIMIT_US, 0, &took);
+		}
+		if (!rc) {
+			rc = mx2_sspi_op32(MX2_OP_READ_STATUS, &st);
+			rc = rc ?: (st & ST_DONE) ? 0 : -EIO;
+		}
+		mx2_sspi_disable();
+	}
+	k_mutex_unlock(&ufm_lock);
+	s_up.open = false;
+	s_open = false;
 	return rc;
 }
 

@@ -1,12 +1,26 @@
 /* SCPI :FPGA:IMAGe: host upload of the Diag / CAN FPGA image (awto-2000#391, docs/hantek/scpi.md). */
 #include <zephyr/kernel.h>
 
-#if defined(CONFIG_AW2_DIAG_MODE) || defined(CONFIG_AW2_CAN_MODE)
+#if defined(CONFIG_AW2_DIAG_MODE) || defined(CONFIG_AW2_CAN_MODE) || defined(CONFIG_AW2_FPGA_CFG_WRITE)
 #include <errno.h>
 #include "a2k_board/fpga_image.h"
+#include "a2k_board/fpga_cfg_upload.h"
 #include "remote/scpi_img.h"
 
-static const scpi_choice_def_t s_kind[] = { { "DIAG", FPGA_IMG_DIAG }, { "CAN", FPGA_IMG_CAN }, SCPI_CHOICE_LIST_END };
+static const scpi_choice_def_t s_kind[] = { { "DIAG", FPGA_IMG_DIAG }, { "CAN", FPGA_IMG_CAN }, { "CFG", FPGA_IMG_CFG }, SCPI_CHOICE_LIST_END };
+
+#if !defined(CONFIG_AW2_DIAG_MODE) && !defined(CONFIG_AW2_CAN_MODE)
+static int fpga_img_begin(uint8_t k, uint32_t l, uint32_t c) { return -ENOEXEC; }
+static int fpga_img_put(const uint8_t *d, size_t n) { return -ENOEXEC; }
+static int fpga_img_end(void) { return -ENOEXEC; }
+#endif
+#ifndef CONFIG_AW2_FPGA_CFG_WRITE
+static int fpga_cfg_up_begin(uint32_t l, uint32_t c) { return -ENOEXEC; }
+static int fpga_cfg_up_put(const uint8_t *d, size_t n) { return -ENOEXEC; }
+static int fpga_cfg_up_end(void) { return -ENOEXEC; }
+#endif
+
+static bool s_cfg;   /* the open upload is a CFG write */
 
 static scpi_result_t res(scpi_t *ctx, int rc)
 {
@@ -28,7 +42,8 @@ scpi_result_t scpi_img_begin(scpi_t *ctx)
 	    !SCPI_ParamUInt32(ctx, &crc, TRUE)) {
 		return SCPI_RES_ERR;
 	}
-	return res(ctx, fpga_img_begin(kind, len, crc));
+	s_cfg = kind == FPGA_IMG_CFG;
+	return res(ctx, s_cfg ? fpga_cfg_up_begin(len, crc) : fpga_img_begin(kind, len, crc));
 }
 
 /* :FPGA:IMAGe:DATA #<block>: appends, at most the SCPI input line (about 1 KB) per call. */
@@ -40,13 +55,13 @@ scpi_result_t scpi_img_data(scpi_t *ctx)
 	if (!SCPI_ParamArbitraryBlock(ctx, &blk, &len, TRUE)) {
 		return SCPI_RES_ERR;
 	}
-	return res(ctx, fpga_img_put((const uint8_t *)blk, len));
+	return res(ctx, s_cfg ? fpga_cfg_up_put((const uint8_t *)blk, len) : fpga_img_put((const uint8_t *)blk, len));
 }
 
 /* :FPGA:IMAGe:END: length and CRC32 must match BEGin, else an error and no image. */
 scpi_result_t scpi_img_end(scpi_t *ctx)
 {
-	return res(ctx, fpga_img_end());
+	return res(ctx, s_cfg ? fpga_cfg_up_end() : fpga_img_end());
 }
 
 /* :FPGA:IMAGe? -> "DIAG"|"CAN"|"NONE",<length>,<crc32> */

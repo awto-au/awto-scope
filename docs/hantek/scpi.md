@@ -103,6 +103,7 @@ The aw2 firmware speaks SCPI text. The commands are IEEE 488.2 common commands p
 | `:CURSor:MANual:SOURce CHAN1\|CHAN2` `[?]`, `:TYPE VOLTage\|TIME` `[?]` | Cursor channel and axis shown. |
 | `:CURSor:MANual:CAY\|CBY <V>` `[?]`, `:CAX\|CBX <s>` `[?]` | Cursor A / B on each axis, at the shown scale (volts include probe, time includes trigger delay). 256 positions across the graticule; off the graticule gives -222. |
 | `:CURSor:MANual:YDELta?` `XDELta?` `IXDELta?` | B - A in volts, B - A in seconds, 1 / XDELta (`9.9E37` if zero). |
+| `:FPGA:IMAGe:BEGin CFG,<34800>,<crc32>` | Write the MachXO2 config flash (CFG sector only): erases at BEGin (about 1.2 s), DATA blocks are programmed as they arrive (no RAM buffer), END checks the received CRC32, reads the flash back, compares, then programs DONE. -222 wrong length, -230 CRC mismatch, -221 no BEGin; END never succeeds unverified. Host: awto-2000 `fpga_cfg_write.py` (1.7 s total, awto-2000#399). |
 | `:FPGA:IMAGe:BEGin DIAG\|CAN,<length>,<crc32>` | Start a host upload of the Diag or CAN FPGA image (RAM buffer 22,528 B, one image, a new BEGin drops the old). -222 length 0 / too large. |
 | `:FPGA:IMAGe:DATA #<block>` | Append bytes, at most about 1,000 per line (SCPI input line 1,056 B). -222 more than begun, -221 no BEGin. |
 | `:FPGA:IMAGe:END` | Check length and zlib CRC32; -230 on mismatch (image dropped). Shell equivalent: `fpga img begin <diag\|can> <len> <crc hex>`, `put <hex>` (100 B per line), `end`, `info`. |

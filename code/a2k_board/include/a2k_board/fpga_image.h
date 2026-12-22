@@ -8,7 +8,7 @@
 /* Diag / CAN FPGA images are not in MCU flash: the host uploads one (SCPI :FPGA:IMAGe:*, shell `fpga img`)
  * into a RAM buffer; Menu > Diag / CAN and :CAN:OPEN load it into FPGA SRAM. One image at a time, the last upload wins.
  * Without a matching image the enter functions return -ENOEXEC and the FPGA is untouched. */
-enum { FPGA_IMG_DIAG = 1, FPGA_IMG_CAN = 2 };
+enum { FPGA_IMG_DIAG = 1, FPGA_IMG_CAN = 2, FPGA_IMG_CFG = 3 };   /* CFG: written to config flash, not held (fpga_cfg_upload.h) */
 
 #if defined(CONFIG_AW2_DIAG_MODE) || defined(CONFIG_AW2_CAN_MODE)
 /* -EINVAL kind/len, -EFBIG len > CONFIG_AW2_FPGA_IMG_BUF; drops the previous image. */
