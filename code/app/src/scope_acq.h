@@ -102,7 +102,10 @@ bool scope_acq_fresh(struct scope_frame *out);
 /* The next frame after *seen (a consumer reading consecutive frames: one capture each, not two as scope_acq_fresh);
  * false after the scope_acq_fresh bound or when stopped. */
 bool scope_acq_next(struct scope_frame *out, uint32_t *seen);
-/* Until no change (front end, timebase, AWG) is waiting to be captured and settled (awto-2000#303);
+/* The newest frame; after a position change (offset DAC) it waits for the settle (FPGA_OFFSET_SETTLE_MS) and returns a frame that began
+ * after it. The display uses scope_acq_latest and never waits. Returns false if there has been no capture (awto-2000#319). */
+bool scope_acq_latest_clean(struct scope_frame *out);
+/* Until no change (front end, timebase, AWG, offset DAC position) is waiting to be captured and settled (awto-2000#303);
  * 0 at once if the scope is stopped. -ETIMEDOUT after the same bound as scope_acq_fresh. */
 int scope_acq_settle_wait(void);
 

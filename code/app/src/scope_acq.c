@@ -404,6 +404,13 @@ static bool armed_waiting(void)
 	       atomic_get(&s_arm_tb) == scope_acq_get_timebase();
 }
 
+static bool pos_pending(void);
+static bool pos_settling(void);
+static bool pos_wait(const struct acq_backend *be);
+static bool pos_clean(const struct scope_frame *f);
+static int64_t fresh_limit_ms(const struct acq_backend *be);
+
+static atomic_t s_pos_gate;   /* newest capture that began inside an offset settle window */
 /* Fresh-frame bound: 2 x (worst_ms + pending relay switching) x 1.25 (a2k_acq_limit_ms), plus for a pending change
  * 1.25 x (worst_ms for the discarded capture + one capture straddling the change). */
 static int64_t fresh_limit_ms(const struct acq_backend *be)
@@ -419,7 +426,7 @@ static int64_t fresh_limit_ms(const struct acq_backend *be)
 /* Wait for a capture begun after the call: the in-flight one finishes, then a new one
  * (fresh_limit_ms). False if none came: a stale frame is never returned as fresh.
  * Normal sweep waiting for a trigger: the forced frame counts, no other capture is coming. */
-bool scope_acq_fresh(struct scope_frame *out)
+static bool fresh_raw(struct scope_frame *out)
 {
 	uint32_t seen = 0;
 	uint32_t after = (uint32_t)atomic_get(&s_started);
@@ -453,6 +460,18 @@ bool scope_acq_fresh(struct scope_frame *out)
 	return any;
 }
 
+bool scope_acq_fresh(struct scope_frame *out)
+{
+	bool ok = fresh_raw(out);
+
+	/* a position change still settling: wait it out, then one more capture (it began after the settle window) */
+	for (int i = 0; i < 2 && ok && s_be && (pos_pending() || pos_settling() || !pos_clean(out)); i++) {
+		(void)pos_wait(s_be);
+		ok = fresh_raw(out);
+	}
+	return ok;
+}
+
 bool scope_acq_next(struct scope_frame *out, uint32_t *seen)
 {
 	const struct acq_backend *be = s_be;
@@ -464,7 +483,7 @@ bool scope_acq_next(struct scope_frame *out, uint32_t *seen)
 	const int64_t limit_ms = fresh_limit_ms(be);
 
 	while (scope_acq_running()) {
-		if (scope_acq_latest(out, seen)) {   /* hands the capture thread its next go */
+		if (scope_acq_latest(out, seen) && pos_clean(out)) {   /* hands the capture thread its next go */
 			return true;
 		}
 		if (k_uptime_get() - t0 > limit_ms) {
@@ -479,7 +498,7 @@ bool scope_acq_next(struct scope_frame *out, uint32_t *seen)
 
 bool scope_acq_settling(void)
 {
-	bool busy = s_be && scope_acq_running() && change_pending() && !armed_waiting();
+	bool busy = s_be && scope_acq_running() && ((change_pending() && !armed_waiting()) || pos_pending() || pos_settling());
 
 	if (busy) {
 		k_sem_give(&s_go);   /* captures run on demand: a poller must keep the settle going */
@@ -505,7 +524,7 @@ int scope_acq_settle_wait(void)
 		k_sem_give(&s_go);   /* nobody consuming frames: let the change be captured */
 		k_sleep(K_MSEC(WAIT_POLL_MS));
 	}
-	return 0;
+	return pos_wait(be) ? 0 : -ETIMEDOUT;
 }
 
 bool scope_acq_cancelled(atomic_val_t gen)
@@ -1060,6 +1079,68 @@ static int cmd_adcab_cap(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+/* adcab step <ch 0|1> <pos0> <pos1> [n [gap_ms]]: offset word for position pos0 (codes), 1.5 s hold, then pos1 and n back-to-back forced
+ * captures (mean of both ADC halves) timestamped from the write: the DAC tail without the shell round trip (awto-2000#319).
+ * Prints "t_us:mcode" pairs. */
+#define STEP_MAX 500
+static int cmd_adcab_step(const struct shell *sh, size_t argc, char **argv)
+{
+	static uint32_t s_t[STEP_MAX];
+	static int32_t s_m[STEP_MAX];
+	const unsigned int ch = CLAMP(strtoul(argv[1], NULL, 0), 0, 1);
+	const int p0 = strtol(argv[2], NULL, 0), p1 = strtol(argv[3], NULL, 0);
+	struct fpga_afe afe;
+	uint16_t w0, w1;
+	const unsigned int n = argc > 4 ? CLAMP(strtoul(argv[4], NULL, 0), 1, STEP_MAX) : STEP_MAX;
+	const unsigned int gap = argc > 5 ? CLAMP(strtoul(argv[5], NULL, 0), 0, 100) : 0;
+	const bool was = scope_acq_running();
+	float a, b;
+	int rc = scope_acq_cal_begin();
+
+	if (rc) {
+		shell_error(sh, "adcab step: acq not parked (%d)", rc);
+		return rc;
+	}
+	scope_acq_afe(ch, &afe);
+	if (!scope_acq_vpos_word(ch, p0, afe.mv_per_div, false, &w0) || !scope_acq_vpos_word(ch, p1, afe.mv_per_div, false, &w1)) {
+		scope_acq_cal_end();
+		shell_error(sh, "adcab step: no cal zero word for the channel and range");
+		return -ENOENT;
+	}
+	(void)fpga_offset_set(ch, w0);
+	k_msleep(1500);   /* >> the tail being measured; the word is at w0 before the step */
+	const uint32_t c0 = k_cycle_get_32();
+
+	(void)fpga_offset_set(ch, w1);
+	unsigned int got = 0;
+
+	for (; got < n; got++) {
+		rc = scope_acq_cal_capture(ch, 512, &a, &b);
+		if (rc && rc != -ERANGE) {
+			break;
+		}
+		s_t[got] = (uint32_t)k_cyc_to_us_floor64(k_cycle_get_32() - c0);
+		s_m[got] = (int32_t)lroundf((a + b) * 500.0f);
+		rc = 0;
+		k_msleep(gap);
+	}
+	scope_acq_cal_end();
+	if (was) {
+		scope_acq_start();
+	}
+	for (unsigned int i = 0; i < got; i += 8) {
+		char ln[160];
+		size_t o = 0;
+
+		for (unsigned int j = i; j < MIN(i + 8, got); j++) {
+			o += snprintf(ln + o, sizeof(ln) - o, " %u:%d", (unsigned int)s_t[j], (int)s_m[j]);
+		}
+		shell_print(sh, "adcab step%s", ln);
+	}
+	shell_print(sh, "adcab step done ch %u pos %d -> %d (word %u -> %u) n %u", ch + 1, p0, p1, w0, w1, got);
+	return rc;
+}
+
 static int cmd_adcab_trim(const struct shell *sh, size_t argc, char **argv)
 {
 	ARG_UNUSED(argc);
@@ -1071,6 +1152,7 @@ static int cmd_adcab_trim(const struct shell *sh, size_t argc, char **argv)
 
 SHELL_STATIC_SUBCMD_SET_CREATE(sub_adcab, SHELL_CMD_ARG(trim, NULL, "trim <on|off>: apply the calibrated B trim (off = bench baseline)", cmd_adcab_trim, 2, 0),
 			       SHELL_CMD_ARG(cap, NULL, "cap [frames] [ch]: per-ADC means at the channel's range", cmd_adcab_cap, 1, 2),
+			       SHELL_CMD_ARG(step, NULL, "step <ch> <pos0> <pos1> [n]: position step in codes, timestamped captures", cmd_adcab_step, 4, 2),
 			       SHELL_SUBCMD_SET_END);
 SHELL_CMD_REGISTER(adcab, &sub_adcab, "adcab: calibrated ADC B trim and per-capture offset per range (awto-2000#340)", cmd_adcab);
 #endif
@@ -1689,6 +1771,7 @@ int scope_acq_ring(scope_ring_fn fn, void *ctx)
 	if (!s_be || s_be != &acq_aw2 || fpga_ring_depth() <= FPGA_CAPTURE_DEPTH || scope_acq_get_timebase() >= A2K_TB_AW2_ROLL) {
 		return -ENOTSUP;   /* roll points never fill the ring */
 	}
+	(void)pos_wait(s_be);   /* the capture below begins after a position settle */
 	k_sem_reset(&s_ring.ready);
 	k_sem_reset(&s_ring.done);
 	s_ring.after = (uint32_t)atomic_get(&s_started);
@@ -1726,6 +1809,85 @@ static const struct acq_backend *pick(void)
 	return fpga_status()->ok ? &acq_aw2 : NULL;
 }
 
+/* Offset DAC settle (FPGA_OFFSET_SETTLE_MS, awto-2000#319): the display never waits; SCPI measurement / waveform queries and *OPC?
+ * wait until the position is applied and settled, then take a frame captured after that. */
+static int32_t s_pos_seen[SCOPE_CHANNELS] = { INT32_MIN, INT32_MIN };   /* vpos each channel's word was last synced for */
+static uint32_t s_pos_write_ms;                                          /* k_uptime_get_32() of the last offset word write */
+static bool s_pos_written;
+
+static bool pos_settling(void)
+{
+	return s_pos_written && (uint32_t)(k_uptime_get_32() - s_pos_write_ms) < FPGA_OFFSET_SETTLE_MS;
+}
+
+/* A position change in scope_cfg the capture thread has not applied yet. */
+static bool pos_pending(void)
+{
+	struct scope_cfg cfg;
+
+	if (!scope_acq_running()) {
+		return false;   /* a stopped scope applies at its next start */
+	}
+	scope_cfg_get(&cfg);
+	for (unsigned int ch = 0; ch < SCOPE_CHANNELS; ch++) {
+		if (cfg.ch[ch].vpos != s_pos_seen[ch]) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/* Blocks until the pending position is applied and its settle time has passed. False on the fresh_limit_ms bound. */
+static bool pos_wait(const struct acq_backend *be)
+{
+	const int64_t t0 = k_uptime_get();
+	const int64_t limit_ms = fresh_limit_ms(be);
+
+	while (pos_pending() || pos_settling()) {
+		if (k_uptime_get() - t0 > limit_ms) {
+			LOG_WRN("scope_acq: position settle wait %lld ms (limit %lld ms)", k_uptime_get() - t0, limit_ms);
+			return false;
+		}
+		k_sem_give(&s_go);   /* the capture thread applies the change on its next capture */
+		k_sleep(K_MSEC(1));
+	}
+	return true;
+}
+
+/* The newest frame began after the last settle window. */
+static bool pos_clean(const struct scope_frame *f)
+{
+	return f->start > (uint32_t)atomic_get(&s_pos_gate);
+}
+
+bool scope_acq_latest_clean(struct scope_frame *out)
+{
+	const struct acq_backend *be = s_be;
+	uint32_t seen = 0;
+	bool any = scope_acq_latest(out, &seen);
+
+	if (!be || !scope_acq_running() || !(pos_pending() || pos_settling() || (any && !pos_clean(out)))) {
+		return any;
+	}
+	const int64_t t0 = k_uptime_get();
+	const int64_t limit_ms = fresh_limit_ms(be);
+
+	(void)pos_wait(be);
+	seen = 0;
+	any = scope_acq_latest(out, &seen);
+	while (scope_acq_running() && !(any && pos_clean(out))) {
+		if (k_uptime_get() - t0 > limit_ms) {
+			LOG_WRN("scope_acq: no frame after the position settle in %lld ms (limit %lld ms)", k_uptime_get() - t0, limit_ms);
+			break;
+		}
+		k_sem_give(&s_go);
+		k_sleep(K_MSEC(1));
+		seen = 0;
+		any |= scope_acq_latest(out, &seen);
+	}
+	return any;
+}
+
 /* Offset DAC for the channel's position. applied: fpga_afe_apply() just wrote the zero word. */
 static void pos_sync(unsigned int ch, const struct scope_cfg *cfg, bool applied)
 {
@@ -1736,6 +1898,7 @@ static void pos_sync(unsigned int ch, const struct scope_cfg *cfg, bool applied)
 	int vpos = cfg->ch[ch].vpos;
 
 	s_pos_applied[ch] = 0;
+	s_pos_seen[ch] = vpos;
 	if (fpga_afe_get(ch, &have)) {
 		return;
 	}
@@ -1749,12 +1912,17 @@ static void pos_sync(unsigned int ch, const struct scope_cfg *cfg, bool applied)
 		w = cal_nominal_word((unsigned int)step);
 		vpos = 0;   /* no cal: position stays a view shift */
 	}
+	if (fpga_offset_gen(ch) != s_gen[ch] || applied) {   /* another writer moved the word */
+		s_pos_write_ms = k_uptime_get_32();
+		s_pos_written = true;
+	}
 	if (!(applied && vpos == 0) && (w != s_word[ch] || fpga_offset_gen(ch) != s_gen[ch])) {
 		if (fpga_offset_set(ch, w)) {
 			LOG_WRN("scope_acq: CH%u position not applied", ch + 1);
 			return;
 		}
-		k_msleep(FPGA_OFFSET_SETTLE_MS);
+		s_pos_write_ms = k_uptime_get_32();
+		s_pos_written = true;
 	}
 	s_word[ch] = w;
 	s_gen[ch] = fpga_offset_gen(ch);
@@ -1940,6 +2108,9 @@ static void acq_thread(void *a, void *b, void *c)
 		s_work.trig_idx = SCOPE_ACQ_TRIG_INDEX;
 		s_work.decim = 0;   /* aw2_capture sets the ring decimation */
 		s_work.start = (uint32_t)atomic_inc(&s_started) + 1u;
+		if (pos_settling()) {
+			atomic_set(&s_pos_gate, (atomic_val_t)s_work.start);   /* its data may hold the DAC tail */
+		}
 		const int idle = s_work.roll ? SCOPE_ST_ROLL : s_work.sweep == SCOPE_SWEEP_AUTO ? SCOPE_ST_AUTO : SCOPE_ST_WAIT;
 
 		atomic_set(&s_idle_state, idle);

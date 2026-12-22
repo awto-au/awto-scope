@@ -206,13 +206,11 @@ static scpi_result_t trig_slope_q(scpi_t *ctx)
 
 /* ── waveform + measurements (CH1 only: the capture ring holds one channel) ── */
 
-/* Latest capture into port scratch, at once: settled or not is STAT:OPER:COND? bit 1 (awto-2000#303).
- * -230 only if no capture exists yet. */
+/* Latest capture into port scratch at once: settled or not is STAT:OPER:COND? bit 1 (awto-2000#303), except a position change
+ * (offset DAC): that waits for its settle (awto-2000#319). -230 only if no capture exists yet. */
 bool scpi_frame(scpi_t *ctx)
 {
-	uint32_t seen = 0;
-
-	if (!scope_acq_latest(&port(ctx)->frame, &seen)) {
+	if (!scope_acq_latest_clean(&port(ctx)->frame)) {
 		SCPI_ErrorPush(ctx, SCPI_ERROR_DATA_CORRUPT);
 		return false;
 	}
@@ -310,9 +308,8 @@ static bool wav_raw(scpi_t *ctx)
 static scpi_result_t wav_points_q(scpi_t *ctx)
 {
 	uint32_t n = FPGA_CAPTURE_DEPTH;
-	uint32_t seen = 0;
 
-	if (scope_acq_latest(&port(ctx)->frame, &seen)) {
+	if (scope_acq_latest_clean(&port(ctx)->frame)) {
 		n = wav_raw(ctx) ? fpga_ring_depth() : FPGA_CAPTURE_DEPTH - port(ctx)->frame.valid_from;   /* roll: real points only */
 	}
 	SCPI_ResultUInt32(ctx, n);
