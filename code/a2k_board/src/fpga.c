@@ -73,6 +73,11 @@ bool fpga_has_awg_table(void)
 	return s_status.ok && s_ver >= 7;
 }
 
+bool fpga_has_awg_pd(void)
+{
+	return s_status.ok && s_ver >= 9;
+}
+
 int fpga_ident(char ident[FPGA_IDENT_LEN + 1], uint8_t *version)
 {
 	uint8_t id[FPGA_IDENT_LEN], ver = 0;

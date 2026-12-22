@@ -10,6 +10,7 @@
 #include "a2k_board/unit_id.h"
 #include "a2k_board/machxo2_sspi.h"
 #include "a2k_board/ufm.h"
+#include "a2k_board/fpga.h"
 
 LOG_MODULE_REGISTER(unit_id, LOG_LEVEL_INF);
 
@@ -76,6 +77,19 @@ void unit_id_init(void)
 	}
 #endif
 	refresh_id();
+#if defined(CONFIG_AW2_FPGA)
+	if (fpga_has_awg_pd()) {
+		uint8_t st;
+
+		/* AWG stopped so the pad is not driven; stock waits 10 ms (fw_fpga_awg_enable caller) before the read */
+		if (fpga_awg_set(0, true, 0) == 0) {
+			k_msleep(10);
+			if (fpga_read(FPGA_REG_STATUS, &st, 1) == 0) {
+				s_awg = (st & FPGA_STATUS_AWG_PD) ? 1 : 0;
+			}
+		}
+	}
+#endif
 	s_model[1] = s_awg < 0 ? '?' : s_awg ? 'D' : 'C';
 	LOG_INF("unit id: serial %s, awg %d", s_serial_ok ? "ok" : "none", s_awg);
 }

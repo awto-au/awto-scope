@@ -61,7 +61,7 @@ R_VER, R_PLL       = 0x1F08, 0x1F09   # version byte, bit0 = PLL lock
 RING_END           = 0x1800           # ring reads below this address (6144 B); registers from 0x1C00
 R_IDENT            = 0x1F10           # 4 bytes "AW2G"
 IDENT = b"AW2G"
-VERSION = 8        # 8 dual-channel capture (R_DECIM [7:6]);  2 MINMAX decimation; 3 no on-chip interleave cal (MCU balances A/B); 4 digital mode; 5 ring 6144 B; 6 pre-fill reg; 7 AWG plays an MCU-written 512 x 12 table
+VERSION = 9        # 9 STATUS bit 6 = DAC_PD pad readback (AWG board present, as stock); 8 dual-channel capture (R_DECIM [7:6]);  2 MINMAX decimation; 3 no on-chip interleave cal (MCU balances A/B); 4 digital mode; 5 ring 6144 B; 6 pre-fill reg; 7 AWG plays an MCU-written 512 x 12 table
 RING_DEPTH = 6144  # byte-frontend ring: 4 x 1024 B + 2 x 512 x 16 bit = 6 EBR (the AWG table is the 7th)
 POST_BITS = 13
 AWG_MEM = "awg_init.mem"    # pmi_ram_dp init file (mid-scale), written next to the emitted Verilog
@@ -96,7 +96,8 @@ class Aw2Gateware(Elaboratable):
         self.pll_lock    = Signal()
         self.pwm_ch1     = Signal(); self.pwm_ch2 = Signal(); self.pwm2_oe = Signal()
         self.fast_ch1    = Signal(); self.fast_ch2 = Signal()
-        self.dac_d       = Signal(12, init=0x800); self.dac_pd = Signal(init=1); self.awg_mute = Signal()
+        self.dac_d       = Signal(12, init=0x800); self.awg_mute = Signal()
+        self.dac_pd_oe = Signal(); self.dac_pd_in = Signal()   # DAC_PD pad (pin 35): drives 0 while the AWG runs, else Z and read back
         self.p61         = Signal(2)
 
     def ports(self):
@@ -104,7 +105,7 @@ class Aw2Gateware(Elaboratable):
             return [self.adc_a, self.adc_b, self.stb, self.frame_end, self.rx_valid, self.rx_data,
                     self.tx_en, self.tx_data, self.tx_pop, self.pll_lock,
                     self.pwm_ch1, self.pwm_ch2, self.pwm2_oe, self.fast_ch1, self.fast_ch2,
-                    self.dac_d, self.dac_pd, self.awg_mute, self.p61,
+                    self.dac_d, self.dac_pd_oe, self.dac_pd_in, self.awg_mute, self.p61,
                     *self.afe_ds, *self.afe_sclk, *self.afe_latch,
                     ClockSignal("bus"), ResetSignal("bus")]
         return [self.adc_a, self.adc_b, self.stb, self.sck, self.cs_n, self.mosi, self.miso,
@@ -185,9 +186,10 @@ class Aw2Gateware(Elaboratable):
         r_awg = Signal(8); r_freq = Signal(32)
         aw_lo = Signal(8, reset_less=True); aw_we = Signal(); aw_addr = Signal(9); aw_data = Signal(12)
         m.d.comb += cap.force.eq(r_force)
-        pll_s = Signal()
+        pll_s = Signal(); pd_rb = Signal()
         if bm:
             m.submodules.pll_sync = FFSynchronizer(self.pll_lock, pll_s, o_domain="bus")
+            m.submodules.pd_sync = FFSynchronizer(self.dac_pd_in, pd_rb, o_domain="bus")
             # 16-bit phase counter, step 4 per bus clock (62.5 MHz -> 250 MHz count rate)
             pcnt = Signal(16)
             m.d.bus += pcnt.eq(pcnt + 4)
@@ -218,7 +220,7 @@ class Aw2Gateware(Elaboratable):
                 q1 = Signal(12)
                 m.d.comb += [wp.addr.eq(aw_addr), wp.data.eq(aw_data), wp.en.eq(aw_we), rp.addr.eq(acc[23:])]
                 m.d.sync += [q1.eq(rp.data), q.eq(q1)]
-            m.d.sync += [self.dac_d.eq(q), self.dac_pd.eq(~run), self.awg_mute.eq(r_awg[3]), self.p61.eq(r_awg[4:6])]
+            m.d.sync += [self.dac_d.eq(q), self.dac_pd_oe.eq(run), self.awg_mute.eq(r_awg[3]), self.p61.eq(r_awg[4:6])]
 
         def paged(a, entries, act):
             """Two-level decode (page byte, then low byte): shares the page compare."""
@@ -260,6 +262,7 @@ class Aw2Gateware(Elaboratable):
             r = [(R_STATUS, Cat(cap.armed, cap.triggered, cap.frozen)), (R_WPTRIG, cap.wp_trig),
                  (0x1FFF, 0xA5)]
             if bm:
+                r[0] = (R_STATUS, Cat(cap.armed, cap.triggered, cap.frozen, Const(0, 3), pd_rb))   # bit 6 = DAC_PD pad readback
                 r += [(R_WPTRIG + 1, cap.wp_trig[8:]), (R_VER, VERSION), (R_PLL, pll_s)]
                 r += [(R_IDENT + i, ch) for i, ch in enumerate(IDENT)]
             def do(v):
@@ -516,7 +519,7 @@ def simulate_byte():
             await ctx.tick(); smp.append(ctx.get(dut.dac_d))
         smp = smp[300:]
         o = tab.index(smp[0])
-        res["awg_play"] = (all(v == tab[(o + k) % AWG_PTS] for k, v in enumerate(smp)), len(set(smp)), ctx.get(dut.dac_pd), ctx.get(dut.awg_mute))
+        res["awg_play"] = (all(v == tab[(o + k) % AWG_PTS] for k, v in enumerate(smp)), len(set(smp)), ctx.get(dut.dac_pd_oe), ctx.get(dut.awg_mute))
         # a half-written sample (low byte only) must not reach the table; rewrite sample 3, the odd byte commits it
         await frame(ctx, CMD_WRITE, R_AWG_TAB + 6, data=[0x11])
         await frame(ctx, CMD_WRITE, R_AWG_TAB + 6, data=[0x11, 0x0A])
@@ -534,8 +537,13 @@ def simulate_byte():
         res["awg_p61"] = p61
         await frame(ctx, CMD_WRITE, 0x1E20, data=[0x00])
         await bus_tick(ctx, 4); await ctx.tick(); await ctx.tick(); await ctx.tick()
-        res["awg_off"] = (ctx.get(dut.dac_d), ctx.get(dut.dac_pd))
+        res["awg_off"] = (ctx.get(dut.dac_d), ctx.get(dut.dac_pd_oe))
         res["awg_tab0"] = tab[0]
+        pdb = []
+        for lvl in (1, 0):                              # STATUS bit 6 follows the DAC_PD pad input
+            ctx.set(dut.dac_pd_in, lvl); await bus_tick(ctx, 6)
+            pdb.append(((await frame(ctx, CMD_READ, 0x1C00, reads=1))[0] >> 6) & 1)
+        res["pd_rb"] = pdb
         # forced trigger on a flat input at a new level: all 256 ring bytes must be rewritten
         flags["idle"] = 90
         for reg, v in ((0x1C08, 1), (0x1C18, 30), (0x1C14, 0)):
@@ -589,8 +597,8 @@ def simulate_byte():
     ok_pwm = (res.get("cfgrd") == [0xA5] * 3 and res.get("fast") == (0, 1, 1)
               and abs(res["duty"][0] - (1 - 0x1234 / 65536)) < 0.01 and abs(res["duty"][1] - (1 - 0xABCD / 65536)) < 0.01)
     play = res.get("awg_play", (False, 0, 0, 0))
-    ok_awg = (play == (True, AWG_PTS, 0, 0) and res.get("awg_wr") is True and res.get("awg_p61") == [1, 2, 3, 0]
-              and res.get("awg_off") == (res.get("awg_tab0"), 1))
+    ok_awg = (play == (True, AWG_PTS, 1, 0) and res.get("awg_wr") is True and res.get("awg_p61") == [1, 2, 3, 0]
+              and res.get("awg_off") == (res.get("awg_tab0"), 0) and res.get("pd_rb") == [1, 0])
     ok_force = bool(res.get("force", 0) & 0b100) and len(res.get("ring", [])) == 256 and 80 < min(res["ring"]) and max(res["ring"]) < 100
     mm = res.get("mmring", [])
     ok_mm = bool(res.get("mmst", 0) & 0b100) and len(mm) == 256 and set(mm) == {90}
