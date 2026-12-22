@@ -93,7 +93,7 @@ FRAMES(X_CHK)
 #define ENABLE_POLLS     8
 #define ERASE_WAIT_US    180
 #define ERASE_LIMIT_US   250
-#define BURST_DONE_LIMIT_US 1125   /* no spec figure: 1.25 x first DONE read on the bench, awto-2000#257 */
+#define BURST_DONE_LIMIT_US 83   /* no spec figure: 1.25 x worst measured DONE, awto-2000#388 */
 #define REFRESH_WAIT_US  1710
 #define REFRESH_LIMIT_US 2375
 
@@ -111,6 +111,8 @@ static int read32(enum frame_id id, uint32_t *v)
 
 	return mx2_sspi_read32(f->b, f->len, v);
 }
+
+static uint32_t last_wait_us;   /* elapsed at the last satisfied wait_status poll, for the load log */
 
 static uint32_t us_since(uint32_t t0)
 {
@@ -166,13 +168,15 @@ __maybe_unused static void burst_probe_report(const struct shell *sh, const stru
 #endif
 }
 
-/* Poll STATUS until (st & mask) == want. */
+/* Poll STATUS until (st & mask) == want. Expiry is judged from the time sampled BEFORE each read, so a
+ * preemption between read and check cannot fail a wait whose condition already holds. */
 static int wait_status(const char *what, uint32_t mask, uint32_t want, uint32_t limit_us,
 		       uint32_t t0, uint32_t *st_out)
 {
-	uint32_t st;
+	uint32_t st, el;
 
 	for (;;) {
+		el = us_since(t0);
 		int rc = read32(F_STATUS, &st);
 
 		if (rc) {
@@ -181,15 +185,16 @@ static int wait_status(const char *what, uint32_t mask, uint32_t want, uint32_t 
 		if ((st & mask) == want) {
 			break;
 		}
-		if (us_since(t0) > limit_us) {
+		if (el > limit_us) {
 			LOG_ERR("%s: status 0x%08x want 0x%04x/mask 0x%04x after %u us, limit %u us",
-				what, st, want, mask, us_since(t0), limit_us);
+				what, st, want, mask, el, limit_us);
 			return -ETIMEDOUT;
 		}
 	}
 	if (st_out) {
 		*st_out = st;
 	}
+	last_wait_us = el;
 	return 0;
 }
 
@@ -331,6 +336,11 @@ __maybe_unused static int load_image(const struct shell *sh, const uint8_t *img,
 		SH_ERR(sh, "fpga: IDCODE 0x%08x, want 0x%08x, nothing sent", id, IDCODE_1200);
 		return -ENODEV;
 	}
+	/* TN-02155 Fig 9.3: REFRESH resets the device before ENABLE; skipped, a load over a running
+	 * non-CF image ends with BSE CMD error and no DONE (awto-2000#388). A CF without image: no DONE, go on. */
+	if (refresh_locked(NULL)) {
+		LOG_WRN("load: no DONE after pre-load REFRESH (CF has no image?), continuing");
+	}
 	rc = xfer(F_ENABLE_OFFLINE, NULL, 0);
 	if (rc) {
 		goto fail;
@@ -380,6 +390,8 @@ __maybe_unused static int load_image(const struct shell *sh, const uint8_t *img,
 	if (rc) {
 		goto fail;
 	}
+	const uint32_t done_us = last_wait_us;
+
 	rc = read32(F_USERCODE, &uc);
 	if (rc) {
 		goto fail;
@@ -394,8 +406,8 @@ __maybe_unused static int load_image(const struct shell *sh, const uint8_t *img,
 #ifdef CONFIG_AW2_FPGA
 	fpga_set_efb_framing(uc == AW2G_USERCODE);
 #endif
-	SH_PRINT(sh, "fpga: loaded %u B, burst %u us at SCK cfg %u Hz, total %u us, USERCODE 0x%08x status 0x%08x",
-		    img_len, burst_us, (unsigned int)mx2_sspi_spec()->config.frequency, us_since(t_all), uc, st);
+	SH_PRINT(sh, "fpga: loaded %u B, burst %u us, DONE +%u us, at SCK cfg %u Hz, total %u us, USERCODE 0x%08x status 0x%08x",
+		    img_len, burst_us, done_us, (unsigned int)mx2_sspi_spec()->config.frequency, us_since(t_all), uc, st);
 	burst_probe_report(sh, &bp, img_len + s_frames[F_BURST].len, burst_us);
 	afe_resend(sh);
 	return 0;

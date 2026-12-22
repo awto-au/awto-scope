@@ -63,22 +63,25 @@ static int frame(uint8_t op, const uint8_t arg[3], const uint8_t *wr, size_t nw)
 
 static const uint8_t Z3[3];
 
+/* Expiry is judged from the time sampled BEFORE each status read: a preemption between read and check
+ * cannot fail a wait that already finished (awto-2000#388). */
 static int wait_idle(const char *what, uint32_t limit_us, uint32_t poll_us, uint32_t *took_us)
 {
 	uint32_t t0 = k_cycle_get_32(), st, us;
 
 	for (;;) {
+		us = k_cyc_to_us_ceil32(k_cycle_get_32() - t0);
 		int rc = mx2_sspi_op32(MX2_OP_READ_STATUS, &st);
 
-		us = k_cyc_to_us_ceil32(k_cycle_get_32() - t0);
-		*took_us = us;
 		if (rc) {
+			*took_us = us;
 			return rc;
 		}
 		if (!(st & ST_BUSY)) {
 			break;
 		}
 		if (us > limit_us) {
+			*took_us = us;
 			LOG_ERR("%s: busy after %u us, limit %u us", what, us, limit_us);
 			return -ETIMEDOUT;
 		}
@@ -86,6 +89,7 @@ static int wait_idle(const char *what, uint32_t limit_us, uint32_t poll_us, uint
 			k_usleep(poll_us);
 		}
 	}
+	*took_us = us;
 	if (st & ST_FAIL) {
 		LOG_ERR("%s: FAIL flag, status 0x%08x, %u us", what, st, us);
 		return -EIO;
